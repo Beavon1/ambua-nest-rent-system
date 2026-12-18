@@ -157,14 +157,16 @@ export async function PATCH(
         .where(eq(tenants.id, existing.tenantId))
         .limit(1);
 
-      if (plot) {
-        const scopeErr = assertPlotScope(
-          actor,
-          plot,
-          "act on this tenancy agreement"
-        );
-        if (scopeErr) return { response: scopeErr };
+      if (!plot) {
+        return { error: "Plot not found", status: 404 as const };
       }
+
+      const scopeErr = assertPlotScope(
+        actor,
+        plot,
+        "act on this tenancy agreement"
+      );
+      if (scopeErr) return { response: scopeErr };
 
       // Strict per-action RBAC enforcement
       const requestedAction = parsed.data.action;

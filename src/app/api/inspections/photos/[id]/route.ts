@@ -9,6 +9,7 @@ import {
   forbiddenResponse,
   requireRoles,
   resolveActorContext,
+  assertTenantScope,
 } from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
@@ -62,14 +63,24 @@ export async function PATCH(
         .from(plots)
         .where(eq(plots.id, photo.plotId))
         .limit(1);
-      if (plot) {
-        const scopeErr = assertPlotScope(
-          actor,
-          plot,
-          "edit inspection photos for this plot"
-        );
-        if (scopeErr) return { response: scopeErr };
+      if (!plot) {
+        return { error: "Plot not found", status: 404 as const };
       }
+
+      const scopeErr = assertPlotScope(
+        actor,
+        plot,
+        "edit inspection photos for this plot"
+      );
+      if (scopeErr) return { response: scopeErr };
+
+      const tenantErr = assertTenantScope(
+        actor,
+        photo.tenantId,
+        "edit another tenant's inspection photos"
+      );
+      if (tenantErr) return { response: tenantErr };
+
       if (
         actor.role === "tenant" &&
         actor.tenantId &&
@@ -155,14 +166,23 @@ export async function DELETE(
         .from(plots)
         .where(eq(plots.id, photo.plotId))
         .limit(1);
-      if (plot) {
-        const scopeErr = assertPlotScope(
-          actor,
-          plot,
-          "delete inspection photos for this plot"
-        );
-        if (scopeErr) return { response: scopeErr };
+      if (!plot) {
+        return { error: "Plot not found", status: 404 as const };
       }
+
+      const scopeErr = assertPlotScope(
+        actor,
+        plot,
+        "delete inspection photos for this plot"
+      );
+      if (scopeErr) return { response: scopeErr };
+
+      const tenantErr = assertTenantScope(
+        actor,
+        photo.tenantId,
+        "delete another tenant's inspection photos"
+      );
+      if (tenantErr) return { response: tenantErr };
 
       const [parent] = await db
         .select()

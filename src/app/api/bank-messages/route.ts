@@ -18,6 +18,7 @@ import {
   isPlotAccessibleByActor,
   requireRoles,
   resolveActorContext,
+  requireActorScope,
 } from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
@@ -41,8 +42,11 @@ const createBankMessageSchema = z.object({
 
 export async function GET(request: NextRequest) {
   try {
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    const authErr = requireActorScope(actor);
+    if (authErr) return authErr;
+
     const rows = await withDatabaseReady(async () => {
-      const actor = await resolveActorContext(request);
       if (actor.role === "caretaker" || actor.role === "tenant") return [];
       const list = await db
         .select()

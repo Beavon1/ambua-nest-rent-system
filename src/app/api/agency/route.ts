@@ -4,7 +4,11 @@ import { agencies } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { requireRoles, resolveActorContext } from "@/lib/rbac";
+import {
+  requireRoles,
+  resolveActorContext,
+  requireActorScope,
+} from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
 
@@ -50,8 +54,11 @@ const updateAgencySchema = z.object({
 
 export async function GET(request: NextRequest) {
   try {
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    const authErr = requireActorScope(actor);
+    if (authErr) return authErr;
+
     const agency = await withDatabaseReady(async () => {
-      const actor = await resolveActorContext(request);
       const [row] = await db
         .select()
         .from(agencies)

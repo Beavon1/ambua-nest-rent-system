@@ -7,7 +7,11 @@ import { z } from "zod";
 import crypto from "crypto";
 import { buildManagementRequestLetter } from "@/lib/management-letter";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
-import { requireRoles, resolveActorContext } from "@/lib/rbac";
+import {
+  requireRoles,
+  resolveActorContext,
+  requireActorScope,
+} from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
 
@@ -30,8 +34,11 @@ const createLetterSchema = z.object({
 
 export async function GET(request: NextRequest) {
   try {
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    const denied = requireRoles(actor, ["admin"], "view management letters");
+    if (denied) return denied;
+
     const rows = await withDatabaseReady(async () => {
-      const actor = await resolveActorContext(request);
       if (actor.role !== "admin") return [];
       return db
         .select()

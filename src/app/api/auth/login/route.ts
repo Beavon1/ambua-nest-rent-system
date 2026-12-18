@@ -1,0 +1,157 @@
+import { NextRequest } from "next/server";
+import { z } from "zod";
+import { withDatabaseReady } from "@/db/bootstrap";
+import { db } from "@/db";
+import { tenants } from "@/db/schema";
+import { eq } from "drizzle-orm";
+import { verifyAccessCode, type VerifiedAccessCode } from "@/lib/access-codes";
+import {
+  createSession,
+  describeScope,
+  portalPathForRole,
+  withSessionCookie,
+} from "@/lib/session";
+import { recordAuthEvent } from "@/lib/auth-audit";
+import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/rate-limit";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * The display name attached to the session. It is the name printed on receipts,
+ * audit rows and portal headers, so it must be the real person, not the code's
+ * free-text label.
+ */
+async function resolveActorName(scope: VerifiedAccessCode): Promise<string> {
+  if (scope.role === "landlord" && scope.landlordName) return scope.landlordName;
+  if (scope.role === "caretaker" && scope.caretakerName) {
+    return scope.caretakerName;
+  }
+  if (scope.role === "tenant" && scope.tenantId) {
+    const [tenant] = await db
+      .select({ fullName: tenants.fullName })
+      .from(tenants)
+      .where(eq(tenants.id, scope.tenantId))
+      .limit(1);
+    if (tenant?.fullName) return tenant.fullName;
+    return "Tenant";
+  }
+  return scope.label?.trim() || "Agency Admin";
+}
+
+const loginSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(6, "Enter your portal access code")
+    .max(120, "Access code is too long"),
+});
+
+export async function POST(request: NextRequest) {
+  const ip = clientIpFromRequest(request);
+  const userAgent = request.headers.get("user-agent") ?? "";
+
+  const limit = checkRateLimit({
+    key: "auth-login",
+    identity: ip,
+    limit: 8,
+    windowMs: 5 * 60 * 1000,
+  });
+  if (!limit.ok) {
+    await recordAuthEvent({
+      event: "login_failed",
+      outcome: "denied",
+      detail: "Rate limited",
+      ip,
+      userAgent,
+    });
+    return rateLimitResponse(limit.retryAfterMs);
+  }
+
+  try {
+    const body = await request.json().catch(() => null);
+    const parsed = loginSchema.safeParse(body);
+    if (!parsed.success) {
+      return Response.json(
+        {
+          error: parsed.error.issues[0]?.message ?? "Enter your access code",
+          code: "INVALID_INPUT",
+        },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    const result = await withDatabaseReady(async () => {
+      const verified = await verifyAccessCode(parsed.data.code);
+      if (!verified) return null;
+
+      const { token, session } = await createSession(
+        {
+          role: verified.role,
+          agencyId: verified.agencyId,
+          landlordName: verified.landlordName,
+          caretakerName: verified.caretakerName,
+          tenantId: verified.tenantId,
+          actorName: await resolveActorName(verified),
+        },
+        { ip, userAgent }
+      );
+
+      return { token, session, verified };
+    });
+
+    if (!result) {
+      await recordAuthEvent({
+        event: "login_failed",
+        outcome: "failure",
+        detail: "Unknown, revoked or expired access code",
+        ip,
+        userAgent,
+      });
+      return Response.json(
+        {
+          error:
+            "That access code is not valid. Check the code or ask your agency for a new portal link.",
+          code: "INVALID_CODE",
+        },
+        { status: 401, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    const scopeLabel = describeScope(result.session);
+    await recordAuthEvent({
+      agencyId: result.session.agencyId,
+      role: result.session.role,
+      event: "login_success",
+      actorName: result.session.actorName,
+      scopeLabel,
+      ip,
+      userAgent,
+    });
+
+    const response = Response.json(
+      {
+        ok: true,
+        redirect: portalPathForRole(result.session.role),
+        session: {
+          role: result.session.role,
+          agencyId: result.session.agencyId,
+          actorName: result.session.actorName,
+          scopeLabel,
+          expiresAt: result.session.expiresAt.toISOString(),
+        },
+      },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+    return withSessionCookie(
+      response,
+      result.token,
+      result.session.expiresAt
+    );
+  } catch (error) {
+    console.error("[POST /api/auth/login] Error:", error);
+    return Response.json(
+      { error: "Unable to sign in right now. Please try again." },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+}

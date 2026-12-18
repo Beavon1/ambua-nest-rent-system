@@ -4,7 +4,10 @@ import { whatsappAiLogs } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { resolveActorContext } from "@/lib/rbac";
+import {
+  resolveActorContext,
+  requireActorScope,
+} from "@/lib/rbac";
 import {
   processWhatsAppAiChat,
   type VerifiedWhatsAppRole,
@@ -26,8 +29,13 @@ const chatSchema = z.object({
 
 export async function GET(request: NextRequest) {
   try {
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    const authErr = requireActorScope(actor);
+    if (authErr) return authErr;
+
     const data = await withDatabaseReady(async () => {
-      const actor = await resolveActorContext(request);
+      // Portal sessions see only their own conversations. Matching on the role
+      // alone would leak every other caretaker's / tenant's chat history.
       const rows =
         actor.role === "admin"
           ? await db
@@ -36,17 +44,20 @@ export async function GET(request: NextRequest) {
               .where(eq(whatsappAiLogs.agencyId, actor.agencyId))
               .orderBy(desc(whatsappAiLogs.createdAt))
               .limit(80)
-          : await db
+          : actor.actorName
+          ? await db
               .select()
               .from(whatsappAiLogs)
               .where(
                 and(
                   eq(whatsappAiLogs.agencyId, actor.agencyId),
-                  eq(whatsappAiLogs.verifiedRole, actor.role)
+                  eq(whatsappAiLogs.verifiedRole, actor.role),
+                  eq(whatsappAiLogs.verifiedActorName, actor.actorName)
                 )
               )
               .orderBy(desc(whatsappAiLogs.createdAt))
-              .limit(40);
+              .limit(40)
+          : [];
 
       const cloudConfigured = Boolean(
         process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() &&
@@ -73,6 +84,8 @@ export async function POST(request: NextRequest) {
     const actor = await withDatabaseReady(() =>
       resolveActorContext(request, body)
     );
+    const authErr = requireActorScope(actor);
+    if (authErr) return authErr;
 
     const parsed = chatSchema.safeParse(body);
     if (!parsed.success) {
@@ -117,10 +130,7 @@ export async function POST(request: NextRequest) {
     return Response.json(
       {
         ok: false,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Failed to process WhatsApp AI message",
+        error: "Failed to process WhatsApp AI message",
       },
       { status: 500 }
     );

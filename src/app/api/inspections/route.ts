@@ -19,6 +19,7 @@ import {
   isPlotAccessibleByActor,
   requireRoles,
   resolveActorContext,
+  requireActorScope,
 } from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
@@ -51,8 +52,11 @@ export async function GET(request: NextRequest) {
     const tenantId = request.nextUrl.searchParams.get("tenantId");
     const agreementId = request.nextUrl.searchParams.get("agreementId");
 
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    const authErr = requireActorScope(actor);
+    if (authErr) return authErr;
+
     const data = await withDatabaseReady(async () => {
-      const actor = await resolveActorContext(request);
       const agencyPlots = await db
         .select()
         .from(plots)

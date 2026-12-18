@@ -4,7 +4,10 @@ import { systemNotifications } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { resolveActorContext } from "@/lib/rbac";
+import {
+  resolveActorContext,
+  requireActorScope,
+} from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
 
@@ -21,8 +24,11 @@ export async function GET(request: NextRequest) {
   try {
     const requestedRole = request.nextUrl.searchParams.get("role");
 
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    const authErr = requireActorScope(actor);
+    if (authErr) return authErr;
+
     const rows = await withDatabaseReady(async () => {
-      const actor = await resolveActorContext(request);
       const effectiveRole =
         actor.role === "admin"
           ? requestedRole || "agent"
@@ -59,8 +65,13 @@ export async function PATCH(request: NextRequest) {
       return Response.json({ error: "Invalid request" }, { status: 400 });
     }
 
+    const actor = await withDatabaseReady(() =>
+      resolveActorContext(request, body)
+    );
+    const authErr = requireActorScope(actor);
+    if (authErr) return authErr;
+
     await withDatabaseReady(async () => {
-      const actor = await resolveActorContext(request, body);
       const effectiveRole =
         actor.role === "admin"
           ? parsed.data.recipientRole || "agent"

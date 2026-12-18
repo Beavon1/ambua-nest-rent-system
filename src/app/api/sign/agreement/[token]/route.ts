@@ -14,6 +14,11 @@ import { and, asc, eq, or } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { getTodayISO } from "@/lib/format";
+import {
+  checkRateLimit,
+  clientIpFromRequest,
+  rateLimitResponse,
+} from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -109,6 +114,15 @@ export async function POST(
   context: { params: Promise<{ token: string }> }
 ) {
   try {
+    // Public endpoint: throttle signature submissions per IP.
+    const limit = checkRateLimit({
+      key: "sign-agreement",
+      identity: clientIpFromRequest(request),
+      limit: 20,
+      windowMs: 5 * 60 * 1000,
+    });
+    if (!limit.ok) return rateLimitResponse(limit.retryAfterMs);
+
     const { token } = await context.params;
     const body = await request.json();
     const parsed = signAgreementSchema.safeParse(body);

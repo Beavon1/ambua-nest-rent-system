@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { pool } from "./index";
 
 export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
@@ -30,6 +31,92 @@ function addDaysISO(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
   return d.toISOString().slice(0, 10);
+}
+
+function normalizeAccessCode(raw: string): string {
+  return (raw ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+function hashAccessCode(raw: string): string {
+  return crypto
+    .createHash("sha256")
+    .update(normalizeAccessCode(raw))
+    .digest("hex");
+}
+
+function generateFirstRunAdminCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const draw = (count: number) => {
+    let out = "";
+    for (let i = 0; i < count; i += 1) {
+      out += alphabet[crypto.randomInt(0, alphabet.length)];
+    }
+    return out;
+  };
+  return `ANR-${draw(4)}-${draw(4)}`;
+}
+
+/**
+ * Ensures the admin workspace can always be unlocked:
+ *  - ADMIN_ACCESS_CODE set  → that value becomes the only valid admin code.
+ *  - not set (first run)    → a random code is generated and logged once.
+ * Existing non-admin portal codes are never touched.
+ */
+async function ensureAdminAccessCode(client: {
+  query: (text: string, values?: unknown[]) => Promise<{ rows: unknown[] }>;
+}): Promise<void> {
+  const envCode = (process.env.ADMIN_ACCESS_CODE ?? "").trim();
+  const agencyRes = await client.query(
+    `SELECT id FROM agencies ORDER BY is_primary DESC, created_at ASC LIMIT 1`
+  );
+  const agencyRow = agencyRes.rows[0] as { id?: string } | undefined;
+  const agencyId = agencyRow?.id ?? DEFAULT_AGENCY_ID;
+
+  if (!agencyId) return;
+
+  if (envCode) {
+    const envHash = hashAccessCode(envCode);
+    // Retire any other admin code so rotating the env var revokes old access.
+    await client.query(
+      `UPDATE portal_access_codes
+         SET revoked_at = NOW()::text
+       WHERE role = 'admin' AND revoked_at = '' AND code_hash <> $1`,
+      [envHash]
+    );
+    await client.query(
+      `INSERT INTO portal_access_codes (id, agency_id, role, code_hash, label, created_by)
+       SELECT $1, $2, 'admin', $3, 'ADMIN_ACCESS_CODE environment secret', 'system'
+       WHERE NOT EXISTS (SELECT 1 FROM portal_access_codes WHERE code_hash = $3)`,
+      [`pac-admin-${envHash.slice(0, 12)}`, agencyId, envHash]
+    );
+    return;
+  }
+
+  const existing = await client.query(
+    `SELECT id FROM portal_access_codes WHERE role = 'admin' AND revoked_at = '' LIMIT 1`
+  );
+  if (existing.rows.length > 0) return;
+
+  const code = generateFirstRunAdminCode();
+  await client.query(
+    `INSERT INTO portal_access_codes (id, agency_id, role, code_hash, label, created_by)
+     VALUES ($1, $2, 'admin', $3, 'First-run generated admin code', 'system')`,
+    [`pac-admin-${crypto.randomUUID().slice(0, 12)}`, agencyId, hashAccessCode(code)]
+  );
+
+  console.log(
+    [
+      "",
+      "======================================================================",
+      "  AMBUA NEST — FIRST-RUN ADMIN ACCESS CODE",
+      `  ${code}`,
+      "  Sign in at /login with this code.",
+      "  Set ADMIN_ACCESS_CODE in the environment to choose your own value,",
+      "  then redeem it once at /login to authorise this deployment.",
+      "======================================================================",
+      "",
+    ].join("\n")
+  );
 }
 
 async function runSchemaMigrations(): Promise<void> {
@@ -449,6 +536,64 @@ async function runSchemaMigrations(): Promise<void> {
       );
     `);
 
+    // ---------------------------------------------------------------------
+    // Server-side sessions & portal access codes (purely additive).
+    // These tables never alter or drop existing ledger data.
+    // ---------------------------------------------------------------------
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS auth_sessions (
+        id TEXT PRIMARY KEY,
+        token_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'admin',
+        agency_id TEXT NOT NULL,
+        landlord_name TEXT NOT NULL DEFAULT '',
+        caretaker_name TEXT NOT NULL DEFAULT '',
+        tenant_id TEXT NOT NULL DEFAULT '',
+        actor_name TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        ip_hash TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        expires_at TIMESTAMPTZ NOT NULL,
+        revoked_at TEXT NOT NULL DEFAULT ''
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS portal_access_codes (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'tenant',
+        code_hash TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        landlord_name TEXT NOT NULL DEFAULT '',
+        caretaker_name TEXT NOT NULL DEFAULT '',
+        tenant_id TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        expires_at TIMESTAMPTZ,
+        last_used_at TIMESTAMPTZ,
+        use_count INTEGER NOT NULL DEFAULT 0,
+        revoked_at TEXT NOT NULL DEFAULT ''
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS auth_events (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT '',
+        event TEXT NOT NULL,
+        actor_name TEXT NOT NULL DEFAULT '',
+        scope_label TEXT NOT NULL DEFAULT '',
+        outcome TEXT NOT NULL DEFAULT 'success',
+        detail TEXT NOT NULL DEFAULT '',
+        ip_hash TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
     // Zero-shell column safety upgrades for existing deployments
     const columnGuards = [
       // Agencies branding & SaaS columns
@@ -603,6 +748,17 @@ async function runSchemaMigrations(): Promise<void> {
       `CREATE INDEX IF NOT EXISTS idx_mgmt_letters_agency ON management_letters(agency_id)`,
       `CREATE INDEX IF NOT EXISTS idx_audit_logs_agency ON audit_logs(agency_id)`,
       `CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entity_type, entity_id)`,
+      // Session & portal access indexes (additive)
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_sessions_token_hash ON auth_sessions(token_hash)`,
+      `CREATE INDEX IF NOT EXISTS idx_auth_sessions_agency ON auth_sessions(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_auth_sessions_role ON auth_sessions(role)`,
+      `CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_portal_codes_hash ON portal_access_codes(code_hash)`,
+      `CREATE INDEX IF NOT EXISTS idx_portal_codes_agency ON portal_access_codes(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_portal_codes_role ON portal_access_codes(role)`,
+      `CREATE INDEX IF NOT EXISTS idx_auth_events_agency ON auth_events(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_auth_events_event ON auth_events(event)`,
+      `CREATE INDEX IF NOT EXISTS idx_auth_events_created ON auth_events(created_at)`,
     ];
 
     for (const idx of indexStatements) {
@@ -1178,6 +1334,18 @@ async function runSchemaMigrations(): Promise<void> {
         SELECT 1 FROM reminder_schedules rs WHERE rs.agency_id = a.id
       )
     `);
+
+    // ---------------------------------------------------------------------
+    // Bootstrap the admin access code (first run) and prune stale sessions.
+    // Set ADMIN_ACCESS_CODE in the environment to control this value; if it is
+    // not set, a one-time random code is generated and printed to the server
+    // log so the deployment is never locked out.
+    // ---------------------------------------------------------------------
+    await ensureAdminAccessCode(client);
+
+    await client.query(
+      `DELETE FROM auth_sessions WHERE expires_at < NOW() - INTERVAL '14 days'`
+    ).catch(() => undefined);
 
     // Database-level strict immutability enforcement once signed & locked
     await client.query(`

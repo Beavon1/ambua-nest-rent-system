@@ -16,6 +16,7 @@ import {
   assertSameAgency,
   requireRoles,
   resolveActorContext,
+  assertTenantScope,
 } from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
@@ -77,14 +78,24 @@ export async function PATCH(
         .from(plots)
         .where(eq(plots.id, existing.plotId))
         .limit(1);
-      if (plot) {
-        const scopeErr = assertPlotScope(
-          actor,
-          plot,
-          "update this vacate notice"
-        );
-        if (scopeErr) return { response: scopeErr };
+      if (!plot) {
+        return { error: "Plot not found", status: 404 as const };
       }
+
+      const scopeErr = assertPlotScope(
+        actor,
+        plot,
+        "update this vacate notice"
+      );
+      if (scopeErr) return { response: scopeErr };
+
+      const tenantErr = assertTenantScope(
+        actor,
+        existing.tenantId,
+        "update another tenant's vacate notice"
+      );
+      if (tenantErr) return { response: tenantErr };
+
       const [tenant] = await db
         .select()
         .from(tenants)

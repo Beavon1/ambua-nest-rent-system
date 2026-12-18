@@ -536,6 +536,44 @@ export interface WorkspaceKpis {
   totalPlotsCount: number;
 }
 
+
+/**
+ * Session / portal access types
+ * -----------------------------
+ * `SessionInfo` is what the server hands to a portal page or the dashboard. It
+ * never contains the session token itself (that lives in an httpOnly cookie).
+ */
+export interface SessionInfo {
+  authenticated: boolean;
+  role: ViewRole;
+  agencyId: string;
+  agencyName: string;
+  actorName: string;
+  landlordName: string;
+  caretakerName: string;
+  tenantId: string;
+  scopeLabel: string;
+  expiresAt: string;
+}
+
+export interface PortalAccessCodeItem {
+  id: string;
+  agencyId: string;
+  role: ViewRole;
+  label: string;
+  landlordName: string;
+  caretakerName: string;
+  tenantId: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string;
+  lastUsedAt: string;
+  useCount: number;
+  revokedAt: string;
+}
+
+export type PortalSlug = "landlord" | "caretaker" | "tenant" | "workspace";
+
 export interface WorkspacePayload {
   billingPeriod: string;
   agency: Agency;

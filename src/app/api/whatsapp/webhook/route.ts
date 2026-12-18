@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest } from "next/server";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { processWhatsAppAiChat } from "@/lib/whatsapp-ai";
@@ -13,8 +14,18 @@ export async function GET(request: NextRequest) {
   const mode = sp.get("hub.mode");
   const token = sp.get("hub.verify_token");
   const challenge = sp.get("hub.challenge");
-  const expectedToken =
-    process.env.WHATSAPP_VERIFY_TOKEN?.trim() || "ambua-nest-verify";
+  const configuredToken = process.env.WHATSAPP_VERIFY_TOKEN?.trim() ?? "";
+  if (!configuredToken && process.env.NODE_ENV === "production") {
+    // Never fall back to a guessable shared secret in production.
+    console.error(
+      "[WhatsApp Webhook] WHATSAPP_VERIFY_TOKEN is not configured; verification refused."
+    );
+    return Response.json(
+      { ok: false, error: "Webhook is not configured for this deployment." },
+      { status: 503 }
+    );
+  }
+  const expectedToken = configuredToken || "ambua-nest-verify";
 
   if (mode === "subscribe" && token === expectedToken && challenge) {
     return new Response(challenge, {
@@ -50,9 +61,43 @@ interface WhatsAppWebhookBody {
 /**
  * Meta WhatsApp Business Cloud API Inbound Message Webhook (POST)
  */
+/**
+ * Verifies Meta's `X-Hub-Signature-256` header when WHATSAPP_APP_SECRET is set.
+ * Without the secret the callback stays usable (existing deployments) but the
+ * event is logged so the missing secret is visible in operations.
+ */
+async function verifyMetaSignature(
+  request: NextRequest,
+  rawBody: string
+): Promise<boolean> {
+  const appSecret = process.env.WHATSAPP_APP_SECRET?.trim() ?? "";
+  if (!appSecret) {
+    console.warn(
+      "[WhatsApp Webhook] WHATSAPP_APP_SECRET is not set — inbound payload signature was not verified."
+    );
+    return true;
+  }
+  const header = request.headers.get("x-hub-signature-256") ?? "";
+  const expected =
+    "sha256=" +
+    crypto.createHmac("sha256", appSecret).update(rawBody).digest("hex");
+  const a = Buffer.from(header);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const payload = (await request.json()) as WhatsAppWebhookBody;
+    const rawBody = await request.text();
+    const signatureOk = await verifyMetaSignature(request, rawBody);
+    if (!signatureOk) {
+      return Response.json(
+        { ok: false, error: "Invalid webhook signature" },
+        { status: 401 }
+      );
+    }
+    const payload = JSON.parse(rawBody) as WhatsAppWebhookBody;
     const processed: Array<{
       from: string;
       role: string;

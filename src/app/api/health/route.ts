@@ -20,7 +20,9 @@ export async function GET() {
     return Response.json(
       {
         ok: false,
-        error: error instanceof Error ? error.message : "Database unavailable",
+        // Public endpoint: never echo driver/connection details (host names,
+        // ports, credentials in a DSN). Operators get the detail in logs.
+        error: "Database unavailable",
       },
       { status: 500 }
     );

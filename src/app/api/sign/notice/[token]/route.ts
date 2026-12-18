@@ -12,6 +12,11 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { getTodayISO } from "@/lib/format";
+import {
+  checkRateLimit,
+  clientIpFromRequest,
+  rateLimitResponse,
+} from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -76,6 +81,14 @@ export async function POST(
   context: { params: Promise<{ token: string }> }
 ) {
   try {
+    const limit = checkRateLimit({
+      key: "sign-notice",
+      identity: clientIpFromRequest(request),
+      limit: 20,
+      windowMs: 5 * 60 * 1000,
+    });
+    if (!limit.ok) return rateLimitResponse(limit.retryAfterMs);
+
     const { token } = await context.params;
     const body = await request.json();
     const parsed = signNoticeSchema.safeParse(body);
@@ -95,6 +108,21 @@ export async function POST(
 
       if (!existing) {
         return { error: "Signing link not found", status: 404 as const };
+      }
+
+      // A notice can only be signed once, and only while it is still live.
+      // Without this guard a completed or cancelled notice could be re-signed
+      // and silently flipped back to "signed".
+      if (
+        existing.status === "signed" ||
+        existing.status === "completed" ||
+        existing.status === "cancelled"
+      ) {
+        return {
+          error:
+            "This vacate notice has already been signed or closed and can no longer be re-signed.",
+          status: 409 as const,
+        };
       }
 
       const [plot] = await db
@@ -123,10 +151,13 @@ export async function POST(
         .where(eq(vacateNotices.id, existing.id))
         .returning();
 
-      await db
-        .update(tenants)
-        .set({ status: "notice", updatedAt: now })
-        .where(eq(tenants.id, existing.tenantId));
+      // Never resurrect a tenant who has already vacated.
+      if (tenant && tenant.status !== "vacated") {
+        await db
+          .update(tenants)
+          .set({ status: "notice", updatedAt: now })
+          .where(eq(tenants.id, existing.tenantId));
+      }
 
       if (plot) {
         await db.insert(systemNotifications).values([

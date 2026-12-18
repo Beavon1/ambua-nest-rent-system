@@ -18,6 +18,7 @@ import {
   assertPlotScope,
   requireRoles,
   resolveActorContext,
+  requireActorScope,
 } from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
@@ -35,8 +36,11 @@ const submitMpesaSchema = z.object({
 
 export async function GET(request: NextRequest) {
   try {
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    const authErr = requireActorScope(actor);
+    if (authErr) return authErr;
+
     const rows = await withDatabaseReady(async () => {
-      const actor = await resolveActorContext(request);
       if (actor.role === "landlord" || actor.role === "tenant") return [];
       return db
         .select()

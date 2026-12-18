@@ -52,6 +52,7 @@ import type {
   RemittanceItem,
   TenantLedgerItem,
   ViewRole,
+  SessionInfo,
   WorkspacePayload,
 } from "@/lib/types";
 import {
@@ -78,6 +79,7 @@ import { ManagementLetterSection } from "./ManagementLetterSection";
 import { WhatsAppAiSection } from "./WhatsAppAiSection";
 import { LandlordStatementModal } from "./LandlordStatementModal";
 import { buildApiHeaders } from "@/lib/role-headers";
+import { PortalMenu } from "./PortalMenu";
 import { BackupRestoreSection } from "./BackupRestoreSection";
 import { ReceiptModal, WhatsAppStatusBadge } from "./ReceiptModal";
 import { TenantMessagingModal } from "./TenantMessagingModal";
@@ -119,9 +121,13 @@ interface ToastMessage {
 
 interface AmbuaDashboardProps {
   initialWorkspace: WorkspacePayload | null;
+  session: SessionInfo;
 }
 
-export function AmbuaDashboard({ initialWorkspace }: AmbuaDashboardProps) {
+export function AmbuaDashboard({
+  initialWorkspace,
+  session,
+}: AmbuaDashboardProps) {
   const [viewRole, setViewRole] = useState<ViewRole>("admin");
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
   const [activeAgencyId, setActiveAgencyId] = useState<string>(
@@ -255,6 +261,12 @@ export function AmbuaDashboard({ initialWorkspace }: AmbuaDashboardProps) {
         const res = await fetch(`/api/workspace?${qs.toString()}`, {
           cache: "no-store",
         });
+        if (res.status === 401 || res.status === 403) {
+          // Session expired or the workspace scope was revoked: force a re-auth
+          // instead of silently showing stale data.
+          window.location.assign("/login");
+          return null;
+        }
         if (!res.ok) {
           throw new Error(`Workspace error (${res.status})`);
         }
@@ -401,11 +413,24 @@ export function AmbuaDashboard({ initialWorkspace }: AmbuaDashboardProps) {
   };
 
   const handleSwitchAgency = async (nextAgencyId: string) => {
+    if (!nextAgencyId || nextAgencyId === (workspace?.agency.id ?? "")) return;
     setSelectedPlotId("all");
-    setActiveAgencyId(nextAgencyId);
-    const loaded = await fetchWorkspace(billingPeriod, nextAgencyId);
-    if (loaded) {
-      pushToast("info", `Switched workspace to ${loaded.agency.name}.`);
+    try {
+      // The active workspace lives in the session, so switching re-issues it
+      // server-side instead of trusting a client-supplied agency id.
+      const res = await fetch("/api/auth/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agencyId: nextAgencyId }),
+      });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        pushToast("error", json.error || "Unable to switch workspace.");
+        return;
+      }
+      window.location.assign("/");
+    } catch {
+      pushToast("error", "Network error while switching workspace.");
     }
   };
 
@@ -1450,13 +1475,15 @@ export function AmbuaDashboard({ initialWorkspace }: AmbuaDashboardProps) {
                 )}
               </div>
 
-              {/* Right Cluster: 4-Role Switcher + Notifications + Sync + Record Payment */}
+              {/* Right Cluster: Portals + 4-Role Preview + Notifications + Sync + Record Payment */}
               <div className="flex flex-wrap items-center gap-2">
+                <PortalMenu session={session} />
                 {/* 4-Role View Switcher (Admin, Caretaker, Landlord, Tenant) */}
                 <div
                   className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100/90 p-0.5 text-[11px] font-bold"
                   role="tablist"
-                  aria-label="Switch Role View"
+                  aria-label="Preview role view"
+                  title="Preview a role's view inside this console"
                 >
                   {(
                     [

@@ -6,6 +6,7 @@ import { asc, desc } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { addDaysToISO, getTodayISO } from "@/lib/format";
+import { requireRoles, resolveActorContext } from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
 
@@ -22,8 +23,12 @@ const signupAgencySchema = z.object({
   firstLandlordName: z.string().trim().max(160).optional().default(""),
 });
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    const denied = requireRoles(actor, ["admin"], "list agency workspaces");
+    if (denied) return denied;
+
     const rows = await withDatabaseReady(() =>
       db
         .select()
@@ -43,6 +48,12 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
+    const actor = await withDatabaseReady(() =>
+      resolveActorContext(request, body as Record<string, unknown> | null)
+    );
+    const denied = requireRoles(actor, ["admin"], "create agency workspaces");
+    if (denied) return denied;
+
     const parsed = signupAgencySchema.safeParse(body);
     if (!parsed.success) {
       return Response.json(

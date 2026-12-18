@@ -6,6 +6,7 @@ import {
   boolean,
   timestamp,
   index,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 export const agencies = pgTable("agencies", {
@@ -698,6 +699,105 @@ export const backupLogs = pgTable(
   },
   (table) => [index("idx_backup_logs_agency").on(table.agencyId)]
 );
+
+
+/**
+ * ---------------------------------------------------------------------------
+ * Authentication & portal access (additive — introduced with server sessions)
+ * ---------------------------------------------------------------------------
+ * Sessions store only the SHA-256 hash of the token that lives in the httpOnly
+ * `ambua_session` cookie. A database dump therefore cannot be replayed as a
+ * valid login.
+ */
+export const authSessions = pgTable(
+  "auth_sessions",
+  {
+    id: text("id").primaryKey(),
+    tokenHash: text("token_hash").notNull(),
+    role: text("role").notNull().default("admin"),
+    agencyId: text("agency_id").notNull(),
+    landlordName: text("landlord_name").notNull().default(""),
+    caretakerName: text("caretaker_name").notNull().default(""),
+    tenantId: text("tenant_id").notNull().default(""),
+    actorName: text("actor_name").notNull().default(""),
+    userAgent: text("user_agent").notNull().default(""),
+    ipHash: text("ip_hash").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: text("revoked_at").notNull().default(""),
+  },
+  (table) => [
+    uniqueIndex("idx_auth_sessions_token_hash").on(table.tokenHash),
+    index("idx_auth_sessions_agency").on(table.agencyId),
+    index("idx_auth_sessions_role").on(table.role),
+    index("idx_auth_sessions_expires").on(table.expiresAt),
+  ]
+);
+
+/**
+ * Portal access codes. The plaintext code is displayed exactly once when it is
+ * minted; only the hash is stored. Codes carry the role scope they unlock.
+ */
+export const portalAccessCodes = pgTable(
+  "portal_access_codes",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull(),
+    role: text("role").notNull().default("tenant"),
+    codeHash: text("code_hash").notNull(),
+    label: text("label").notNull().default(""),
+    landlordName: text("landlord_name").notNull().default(""),
+    caretakerName: text("caretaker_name").notNull().default(""),
+    tenantId: text("tenant_id").notNull().default(""),
+    createdBy: text("created_by").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    useCount: integer("use_count").notNull().default(0),
+    revokedAt: text("revoked_at").notNull().default(""),
+  },
+  (table) => [
+    uniqueIndex("idx_portal_codes_hash").on(table.codeHash),
+    index("idx_portal_codes_agency").on(table.agencyId),
+    index("idx_portal_codes_role").on(table.role),
+  ]
+);
+
+/** Security audit trail for authentication activity. */
+export const authEvents = pgTable(
+  "auth_events",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default(""),
+    role: text("role").notNull().default(""),
+    event: text("event").notNull(),
+    actorName: text("actor_name").notNull().default(""),
+    scopeLabel: text("scope_label").notNull().default(""),
+    outcome: text("outcome").notNull().default("success"),
+    detail: text("detail").notNull().default(""),
+    ipHash: text("ip_hash").notNull().default(""),
+    userAgent: text("user_agent").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_auth_events_agency").on(table.agencyId),
+    index("idx_auth_events_event").on(table.event),
+    index("idx_auth_events_created").on(table.createdAt),
+  ]
+);
+
+export type AuthSessionRow = typeof authSessions.$inferSelect;
+export type PortalAccessCodeRow = typeof portalAccessCodes.$inferSelect;
+export type AuthEventRow = typeof authEvents.$inferSelect;
 
 export type AgencyRow = typeof agencies.$inferSelect;
 export type ManagementLetterRow = typeof managementLetters.$inferSelect;

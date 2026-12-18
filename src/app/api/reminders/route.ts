@@ -4,7 +4,11 @@ import { agencies, reminderRuns, reminderSchedules } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { requireRoles, resolveActorContext } from "@/lib/rbac";
+import {
+  requireRoles,
+  resolveActorContext,
+  requireActorScope,
+} from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
 
@@ -23,8 +27,15 @@ const updateScheduleSchema = z.object({
 
 export async function GET(request: NextRequest) {
   try {
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    const denied = requireRoles(
+      actor,
+      ["admin"],
+      "view the agency reminder schedule"
+    );
+    if (denied) return denied;
+
     const data = await withDatabaseReady(async () => {
-      const actor = await resolveActorContext(request);
       void agencies;
       const targetAgencyId = actor.agencyId;
 

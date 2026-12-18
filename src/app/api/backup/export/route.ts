@@ -308,7 +308,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error("[GET /api/backup/export] Error:", error);
     return Response.json(
-      { error: error instanceof Error ? error.message : "Failed to export backup" },
+      { error: "Failed to export backup" },
       { status: 500 }
     );
   }

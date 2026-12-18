@@ -1,14 +1,15 @@
 import { NextRequest } from "next/server";
 import { db } from "@/db";
-import { plots } from "@/db/schema";
+import { plots, tenants } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import {
   isPlotAccessibleByActor,
   requireRoles,
   resolveActorContext,
+  requireActorScope,
 } from "@/lib/rbac";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 
@@ -36,13 +37,32 @@ const createPlotSchema = z.object({
 
 export async function GET(request: NextRequest) {
   try {
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    const authErr = requireActorScope(actor);
+    if (authErr) return authErr;
+
     const rows = await withDatabaseReady(async () => {
-      const actor = await resolveActorContext(request);
       const agencyPlots = await db
         .select()
         .from(plots)
         .where(eq(plots.agencyId, actor.agencyId))
         .orderBy(asc(plots.name));
+
+      // Tenants only ever see the plot they actually rent (plot rows carry
+      // landlord/caretaker contact details, so the whole agency list must not
+      // be exposed to a tenant session).
+      if (actor.role === "tenant") {
+        if (!actor.tenantId) return [];
+        const myRows = await db
+          .select({ plotId: tenants.plotId })
+          .from(tenants)
+          .where(and(eq(tenants.id, actor.tenantId), eq(tenants.agencyId, actor.agencyId)))
+          .limit(1);
+        const myPlotId = myRows[0]?.plotId ?? "";
+        if (!myPlotId) return [];
+        return agencyPlots.filter((p) => p.id === myPlotId);
+      }
+
       return agencyPlots.filter((p) => isPlotAccessibleByActor(actor, p));
     });
     return Response.json({ plots: rows });

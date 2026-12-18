@@ -135,6 +135,8 @@ export interface WorkspaceScopeOptions {
   landlordName?: string;
   caretakerName?: string;
   tenantId?: string;
+  /** Display name of the signed-in actor (used to match AI/audit channels). */
+  actorName?: string;
 }
 
 export async function getWorkspacePayload(
@@ -1099,6 +1101,14 @@ export async function getWorkspacePayload(
     let finalBackupLogs = enrichedLogs;
     let finalWaAiLogs = enrichedWaAiLogs;
 
+    /**
+     * Portal sessions get exactly their own records. Two extra guards are
+     * applied to "shared channel" collections (notifications, WhatsApp AI
+     * logs): a record that names somebody else's plot/tenant is dropped, and
+     * AI logs are matched on the signed-in actor, never on the role alone.
+     */
+    const normText = (value: string) => (value || "").trim().toLowerCase();
+
     if (activeRole === "landlord") {
       const targetLandlord = (scope?.landlordName || "").trim().toLowerCase();
       finalPlots = targetLandlord
@@ -1132,7 +1142,9 @@ export async function getWorkspacePayload(
         .filter((p) => {
           const c = p.caretakerName.trim().toLowerCase();
           if (!c) return false;
-          return targetCaretaker ? c === targetCaretaker : true;
+          // Fail closed: no caretaker in scope means no plots at all.
+          if (!targetCaretaker) return false;
+          return c === targetCaretaker;
         })
         .map((p) => ({
           ...p,
@@ -1151,16 +1163,38 @@ export async function getWorkspacePayload(
       finalMgmtLetters = [];
       finalBackupLogs = [];
       finalAuditLogs = [];
-      finalNotifs = enrichedNotifs.filter((n) => n.recipientRole === "caretaker");
-      finalWaAiLogs = enrichedWaAiLogs.filter(
-        (l) => l.verifiedRole === "caretaker"
+      const scopedTenantIds = new Set(finalTenants.map((t) => t.id));
+      // Tenant reminder/message bodies were previously unfiltered for
+      // caretakers, exposing other plots' tenant phone numbers.
+      finalMessages = enrichedMessages.filter((m) =>
+        scopedTenantIds.has(m.tenantId)
       );
+
+      const ownPlotNames = new Set(
+        finalPlots.map((p) => normText(p.name)).filter(Boolean)
+      );
+      const foreignPlotNames = enrichedPlots
+        .filter((p) => !pSet.has(p.id))
+        .map((p) => normText(p.name))
+        .filter((n) => Boolean(n) && !ownPlotNames.has(n));
+      const actorName = normText(scope?.actorName || "");
+      finalNotifs = enrichedNotifs.filter((n) => {
+        if (n.recipientRole !== "caretaker") return false;
+        const text = `${n.title} ${n.message}`.toLowerCase();
+        return !foreignPlotNames.some((name) => text.includes(name));
+      });
+      finalWaAiLogs = enrichedWaAiLogs.filter((l) => {
+        if (l.verifiedRole !== "caretaker") return false;
+        if (!actorName) return false;
+        return normText(l.verifiedActorName) === actorName;
+      });
       finalAgenciesList = agenciesList.filter((a) => a.id === activeAgencyId);
     } else if (activeRole === "tenant") {
       const targetTenantId = (scope?.tenantId || "").trim();
+      // Fail closed: a tenant session without its tenant id sees nothing.
       finalTenants = targetTenantId
         ? enrichedTenants.filter((t) => t.id === targetTenantId)
-        : enrichedTenants.slice(0, 1);
+        : [];
       const tIds = new Set(finalTenants.map((t) => t.id));
       const pIds = new Set(finalTenants.map((t) => t.plotId));
       finalPlots = enrichedPlots
@@ -1186,12 +1220,101 @@ export async function getWorkspacePayload(
       finalMgmtLetters = [];
       finalBackupLogs = [];
       finalAuditLogs = [];
-      finalNotifs = enrichedNotifs.filter((n) => n.recipientRole === "tenant");
-      finalWaAiLogs = enrichedWaAiLogs.filter(
-        (l) => l.verifiedRole === "tenant"
+      const myPlotNames = new Set(
+        finalPlots.map((p) => normText(p.name)).filter(Boolean)
       );
+      const foreignPlotNames = enrichedPlots
+        .filter((p) => !pIds.has(p.id))
+        .map((p) => normText(p.name))
+        .filter((n) => Boolean(n) && !myPlotNames.has(n));
+      const myTenantNames = new Set(
+        finalTenants.map((t) => normText(t.fullName)).filter(Boolean)
+      );
+      const foreignTenantNames = enrichedTenants
+        .filter((t) => !tIds.has(t.id))
+        .map((t) => normText(t.fullName))
+        .filter((n) => Boolean(n) && !myTenantNames.has(n));
+      const actorName = normText(scope?.actorName || "");
+      finalNotifs = enrichedNotifs.filter((n) => {
+        if (n.recipientRole !== "tenant") return false;
+        const text = `${n.title} ${n.message}`.toLowerCase();
+        if (foreignPlotNames.some((name) => text.includes(name))) return false;
+        if (foreignTenantNames.some((name) => text.includes(name))) {
+          return false;
+        }
+        return true;
+      });
+      finalWaAiLogs = enrichedWaAiLogs.filter((l) => {
+        if (l.verifiedRole !== "tenant") return false;
+        if (!actorName) return false;
+        return normText(l.verifiedActorName) === actorName;
+      });
       finalAgenciesList = agenciesList.filter((a) => a.id === activeAgencyId);
     }
+
+    /**
+     * KPIs are recomputed from the already-scoped collections for portal
+     * sessions, so a landlord / caretaker / tenant never receives agency-wide
+     * collection figures.
+     */
+    const scopedKpis: WorkspaceKpis =
+      activeRole === "admin"
+        ? kpis
+        : (() => {
+            const scopedPlots = finalPlots;
+            const scopedTenants = finalTenants.filter(
+              (t) => t.status === "active" || t.status === "notice"
+            );
+            const totalExpected = scopedPlots.reduce(
+              (sum, p) => sum + p.expectedRent,
+              0
+            );
+            const totalCollected = scopedPlots.reduce(
+              (sum, p) => sum + p.collectedRent,
+              0
+            );
+            const managementCommission = Number(
+              scopedPlots
+                .reduce((sum, p) => sum + p.commissionAmount, 0)
+                .toFixed(2)
+            );
+            return {
+              totalExpected,
+              totalCollected,
+              totalBalance: Math.max(0, totalExpected - totalCollected),
+              managementCommission,
+              effectiveCommissionRate:
+                totalCollected > 0
+                  ? Number(
+                      ((managementCommission / totalCollected) * 100).toFixed(2)
+                    )
+                  : Number(scopedPlots[0]?.commissionRate) || 0,
+              netLandlordPayable: Number(
+                Math.max(0, totalCollected - managementCommission).toFixed(2)
+              ),
+              collectionRate:
+                totalExpected > 0
+                  ? Math.min(
+                      100,
+                      Math.round((totalCollected / totalExpected) * 100)
+                    )
+                  : totalCollected > 0
+                  ? 100
+                  : 0,
+              activeTenantsCount: scopedTenants.length,
+              paidTenantsCount: scopedTenants.filter(
+                (t) =>
+                  t.paymentStatus === "paid" || t.paymentStatus === "overpaid"
+              ).length,
+              partialTenantsCount: scopedTenants.filter(
+                (t) => t.paymentStatus === "partial"
+              ).length,
+              arrearsTenantsCount: scopedTenants.filter(
+                (t) => t.paymentStatus === "arrears"
+              ).length,
+              totalPlotsCount: scopedPlots.length,
+            };
+          })();
 
     return {
       billingPeriod,
@@ -1247,7 +1370,7 @@ export async function getWorkspacePayload(
         ownerName: resolvedAgency.ownerName || "Agency Admin",
       },
       agenciesList: finalAgenciesList,
-      kpis,
+      kpis: scopedKpis,
       plots: finalPlots,
       landlordsSummary:
         activeRole === "landlord"

@@ -10,6 +10,7 @@ import {
   isPlotAccessibleByActor,
   requireRoles,
   resolveActorContext,
+  requireActorScope,
 } from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
@@ -26,8 +27,11 @@ const createMessageSchema = z.object({
 
 export async function GET(request: NextRequest) {
   try {
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    const authErr = requireActorScope(actor);
+    if (authErr) return authErr;
+
     const rows = await withDatabaseReady(async () => {
-      const actor = await resolveActorContext(request);
       const agencyPlots = await db
         .select()
         .from(plots)

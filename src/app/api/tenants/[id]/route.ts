@@ -190,6 +190,22 @@ export async function DELETE(
       const agErr = assertSameAgency(actor, existing.agencyId, "tenant");
       if (agErr) return { response: agErr };
 
+      const [plot] = await db
+        .select()
+        .from(plots)
+        .where(eq(plots.id, existing.plotId))
+        .limit(1);
+      if (!plot) {
+        return { error: "Plot not found", status: 404 as const };
+      }
+
+      const scopeErr = assertPlotScope(
+        actor,
+        plot,
+        "delete tenants in this plot"
+      );
+      if (scopeErr) return { response: scopeErr };
+
       const [row] = await db
         .delete(tenants)
         .where(eq(tenants.id, id))

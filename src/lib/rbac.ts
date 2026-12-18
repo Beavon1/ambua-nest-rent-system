@@ -1,116 +1,187 @@
 import type { NextRequest } from "next/server";
 import { db } from "@/db";
-import { agencies } from "@/db/schema";
+import { agencies, plots as plotsTable } from "@/db/schema";
 import { DEFAULT_AGENCY_ID } from "@/db/bootstrap";
 import { asc, desc, eq } from "drizzle-orm";
 import type { ViewRole } from "./types";
+import {
+  normalizeRole,
+  readSessionTokenFromRequest,
+  resolveSessionToken,
+  type ResolvedSession,
+} from "./session";
+
+/**
+ * Authorization model (fail-closed)
+ * ---------------------------------
+ *  - The actor is derived ONLY from the server-side session cookie.
+ *  - Client supplied `x-ambua-*` headers, query params and body fields are
+ *    ignored for identity purposes (they used to be trusted — that was the
+ *    single largest hole in the app).
+ *  - Every route must call `requireActorScope` (reads) or `requireRoles`
+ *    (writes) before touching data. Both return 401 when unauthenticated.
+ *  - A portal session without its scope (e.g. a caretaker session with no
+ *    caretaker name) is rejected with 403 instead of silently widening access.
+ */
 
 export interface ActorContext {
+  authenticated: boolean;
   role: ViewRole;
   agencyId: string;
   agencyExplicit: boolean;
   landlordName: string;
   caretakerName: string;
   tenantId: string;
+  actorName: string;
+  sessionId: string;
+  expiresAt: string;
 }
 
-function normalizeRole(raw: string | null | undefined): ViewRole {
-  const val = (raw ?? "").trim().toLowerCase();
-  if (val === "caretaker" || val === "landlord" || val === "tenant") {
-    return val;
-  }
-  return "admin";
+function anonymousActor(): ActorContext {
+  return {
+    authenticated: false,
+    role: "admin",
+    agencyId: "",
+    agencyExplicit: false,
+    landlordName: "",
+    caretakerName: "",
+    tenantId: "",
+    actorName: "",
+    sessionId: "",
+    expiresAt: "",
+  };
 }
 
-function normStr(val: string | null | undefined): string {
-  return (val ?? "").trim().toLowerCase();
+function actorFromSession(session: ResolvedSession): ActorContext {
+  return {
+    authenticated: true,
+    role: normalizeRole(session.role),
+    agencyId: session.agencyId,
+    agencyExplicit: true,
+    landlordName: session.landlordName,
+    caretakerName: session.caretakerName,
+    tenantId: session.tenantId,
+    actorName: session.actorName,
+    sessionId: session.id,
+    expiresAt: session.expiresAt.toISOString(),
+  };
 }
 
+/**
+ * Resolves the actor for a request from its session cookie.
+ *
+ * The `body` argument is accepted for backwards compatibility with existing
+ * call sites but is deliberately ignored: request bodies can never choose the
+ * role or the workspace.
+ */
 export async function resolveActorContext(
   request: NextRequest,
   body?: Record<string, unknown> | null
 ): Promise<ActorContext> {
-  const sp = request.nextUrl.searchParams;
-  const h = request.headers;
+  void body;
 
-  const rawRole =
-    h.get("x-ambua-role") ??
-    sp.get("role") ??
-    (typeof body?.actorRole === "string" ? body.actorRole : null);
+  const token = readSessionTokenFromRequest(request);
+  const session = await resolveSessionToken(token);
+  if (!session) return anonymousActor();
 
-  const rawAgencyId =
-    h.get("x-ambua-agency-id") ??
-    sp.get("agencyId") ??
-    (typeof body?.agencyId === "string" ? body.agencyId : null);
+  // Defensive: confirm the workspace still exists and is reachable.
+  const [agency] = await db
+    .select({ id: agencies.id })
+    .from(agencies)
+    .where(eq(agencies.id, session.agencyId))
+    .limit(1);
 
-  const landlordName =
-    h.get("x-ambua-landlord") ??
-    sp.get("landlordName") ??
-    (typeof body?.actorLandlordName === "string"
-      ? body.actorLandlordName
-      : "") ??
-    "";
+  if (!agency) return anonymousActor();
 
-  const caretakerName =
-    h.get("x-ambua-caretaker") ??
-    sp.get("caretakerName") ??
-    (typeof body?.actorCaretakerName === "string"
-      ? body.actorCaretakerName
-      : "") ??
-    "";
+  return actorFromSession(session);
+}
 
-  const tenantId =
-    h.get("x-ambua-tenant-id") ??
-    sp.get("tenantIdScope") ??
-    (typeof body?.actorTenantId === "string" ? body.actorTenantId : "") ??
-    "";
+/** Resolves the primary workspace id (used only for unauthenticated branding). */
+export async function resolvePrimaryAgencyId(): Promise<string> {
+  const [primary] = await db
+    .select({ id: agencies.id })
+    .from(agencies)
+    .orderBy(desc(agencies.isPrimary), asc(agencies.createdAt))
+    .limit(1);
+  return primary?.id ?? DEFAULT_AGENCY_ID;
+}
 
-  const explicitAgencyId = (rawAgencyId ?? "").trim();
-  let resolvedAgencyId = explicitAgencyId;
-
-  if (explicitAgencyId) {
-    const [found] = await db
-      .select({ id: agencies.id })
-      .from(agencies)
-      .where(eq(agencies.id, explicitAgencyId))
-      .limit(1);
-    if (found) {
-      resolvedAgencyId = found.id;
-    }
-  } else {
-    const [primary] = await db
-      .select({ id: agencies.id })
-      .from(agencies)
-      .orderBy(desc(agencies.isPrimary), asc(agencies.createdAt))
-      .limit(1);
-    resolvedAgencyId = primary?.id ?? DEFAULT_AGENCY_ID;
-  }
-
-  return {
-    role: normalizeRole(rawRole),
-    agencyId: resolvedAgencyId,
-    agencyExplicit: Boolean(explicitAgencyId),
-    landlordName: landlordName.trim(),
-    caretakerName: caretakerName.trim(),
-    tenantId: tenantId.trim(),
-  };
+export function unauthorizedResponse(
+  message = "Authentication required. Sign in to continue."
+): Response {
+  return Response.json(
+    { error: message, code: "UNAUTHENTICATED" },
+    { status: 401, headers: { "Cache-Control": "no-store" } }
+  );
 }
 
 export function forbiddenResponse(message: string): Response {
   return Response.json(
-    {
-      error: message,
-      code: "FORBIDDEN",
-    },
-    { status: 403 }
+    { error: message, code: "FORBIDDEN" },
+    { status: 403, headers: { "Cache-Control": "no-store" } }
   );
 }
 
+export function notFoundResponse(message = "Record not found"): Response {
+  return Response.json(
+    { error: message, code: "NOT_FOUND" },
+    { status: 404, headers: { "Cache-Control": "no-store" } }
+  );
+}
+
+/** 401 when unauthenticated, otherwise null. */
+export function requireAuth(actor: ActorContext): Response | null {
+  if (!actor.authenticated) return unauthorizedResponse();
+  return null;
+}
+
+/**
+ * 401 when unauthenticated and 403 when the session's role scope is incomplete
+ * (a caretaker session with no caretaker name, a tenant session with no tenant
+ * id, …). This is what makes portal isolation fail closed.
+ */
+export function requireActorScope(actor: ActorContext): Response | null {
+  const authErr = requireAuth(actor);
+  if (authErr) return authErr;
+
+  if (actor.role === "admin") return null;
+
+  if (!actor.agencyId) {
+    return forbiddenResponse(
+      "Forbidden: this session is not bound to a workspace."
+    );
+  }
+
+  if (actor.role === "landlord" && !actor.landlordName) {
+    return forbiddenResponse(
+      "Forbidden: this landlord session has no landlord scope assigned. Ask the agency to re-issue your portal link."
+    );
+  }
+
+  if (actor.role === "caretaker" && !actor.caretakerName) {
+    return forbiddenResponse(
+      "Forbidden: this caretaker session has no caretaker scope assigned. Ask the agency to re-issue your portal link."
+    );
+  }
+
+  if (actor.role === "tenant" && !actor.tenantId) {
+    return forbiddenResponse(
+      "Forbidden: this tenant session has no tenant scope assigned. Ask the agency to re-issue your portal link."
+    );
+  }
+
+  return null;
+}
+
+/** Role allowlist check. Always performs the auth + scope checks first. */
 export function requireRoles(
   actor: ActorContext,
   allowed: ViewRole[],
   actionDescription: string
 ): Response | null {
+  const scopeErr = requireActorScope(actor);
+  if (scopeErr) return scopeErr;
+
   if (!allowed.includes(actor.role)) {
     return forbiddenResponse(
       `Forbidden: Role "${actor.role}" is not permitted to ${actionDescription}.`
@@ -124,8 +195,17 @@ export function assertSameAgency(
   recordAgencyId: string | null | undefined,
   resourceLabel = "record"
 ): Response | null {
-  if (!recordAgencyId) return null;
-  if (actor.agencyId && recordAgencyId !== actor.agencyId) {
+  const authErr = requireAuth(actor);
+  if (authErr) return authErr;
+
+  // Fail closed: a record without an owning workspace is never served.
+  if (!recordAgencyId) {
+    return forbiddenResponse(
+      `Forbidden: ${resourceLabel} has no workspace ownership recorded.`
+    );
+  }
+
+  if (recordAgencyId !== actor.agencyId) {
     return forbiddenResponse(
       `Forbidden: Cross-agency isolation violation — cannot access ${resourceLabel} belonging to another agency workspace.`
     );
@@ -133,6 +213,19 @@ export function assertSameAgency(
   return null;
 }
 
+function normStr(val: string | null | undefined): string {
+  return (val ?? "").trim().toLowerCase();
+}
+
+/**
+ * Strict plot visibility. Every branch fails closed:
+ *  - admin      → all plots in their workspace
+ *  - landlord   → plots whose landlord matches the session's landlord exactly
+ *  - caretaker  → plots assigned to the session's caretaker (never a plot with
+ *                 no caretaker, never another caretaker's plot)
+ *  - tenant     → only the plot that owns their own tenancy (resolved by the
+ *                 caller, which must also filter by tenantId)
+ */
 export function isPlotAccessibleByActor(
   actor: ActorContext,
   plot: {
@@ -141,18 +234,58 @@ export function isPlotAccessibleByActor(
     caretakerName: string;
   }
 ): boolean {
-  if (plot.agencyId !== actor.agencyId) return false;
+  if (!actor.authenticated) return false;
+  if (!actor.agencyId || plot.agencyId !== actor.agencyId) return false;
+
   if (actor.role === "admin") return true;
+
   if (actor.role === "landlord") {
-    if (!actor.landlordName) return true;
+    if (!actor.landlordName) return false;
     return normStr(plot.landlordName) === normStr(actor.landlordName);
   }
+
   if (actor.role === "caretaker") {
-    if (!plot.caretakerName.trim()) return false;
-    if (!actor.caretakerName) return true;
-    return normStr(plot.caretakerName) === normStr(actor.caretakerName);
+    if (!actor.caretakerName) return false;
+    const plotCaretaker = (plot.caretakerName ?? "").trim();
+    if (!plotCaretaker) return false;
+    return normStr(plotCaretaker) === normStr(actor.caretakerName);
   }
-  return true;
+
+  // Tenants: visibility is decided per-record by tenantId, never by plot.
+  if (actor.role === "tenant") return Boolean(actor.tenantId);
+
+  return false;
+}
+
+/**
+ * Accessible plot ids for the actor, computed in one query. Routes use this to
+ * scope every list/detail query at the database level instead of filtering
+ * after the fact.
+ */
+export async function getAccessiblePlotIds(
+  actor: ActorContext,
+  allPlots?: Array<{
+    id: string;
+    agencyId: string;
+    landlordName: string;
+    caretakerName: string;
+  }>
+): Promise<string[]> {
+  if (!actor.authenticated || !actor.agencyId) return [];
+
+  const rows =
+    allPlots ??
+    (await db
+      .select({
+        id: plotsTable.id,
+        agencyId: plotsTable.agencyId,
+        landlordName: plotsTable.landlordName,
+        caretakerName: plotsTable.caretakerName,
+      })
+      .from(plotsTable)
+      .where(eq(plotsTable.agencyId, actor.agencyId)));
+
+  return rows.filter((plot) => isPlotAccessibleByActor(actor, plot)).map((p) => p.id);
 }
 
 export function assertPlotScope(
@@ -165,33 +298,41 @@ export function assertPlotScope(
   },
   actionLabel = "access this plot"
 ): Response | null {
+  const authErr = requireAuth(actor);
+  if (authErr) return authErr;
+
   const agErr = assertSameAgency(actor, plot.agencyId, "plot");
   if (agErr) return agErr;
 
   if (actor.role === "admin") return null;
 
   if (actor.role === "landlord") {
-    if (
-      actor.landlordName &&
-      normStr(plot.landlordName) !== normStr(actor.landlordName)
-    ) {
+    if (!actor.landlordName) {
       return forbiddenResponse(
-        `Forbidden: Landlord "${actor.landlordName}" cannot ${actionLabel} outside their assigned property portfolio.`
+        "Forbidden: this landlord session has no landlord scope assigned."
+      );
+    }
+    if (normStr(plot.landlordName) !== normStr(actor.landlordName)) {
+      return forbiddenResponse(
+        `Forbidden: you cannot ${actionLabel} outside your assigned property portfolio.`
       );
     }
     return null;
   }
 
   if (actor.role === "caretaker") {
-    if (!plot.caretakerName.trim()) {
+    if (!actor.caretakerName) {
       return forbiddenResponse(
-        `Forbidden: Plot "${plot.name ?? ""}" has no caretaker assigned (direct agency management only).`
+        "Forbidden: this caretaker session has no caretaker scope assigned."
       );
     }
-    if (
-      actor.caretakerName &&
-      normStr(plot.caretakerName) !== normStr(actor.caretakerName)
-    ) {
+    const plotCaretaker = (plot.caretakerName ?? "").trim();
+    if (!plotCaretaker) {
+      return forbiddenResponse(
+        `Forbidden: Plot "${plot.name ?? ""}" is managed directly by the agency and is not assigned to any caretaker.`
+      );
+    }
+    if (normStr(plotCaretaker) !== normStr(actor.caretakerName)) {
       return forbiddenResponse(
         `Forbidden: Caretaker "${actor.caretakerName}" is not assigned to plot "${plot.name ?? ""}".`
       );
@@ -199,5 +340,35 @@ export function assertPlotScope(
     return null;
   }
 
+  // Tenants are scoped per record (tenantId) by the calling route.
+  if (actor.role === "tenant") return null;
+
+  return forbiddenResponse("Forbidden: unknown role scope.");
+}
+
+/**
+ * Tenant record scope. Call this with the record's tenantId for every
+ * tenant-owned detail route.
+ */
+export function assertTenantScope(
+  actor: ActorContext,
+  recordTenantId: string | null | undefined,
+  actionLabel = "access this tenant record"
+): Response | null {
+  const authErr = requireAuth(actor);
+  if (authErr) return authErr;
+
+  if (actor.role !== "tenant") return null;
+
+  if (!actor.tenantId) {
+    return forbiddenResponse(
+      "Forbidden: this tenant session has no tenant scope assigned."
+    );
+  }
+  if ((recordTenantId ?? "").trim() !== actor.tenantId) {
+    return forbiddenResponse(
+      `Forbidden: you cannot ${actionLabel} for another tenant.`
+    );
+  }
   return null;
 }

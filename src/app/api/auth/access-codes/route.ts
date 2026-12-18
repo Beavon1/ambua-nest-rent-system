@@ -8,6 +8,7 @@ import {
 } from "@/lib/access-codes";
 import { requireRoles, resolveActorContext } from "@/lib/rbac";
 import { recordAuthEvent } from "@/lib/auth-audit";
+import { writeAuditLog } from "@/lib/audit";
 import { clientIpFromRequest } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -97,6 +98,26 @@ export async function POST(request: NextRequest) {
       actorName: actor.actorName,
       scopeLabel: minted.item.label || parsed.data.role,
       detail: `Portal code ${minted.item.id} issued`,
+      ip: clientIpFromRequest(request),
+      userAgent: request.headers.get("user-agent") ?? "",
+    });
+
+    await writeAuditLog({
+      agencyId: actor.agencyId,
+      actor,
+      action: "access_code_minted",
+      entityType: "portal_access_code",
+      entityId: minted.item.id,
+      summary: `Issued a ${parsed.data.role} portal code${
+        parsed.data.label ? ` ("${parsed.data.label}")` : ""
+      }${parsed.data.expiresInDays ? `, valid ${parsed.data.expiresInDays} days` : ""}.`,
+      after: {
+        role: parsed.data.role,
+        landlordName: parsed.data.landlordName,
+        caretakerName: parsed.data.caretakerName,
+        tenantId: parsed.data.tenantId,
+        expiresInDays: parsed.data.expiresInDays,
+      },
       ip: clientIpFromRequest(request),
       userAgent: request.headers.get("user-agent") ?? "",
     });

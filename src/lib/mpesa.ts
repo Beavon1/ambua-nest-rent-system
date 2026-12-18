@@ -8,6 +8,8 @@ export interface ParsedMpesaMessage {
   senderPhone: string;
   paymentDate: string;
   billingPeriod: string;
+  /** Account/unit reference typed by the payer (BillRefNumber, "Account: X"). */
+  accountReference: string;
   messageHash: string;
   normalizedText: string;
 }
@@ -90,6 +92,24 @@ export function parseMpesaMessage(rawMessage: string): ParsedMpesaMessage {
     }
   }
 
+  // 5. Extract the account / unit reference the payer entered.
+  //    "for account BENOM01", "Account: KOKWAS-3", "Acc No 04"
+  let accountReference = "";
+  const labelled = normalizedText.match(
+    /\bacc(?:ount)?\.?\s*(?:no\.?|number|ref\.?)?\s*[:#-]?\s*([A-Za-z0-9][A-Za-z0-9/_.-]{1,31})/i
+  );
+  if (labelled) {
+    accountReference = labelled[1];
+  } else {
+    const forRef = normalizedText.match(
+      /\bfor\s+(?:account\s+)?([A-Za-z0-9][A-Za-z0-9/_.-]{1,31})\b/i
+    );
+    // Only trust it when it looks like a reference (contains a digit).
+    if (forRef && /\d/.test(forRef[1])) {
+      accountReference = forRef[1];
+    }
+  }
+
   return {
     mpesaCode,
     amount,
@@ -97,6 +117,7 @@ export function parseMpesaMessage(rawMessage: string): ParsedMpesaMessage {
     senderPhone,
     paymentDate,
     billingPeriod: paymentDate.slice(0, 7),
+    accountReference,
     messageHash,
     normalizedText,
   };

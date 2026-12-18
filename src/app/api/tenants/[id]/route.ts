@@ -5,6 +5,8 @@ import { withDatabaseReady } from "@/db/bootstrap";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
+import { writeAuditLog } from "@/lib/audit";
+import { phoneForStorage } from "@/lib/phone";
 import {
   assertPlotScope,
   assertSameAgency,
@@ -125,11 +127,46 @@ export async function PATCH(
         patch.lockoutPenaltyDue = 0;
       }
 
+      // Canonical Kenyan phone storage (2547… / 2541…).
+      const normalizedPatch: Record<string, unknown> = { ...patch };
+      if (typeof normalizedPatch.phone === "string") {
+        normalizedPatch.phone = phoneForStorage(normalizedPatch.phone);
+      }
+
       const [row] = await db
         .update(tenants)
-        .set({ ...patch, updatedAt: new Date() })
+        .set({ ...normalizedPatch, updatedAt: new Date() })
         .where(eq(tenants.id, id))
         .returning();
+
+      // Status transitions (active → notice/vacated, etc.) are money-relevant:
+      // they change what the tenant is expected to pay next period.
+      if (row && parsed.data.status !== undefined && row.status !== before.status) {
+        await writeAuditLog({
+          agencyId: plot.agencyId,
+          actor,
+          action: "tenant_status_changed",
+          entityType: "tenant",
+          entityId: row.id,
+          summary: `${row.fullName} (${plot.name} Unit ${row.unitNumber}) status changed from "${before.status}" to "${row.status}".`,
+          before: { status: before.status },
+          after: { status: row.status },
+          metadata: { plotId: plot.id, unitNumber: row.unitNumber },
+        });
+      }
+
+      if (row && parsed.data.phone !== undefined && row.phone !== before.phone) {
+        await writeAuditLog({
+          agencyId: plot.agencyId,
+          actor,
+          action: "tenant_phone_changed",
+          entityType: "tenant",
+          entityId: row.id,
+          summary: `Phone for ${row.fullName} (${plot.name} Unit ${row.unitNumber}) changed from "${before.phone || "none"}" to "${row.phone || "none"}".`,
+          before: { phone: before.phone },
+          after: { phone: row.phone },
+        });
+      }
 
       if (
         row &&

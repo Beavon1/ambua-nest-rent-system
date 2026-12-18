@@ -6,6 +6,7 @@ import { asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { getTodayISO } from "@/lib/format";
+import { phoneForStorage } from "@/lib/phone";
 import { buildTenancyAgreementDraft } from "@/lib/agreement-template";
 import {
   assertSameAgency,
@@ -127,7 +128,7 @@ export async function POST(request: NextRequest) {
           plotId: parsed.data.plotId,
           unitNumber: parsed.data.unitNumber,
           fullName: resolvedName,
-          phone: parsed.data.phone,
+          phone: phoneForStorage(parsed.data.phone),
           idNumber: parsed.data.idNumber,
           monthlyRent: parsed.data.monthlyRent,
           depositAmount:

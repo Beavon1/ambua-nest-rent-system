@@ -8,6 +8,7 @@ import crypto from "crypto";
 import { getCurrentPeriod, getTodayISO, normalizeMpesaCode } from "@/lib/format";
 import { hashRawMessage } from "@/lib/mpesa";
 import { dispatchWhatsAppReceipt } from "@/lib/whatsapp-receipt";
+import { writeAuditLog } from "@/lib/audit";
 import {
   assertSameAgency,
   isPlotAccessibleByActor,
@@ -175,6 +176,23 @@ export async function POST(request: NextRequest) {
           updatedAt: now,
         })
         .returning();
+
+      await writeAuditLog({
+        agencyId: plot.agencyId,
+        actor,
+        action: "payment_recorded_manually",
+        entityType: "payment",
+        entityId: created.id,
+        summary: `Recorded KES ${Number(parsed.data.amount).toLocaleString()} (${parsed.data.paymentMethod}${mpesaCode ? `, ${mpesaCode}` : ""}) for ${tenant.fullName} — ${plot.name} Unit ${tenant.unitNumber}, period ${billingPeriod}.`,
+        after: {
+          amount: parsed.data.amount,
+          mpesaCode,
+          paymentMethod: parsed.data.paymentMethod,
+          paymentDate,
+          billingPeriod,
+          tenantId: tenant.id,
+        },
+      });
 
       const whatsappDelivery = await dispatchWhatsAppReceipt({
         paymentId: created.id,

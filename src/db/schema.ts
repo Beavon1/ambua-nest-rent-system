@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   text,
@@ -180,6 +181,8 @@ export const payments = pgTable(
     whatsappReceiptMessageId: text("whatsapp_receipt_message_id")
       .notNull()
       .default(""),
+    /** M-Pesa ingestion event that produced this ledger row (idempotency). */
+    ingestionEventId: text("ingestion_event_id").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -645,6 +648,14 @@ export const auditLogs = pgTable(
     entityId: text("entity_id").notNull().default(""),
     summary: text("summary").notNull(),
     metadataJson: text("metadata_json").notNull().default("{}"),
+    // Which portal surface performed the action, and the scope it acted within
+    // (e.g. caretaker:Daniel, landlord:Benedict, tenant:ten-abc123).
+    actorPortal: text("actor_portal").notNull().default("admin"),
+    actorScope: text("actor_scope").notNull().default(""),
+    beforeJson: text("before_json").notNull().default(""),
+    afterJson: text("after_json").notNull().default(""),
+    ipHash: text("ip_hash").notNull().default(""),
+    userAgent: text("user_agent").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -652,6 +663,8 @@ export const auditLogs = pgTable(
   (table) => [
     index("idx_audit_logs_agency").on(table.agencyId),
     index("idx_audit_logs_entity").on(table.entityType, table.entityId),
+    index("idx_audit_logs_action").on(table.action),
+    index("idx_audit_logs_created").on(table.createdAt),
   ]
 );
 
@@ -810,6 +823,107 @@ export type AgreementRow = typeof agreements.$inferSelect;
 export type HouseInspectionRow = typeof houseInspections.$inferSelect;
 export type InspectionPhotoRow = typeof inspectionPhotos.$inferSelect;
 export type VacateNoticeRow = typeof vacateNotices.$inferSelect;
+/**
+ * M-Pesa ingestion events: every callback or pasted confirmation is recorded
+ * exactly once. The unique indexes are the double-credit guard — a retried
+ * callback (same receipt number) or a re-pasted SMS (same deterministic hash)
+ * fails the insert and is reported as a duplicate instead of crediting a unit
+ * twice.
+ */
+export const mpesaIngestionEvents = pgTable(
+  "mpesa_ingestion_events",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    /** callback | paste | manual */
+    source: text("source").notNull().default("paste"),
+    mpesaReceiptNumber: text("mpesa_receipt_number").notNull().default(""),
+    fallbackHash: text("fallback_hash").notNull().default(""),
+    rawMessage: text("raw_message").notNull().default(""),
+    amount: doublePrecision("amount").notNull().default(0),
+    senderPhone: text("sender_phone").notNull().default(""),
+    senderName: text("sender_name").notNull().default(""),
+    accountReference: text("account_reference").notNull().default(""),
+    billingPeriod: text("billing_period").notNull().default(""),
+    /** matched | needs_review | pending_verification | duplicate | rejected */
+    status: text("status").notNull().default("needs_review"),
+    /** receipt | account_reference | phone | manual | none */
+    matchStrategy: text("match_strategy").notNull().default("none"),
+    matchConfidence: integer("match_confidence").notNull().default(0),
+    reviewReasons: text("review_reasons").notNull().default("[]"),
+    tenantId: text("tenant_id").notNull().default(""),
+    plotId: text("plot_id").notNull().default(""),
+    submissionId: text("submission_id").notNull().default(""),
+    paymentId: text("payment_id").notNull().default(""),
+    reviewedBy: text("reviewed_by").notNull().default(""),
+    reviewedAt: text("reviewed_at").notNull().default(""),
+    reviewNote: text("review_note").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_mpesa_ing_agency_receipt")
+      .on(table.agencyId, table.mpesaReceiptNumber)
+      .where(sql`${table.mpesaReceiptNumber} <> ''`),
+    uniqueIndex("uq_mpesa_ing_agency_hash")
+      .on(table.agencyId, table.fallbackHash)
+      .where(sql`${table.fallbackHash} <> ''`),
+    index("idx_mpesa_ing_agency_status").on(table.agencyId, table.status),
+    index("idx_mpesa_ing_tenant").on(table.tenantId),
+    index("idx_mpesa_ing_created").on(table.createdAt),
+  ]
+);
+
+/**
+ * WhatsApp message log: outbound receipts/reminders/notices and inbound Cloud
+ * API messages, with delivery status transitions (queued → sent → delivered →
+ * read, or failed). `wa_message_id` is unique per workspace so a retried
+ * webhook delivery can never be processed twice.
+ */
+export const whatsappMessages = pgTable(
+  "whatsapp_messages",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    /** inbound | outbound */
+    direction: text("direction").notNull().default("outbound"),
+    waMessageId: text("wa_message_id").notNull().default(""),
+    /** payment | reminder | notice | chat | "" */
+    relatedType: text("related_type").notNull().default(""),
+    relatedId: text("related_id").notNull().default(""),
+    recipientPhone: text("recipient_phone").notNull().default(""),
+    templateName: text("template_name").notNull().default(""),
+    bodyPreview: text("body_preview").notNull().default(""),
+    /** queued | sent | delivered | read | failed */
+    status: text("status").notNull().default("queued"),
+    error: text("error").notNull().default(""),
+    /** cloud | manual | webhook */
+    provider: text("provider").notNull().default("cloud"),
+    attempts: integer("attempts").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_wa_msg_agency_message")
+      .on(table.agencyId, table.waMessageId)
+      .where(sql`${table.waMessageId} <> ''`),
+    index("idx_wa_msg_agency_status").on(table.agencyId, table.status),
+    index("idx_wa_msg_related").on(table.relatedType, table.relatedId),
+    index("idx_wa_msg_created").on(table.createdAt),
+  ]
+);
+
+export type MpesaIngestionEventRow = typeof mpesaIngestionEvents.$inferSelect;
+export type WhatsAppMessageRow = typeof whatsappMessages.$inferSelect;
+
 export type MpesaSubmissionRow = typeof mpesaSubmissions.$inferSelect;
 export type BankMessageRow = typeof bankMessages.$inferSelect;
 export type ReminderScheduleRow = typeof reminderSchedules.$inferSelect;

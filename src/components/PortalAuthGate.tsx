@@ -90,10 +90,14 @@ export function PortalAuthGate({
   );
 
   // One-click portal links (`/portal/caretaker?code=ANR-XXXX-XXXX`).
+  // Deferred to a macrotask so the auto-submit (and its state updates) happens
+  // after paint, never synchronously inside the effect body.
   useEffect(() => {
-    if (initialCode && initialCode.trim().length >= 6) {
+    if (!initialCode || initialCode.trim().length < 6) return;
+    const timer = setTimeout(() => {
       void submit(initialCode);
-    }
+    }, 0);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

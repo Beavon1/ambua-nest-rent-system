@@ -42,6 +42,8 @@ import {
   Unlock,
   FileEdit,
   Bot,
+  ShieldAlert,
+  History,
 } from "lucide-react";
 import type {
   Agency,
@@ -84,6 +86,8 @@ import { BackupRestoreSection } from "./BackupRestoreSection";
 import { ReceiptModal, WhatsAppStatusBadge } from "./ReceiptModal";
 import { TenantMessagingModal } from "./TenantMessagingModal";
 import { SettingsSection } from "./SettingsSection";
+import ReconciliationSection from "./ReconciliationSection";
+import AuditTrailSection from "./AuditTrailSection";
 import { LandlordPortalView } from "./LandlordPortalView";
 import { TenantPortalView } from "./TenantPortalView";
 import { CaretakerPortalView } from "./CaretakerPortalView";
@@ -107,6 +111,8 @@ type ActiveTab =
   | "bank"
   | "letters"
   | "ai"
+  | "review"
+  | "audit"
   | "backup"
   | "settings";
 
@@ -1081,6 +1087,12 @@ export function AmbuaDashboard({
               .length,
     },
     {
+      id: "review",
+      label: "M-Pesa Reconciliation",
+      shortLabel: "Review",
+      icon: ShieldAlert,
+    },
+    {
       id: "tenants",
       label: "Tenants & Contacts",
       shortLabel: "Tenants",
@@ -1139,6 +1151,12 @@ export function AmbuaDashboard({
       badge:
         workspace?.whatsappAiLogs.filter((l) => l.handoffRequired).length ||
         undefined,
+    },
+    {
+      id: "audit",
+      label: "Audit Trail",
+      shortLabel: "Audit",
+      icon: History,
     },
     {
       id: "backup",
@@ -3356,6 +3374,25 @@ export function AmbuaDashboard({
                     onToast={pushToast}
                   />
                 )}
+
+                {/* ---------- TAB 8d: M-PESA RECONCILIATION / NEEDS REVIEW ---------- */}
+                {activeTab === "review" && (
+                  <ReconciliationSection
+                    tenants={workspace.tenants.map((t) => ({
+                      id: t.id,
+                      fullName: t.fullName,
+                      unitNumber: t.unitNumber,
+                      plotName: t.plotName,
+                    }))}
+                    onToast={pushToast}
+                    onChanged={async () => {
+                      await fetchWorkspace(billingPeriod);
+                    }}
+                  />
+                )}
+
+                {/* ---------- TAB 8e: AUDIT TRAIL ---------- */}
+                {activeTab === "audit" && <AuditTrailSection onToast={pushToast} />}
 
                 {/* ---------- TAB 9: BACKUP & RESTORE ---------- */}
                 {activeTab === "backup" && (

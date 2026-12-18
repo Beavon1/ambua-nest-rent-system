@@ -2,7 +2,6 @@ import crypto from "crypto";
 import { db } from "@/db";
 import {
   agencies,
-  auditLogs,
   payments,
   plots,
   tenantMessages,
@@ -19,6 +18,8 @@ import {
   toWhatsAppPhone,
 } from "./format";
 import type { WhatsAppReceiptStatus } from "./types";
+import { writeAuditLog } from "./audit";
+import { recordWhatsAppMessage } from "./whatsapp-log";
 
 export interface WhatsAppReceiptFormatInput {
   agencyName: string;
@@ -75,31 +76,38 @@ ${input.thankYouNote || "Thank you for your timely rent payment!"}
 — ${brand}${input.agencyPhone ? ` | Tel: ${input.agencyPhone}` : ""}`;
 }
 
+/**
+ * Legacy audit helper — delegates to the shared writer in `lib/audit.ts` so
+ * portal scope, before/after snapshots and IP hashing are applied uniformly.
+ */
 export async function logAuditEntry(entry: {
   agencyId: string;
   actorRole?: string;
   actorName?: string;
+  actorPortal?: string;
+  actorScope?: string;
   action: string;
   entityType: string;
   entityId?: string;
   summary: string;
+  before?: unknown;
+  after?: unknown;
   metadata?: Record<string, unknown>;
 }): Promise<void> {
-  try {
-    await db.insert(auditLogs).values({
-      id: `aud-${crypto.randomUUID().slice(0, 12)}`,
-      agencyId: entry.agencyId,
-      actorRole: entry.actorRole || "admin",
-      actorName: entry.actorName || "System",
-      action: entry.action,
-      entityType: entry.entityType,
-      entityId: entry.entityId || "",
-      summary: entry.summary,
-      metadataJson: JSON.stringify(entry.metadata ?? {}),
-    });
-  } catch (err) {
-    console.error("[logAuditEntry] Warning:", err);
-  }
+  await writeAuditLog({
+    agencyId: entry.agencyId,
+    actorRole: entry.actorRole,
+    actorName: entry.actorName,
+    actorPortal: entry.actorPortal,
+    actorScope: entry.actorScope,
+    action: entry.action,
+    entityType: entry.entityType,
+    entityId: entry.entityId,
+    summary: entry.summary,
+    before: entry.before,
+    after: entry.after,
+    metadata: entry.metadata,
+  });
 }
 
 export interface DispatchWhatsAppReceiptResult {
@@ -274,6 +282,28 @@ export async function dispatchWhatsAppReceipt(options: {
     status = "manual_ready";
     errorMsg =
       "WhatsApp Cloud API env vars not configured — one-click wa.me receipt ready.";
+  }
+
+  // Delivery log entry (queued/sent/delivered/read is advanced by the webhook).
+  if (plot && tenant) {
+    await recordWhatsAppMessage({
+      agencyId: plot.agencyId,
+      direction: "outbound",
+      waMessageId: messageId,
+      relatedType: "payment",
+      relatedId: payment.id,
+      recipientPhone: waPhone || tenantPhone,
+      templateName: "rent_receipt",
+      bodyPreview: receiptText,
+      status:
+        status === "sent"
+          ? "sent"
+          : status === "failed"
+          ? "failed"
+          : "queued",
+      error: status === "sent" ? "" : errorMsg,
+      provider: mode === "manual_sent" ? "manual" : cloudConfigured ? "cloud" : "manual",
+    }).catch(() => undefined);
   }
 
   await db

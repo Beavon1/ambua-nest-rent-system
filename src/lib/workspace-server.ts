@@ -1,0 +1,1309 @@
+import { db } from "@/db";
+import {
+  agencies,
+  agreements,
+  auditLogs,
+  backupLogs,
+  bankMessages,
+  houseInspections,
+  inspectionPhotos,
+  managementLetters,
+  mpesaSubmissions,
+  payments,
+  plots,
+  reminderRuns,
+  reminderSchedules,
+  remittances,
+  systemNotifications,
+  tenantMessages,
+  tenants,
+  vacateNotices,
+  whatsappAiLogs,
+} from "@/db/schema";
+import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
+import { asc, desc, eq, inArray } from "drizzle-orm";
+import {
+  compareUnitsNatural,
+  getCurrentPeriod,
+  shiftPeriod,
+} from "@/lib/format";
+import type {
+  AgencySummaryItem,
+  AgreementItem,
+  AgreementVersionEntry,
+  AgreementWorkflowStage,
+  AuditLogItem,
+  BackupLogItem,
+  BankMessageItem,
+  CaretakerAssignmentSummary,
+  HouseInspectionItem,
+  InspectionPhase,
+  InspectionPhotoCondition,
+  InspectionPhotoItem,
+  LandlordPortfolioSummary,
+  ManagementLetterItem,
+  MpesaSubmissionItem,
+  WhatsAppAiLogItem,
+  WhatsAppReceiptStatus,
+  PaymentItem,
+  PlotSummary,
+  ViewRole,
+  ReminderRunItem,
+  ReminderScheduleItem,
+  RemittanceItem,
+  StampBorderStyle,
+  StampMode,
+  StampPosition,
+  SystemNotificationItem,
+  TenantLedgerItem,
+  TenantMessageItem,
+  TenantPaymentStatus,
+  VacateNoticeItem,
+  VacateNoticeStatus,
+  WorkspaceKpis,
+  WorkspacePayload,
+} from "@/lib/types";
+
+function normalizeStampMode(val: string | undefined): StampMode {
+  return val === "image" ? "image" : "generated";
+}
+
+function normalizeBorderStyle(val: string | undefined): StampBorderStyle {
+  if (
+    val === "double-circle" ||
+    val === "rectangle-double" ||
+    val === "badge-oval" ||
+    val === "dashed-rect"
+  ) {
+    return val;
+  }
+  return "double-circle";
+}
+
+function normalizeStampPosition(val: string | undefined): StampPosition {
+  if (
+    val === "bottom-right" ||
+    val === "bottom-left" ||
+    val === "top-right" ||
+    val === "center-watermark"
+  ) {
+    return val;
+  }
+  return "bottom-right";
+}
+
+function normalizeWorkflowStage(val: string | undefined): AgreementWorkflowStage {
+  if (
+    val === "draft" ||
+    val === "pending_caretaker" ||
+    val === "pending_agent" ||
+    val === "pending_landlord" ||
+    val === "pending_tenant" ||
+    val === "executed"
+  ) {
+    return val;
+  }
+  return "executed";
+}
+
+function normalizeNoticeStatus(val: string | undefined): VacateNoticeStatus {
+  if (
+    val === "draft" ||
+    val === "requested" ||
+    val === "dispatched" ||
+    val === "signed" ||
+    val === "completed" ||
+    val === "cancelled"
+  ) {
+    return val;
+  }
+  return "requested";
+}
+
+function parseVersionHistory(raw: string | undefined): AgreementVersionEntry[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface WorkspaceScopeOptions {
+  role?: ViewRole;
+  landlordName?: string;
+  caretakerName?: string;
+  tenantId?: string;
+}
+
+export async function getWorkspacePayload(
+  requestedPeriod?: string,
+  requestedAgencyId?: string,
+  scope?: WorkspaceScopeOptions
+): Promise<WorkspacePayload> {
+  const billingPeriod =
+    requestedPeriod && /^\d{4}-\d{2}$/.test(requestedPeriod)
+      ? requestedPeriod
+      : getCurrentPeriod();
+
+  return withDatabaseReady<WorkspacePayload>(async () => {
+    const allAgencyRows = await db
+      .select()
+      .from(agencies)
+      .orderBy(desc(agencies.isPrimary), asc(agencies.createdAt));
+
+    const agencyRow =
+      (requestedAgencyId
+        ? allAgencyRows.find((a) => a.id === requestedAgencyId)
+        : undefined) ??
+      allAgencyRows.find((a) => a.id === DEFAULT_AGENCY_ID) ??
+      allAgencyRows[0];
+
+    const activeAgencyId = agencyRow?.id ?? DEFAULT_AGENCY_ID;
+
+    const plotRows = await db
+      .select()
+      .from(plots)
+      .where(eq(plots.agencyId, activeAgencyId))
+      .orderBy(asc(plots.name));
+
+    const plotIds = plotRows.map((p) => p.id);
+
+    const [
+      tenantRows,
+      paymentRows,
+      agreementRows,
+      remittanceRows,
+      messageRows,
+      noticeRows,
+      mpesaSubRows,
+      bankMsgRows,
+      scheduleRows,
+      runRows,
+      notifRows,
+      inspectionRows,
+      inspectionPhotoRows,
+      mgmtLetterRows,
+      auditLogRows,
+      waAiLogRows,
+      logRows,
+    ] = await Promise.all([
+      plotIds.length > 0
+        ? db.select().from(tenants).where(inArray(tenants.plotId, plotIds))
+        : Promise.resolve([]),
+      plotIds.length > 0
+        ? db
+            .select()
+            .from(payments)
+            .where(inArray(payments.plotId, plotIds))
+            .orderBy(desc(payments.paymentDate), desc(payments.createdAt))
+        : Promise.resolve([]),
+      plotIds.length > 0
+        ? db
+            .select()
+            .from(agreements)
+            .where(inArray(agreements.plotId, plotIds))
+            .orderBy(desc(agreements.startDate), desc(agreements.createdAt))
+        : Promise.resolve([]),
+      plotIds.length > 0
+        ? db
+            .select()
+            .from(remittances)
+            .where(inArray(remittances.plotId, plotIds))
+            .orderBy(
+              desc(remittances.remittanceDate),
+              desc(remittances.createdAt)
+            )
+        : Promise.resolve([]),
+      plotIds.length > 0
+        ? db
+            .select()
+            .from(tenantMessages)
+            .where(inArray(tenantMessages.plotId, plotIds))
+            .orderBy(desc(tenantMessages.createdAt))
+            .limit(200)
+        : Promise.resolve([]),
+      db
+        .select()
+        .from(vacateNotices)
+        .where(eq(vacateNotices.agencyId, activeAgencyId))
+        .orderBy(desc(vacateNotices.createdAt)),
+      db
+        .select()
+        .from(mpesaSubmissions)
+        .where(eq(mpesaSubmissions.agencyId, activeAgencyId))
+        .orderBy(desc(mpesaSubmissions.createdAt))
+        .limit(120),
+      db
+        .select()
+        .from(bankMessages)
+        .where(eq(bankMessages.agencyId, activeAgencyId))
+        .orderBy(desc(bankMessages.createdAt))
+        .limit(120),
+      db
+        .select()
+        .from(reminderSchedules)
+        .where(eq(reminderSchedules.agencyId, activeAgencyId))
+        .limit(1),
+      db
+        .select()
+        .from(reminderRuns)
+        .where(eq(reminderRuns.agencyId, activeAgencyId))
+        .orderBy(desc(reminderRuns.createdAt))
+        .limit(30),
+      db
+        .select()
+        .from(systemNotifications)
+        .where(eq(systemNotifications.agencyId, activeAgencyId))
+        .orderBy(desc(systemNotifications.createdAt))
+        .limit(80),
+      db
+        .select()
+        .from(houseInspections)
+        .where(eq(houseInspections.agencyId, activeAgencyId))
+        .orderBy(desc(houseInspections.updatedAt)),
+      db
+        .select()
+        .from(inspectionPhotos)
+        .where(eq(inspectionPhotos.agencyId, activeAgencyId))
+        .orderBy(asc(inspectionPhotos.areaLabel), desc(inspectionPhotos.createdAt)),
+      db
+        .select()
+        .from(managementLetters)
+        .where(eq(managementLetters.agencyId, activeAgencyId))
+        .orderBy(desc(managementLetters.updatedAt)),
+      db
+        .select()
+        .from(auditLogs)
+        .where(eq(auditLogs.agencyId, activeAgencyId))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(100),
+      db
+        .select()
+        .from(whatsappAiLogs)
+        .where(eq(whatsappAiLogs.agencyId, activeAgencyId))
+        .orderBy(desc(whatsappAiLogs.createdAt))
+        .limit(100),
+      db
+        .select()
+        .from(backupLogs)
+        .where(eq(backupLogs.agencyId, activeAgencyId))
+        .orderBy(desc(backupLogs.createdAt))
+        .limit(12),
+    ]);
+
+    const resolvedAgency = agencyRow ?? {
+      id: DEFAULT_AGENCY_ID,
+      slug: "ambua-nest",
+      name: "Ambua Nest Realty",
+      displayName: "Eldoret House Finder",
+      defaultCommissionRate: 5,
+      currency: "KES",
+      phone: "+254 718 442 910",
+      secondaryPhone: "",
+      email: "management@ambuanestrealty.co.ke",
+      address: "Eldoret CBD, Uasin Gishu County, Kenya",
+      paybillNumber: "522533",
+      accountPrefix: "AMBUA",
+      paybillNotes:
+        "Pay via M-Pesa Paybill 522533 · Account: Unit Number / Tenant Name. Rent due by the 5th–10th monthly cycle.",
+      receiptThankYouNote:
+        "Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty (Eldoret House Finder).",
+      logoUrl: "",
+      logoScale: 100,
+      stampMode: "generated",
+      stampImageUrl: "",
+      stampTitle: "AMBUA NEST REALTY",
+      stampSubtitle: "ELDORET • OFFICIAL",
+      stampFooter: "PAID & VERIFIED",
+      stampColor: "#064E3B",
+      stampBorderStyle: "double-circle",
+      stampRotation: -8,
+      stampOpacity: 0.88,
+      stampPosition: "bottom-right",
+      stampScale: 100,
+      agentSignatureName: "Ambua Nest Managing Agent",
+      agentSignatureTitle: "Authorized Managing Agent",
+      agentSignatureUrl: "",
+      whatsappAutoSend: true,
+      planTier: "starter_1000",
+      subscriptionStatus: "active",
+      trialStartedAt: "",
+      trialEndsAt: "",
+      monthlyPlanPrice: 1000,
+      showPoweredBy: true,
+      isPrimary: true,
+      ownerName: "Ambua Nest Admin",
+    };
+
+    const agenciesList: AgencySummaryItem[] = allAgencyRows.map((a) => ({
+      id: a.id,
+      slug: a.slug,
+      name: a.name,
+      displayName: a.displayName,
+      planTier: a.planTier,
+      subscriptionStatus: a.subscriptionStatus,
+      trialEndsAt: a.trialEndsAt,
+      monthlyPlanPrice: Number(a.monthlyPlanPrice) || 1000,
+      isPrimary: Boolean(a.isPrimary),
+    }));
+
+    const plotMap = new Map(plotRows.map((p) => [p.id, p]));
+    const tenantMap = new Map(tenantRows.map((t) => [t.id, t]));
+
+    const periodPaymentsByTenant = new Map<
+      string,
+      { total: number; count: number; lastCode: string; lastDate: string }
+    >();
+
+    const periodSet = new Set<string>([
+      getCurrentPeriod(),
+      shiftPeriod(getCurrentPeriod(), -1),
+      shiftPeriod(getCurrentPeriod(), -2),
+      shiftPeriod(getCurrentPeriod(), 1),
+      billingPeriod,
+    ]);
+
+    for (const p of paymentRows) {
+      if (p.billingPeriod) periodSet.add(p.billingPeriod);
+      if (p.billingPeriod === billingPeriod) {
+        const existing = periodPaymentsByTenant.get(p.tenantId) ?? {
+          total: 0,
+          count: 0,
+          lastCode: "",
+          lastDate: "",
+        };
+        existing.total += Number(p.amount) || 0;
+        existing.count += 1;
+        if (!existing.lastDate || p.paymentDate >= existing.lastDate) {
+          existing.lastDate = p.paymentDate;
+          existing.lastCode = p.mpesaCode || existing.lastCode;
+        }
+        periodPaymentsByTenant.set(p.tenantId, existing);
+      }
+    }
+
+    for (const r of remittanceRows) {
+      if (r.billingPeriod) periodSet.add(r.billingPeriod);
+    }
+
+    // Build enriched tenants and apply natural room ordering grouped by plot name
+    const enrichedTenants: TenantLedgerItem[] = tenantRows
+      .map((t) => {
+        const plot = plotMap.get(t.plotId);
+        const payStats = periodPaymentsByTenant.get(t.id);
+        const isActive = t.status === "active" || t.status === "notice";
+        const lockoutActive = Boolean(t.lockoutActive);
+        const lockoutPenaltyDue = lockoutActive
+          ? Math.max(0, Number(t.lockoutPenaltyDue) || 1000)
+          : 0;
+        const expectedForPeriod = isActive
+          ? (Number(t.monthlyRent) || 0) +
+            Math.max(0, Number(t.arrearsBroughtForward) || 0) +
+            lockoutPenaltyDue
+          : 0;
+        const paidForPeriod = payStats?.total ?? 0;
+        const balanceForPeriod = expectedForPeriod - paidForPeriod;
+
+        let paymentStatus: TenantPaymentStatus;
+        if (t.status === "vacant") {
+          paymentStatus = "vacant";
+        } else if (!isActive) {
+          paymentStatus = "vacated";
+        } else if (expectedForPeriod > 0 && paidForPeriod > expectedForPeriod) {
+          paymentStatus = "overpaid";
+        } else if (balanceForPeriod <= 0) {
+          paymentStatus = "paid";
+        } else if (paidForPeriod > 0) {
+          paymentStatus = "partial";
+        } else {
+          paymentStatus = "arrears";
+        }
+
+        return {
+          id: t.id,
+          plotId: t.plotId,
+          plotName: plot?.name ?? "Unknown Plot",
+          landlordName: plot?.landlordName ?? "Benedict Nyatangi",
+          caretakerName: plot?.caretakerName ?? "",
+          commissionRate:
+            plot?.commissionRate ?? resolvedAgency.defaultCommissionRate,
+          unitNumber: t.unitNumber,
+          fullName: t.fullName,
+          phone: t.phone,
+          idNumber: t.idNumber,
+          monthlyRent: Number(t.monthlyRent) || 0,
+          depositAmount: Number(t.depositAmount) || 0,
+          arrearsBroughtForward: Number(t.arrearsBroughtForward) || 0,
+          status: t.status,
+          lockoutActive,
+          lockoutPenaltyDue,
+          agreementFeePaid: Boolean(t.agreementFeePaid),
+          moveInDate: t.moveInDate,
+          notes: t.notes,
+          expectedForPeriod,
+          paidForPeriod,
+          balanceForPeriod,
+          paymentStatus,
+          lastMpesaCode: payStats?.lastCode ?? "",
+          lastPaymentDate: payStats?.lastDate ?? "",
+          paymentCountForPeriod: payStats?.count ?? 0,
+        };
+      })
+      .sort((a, b) => {
+        const plotCmp = a.plotName.localeCompare(b.plotName, undefined, {
+          sensitivity: "base",
+        });
+        if (plotCmp !== 0) return plotCmp;
+        const unitCmp = compareUnitsNatural(a.unitNumber, b.unitNumber);
+        if (unitCmp !== 0) return unitCmp;
+        return a.fullName.localeCompare(b.fullName);
+      });
+
+    const enrichedPlots: PlotSummary[] = plotRows.map((plot) => {
+      const plotTenants = enrichedTenants.filter((t) => t.plotId === plot.id);
+      const activeTenantsList = plotTenants.filter(
+        (t) => t.status === "active" || t.status === "notice"
+      );
+      const expectedRent = activeTenantsList.reduce(
+        (sum, t) => sum + t.expectedForPeriod,
+        0
+      );
+      const collectedRent = plotTenants.reduce(
+        (sum, t) => sum + t.paidForPeriod,
+        0
+      );
+      const balanceArrears = Math.max(0, expectedRent - collectedRent);
+      const commissionRate = Number(plot.commissionRate) || 5;
+      const commissionAmount = Number(
+        ((collectedRent * commissionRate) / 100).toFixed(2)
+      );
+      const netLandlordPayable = Number(
+        Math.max(0, collectedRent - commissionAmount).toFixed(2)
+      );
+      const collectionRate =
+        expectedRent > 0
+          ? Math.min(100, Math.round((collectedRent / expectedRent) * 100))
+          : collectedRent > 0
+          ? 100
+          : 0;
+
+      return {
+        id: plot.id,
+        agencyId: plot.agencyId,
+        name: plot.name,
+        code: plot.code,
+        location: plot.location,
+        landlordName: plot.landlordName,
+        landlordPhone: plot.landlordPhone,
+        caretakerName: plot.caretakerName || "",
+        caretakerPhone: plot.caretakerPhone || "",
+        commissionRate,
+        totalUnits: Math.max(plot.totalUnits, activeTenantsList.length),
+        notes: plot.notes,
+        activeTenants: activeTenantsList.length,
+        totalTenants: plotTenants.length,
+        expectedRent,
+        collectedRent,
+        balanceArrears,
+        commissionAmount,
+        netLandlordPayable,
+        collectionRate,
+      };
+    });
+
+    const totalExpected = enrichedPlots.reduce(
+      (sum, p) => sum + p.expectedRent,
+      0
+    );
+    const totalCollected = enrichedPlots.reduce(
+      (sum, p) => sum + p.collectedRent,
+      0
+    );
+    const totalBalance = Math.max(0, totalExpected - totalCollected);
+    const managementCommission = Number(
+      enrichedPlots
+        .reduce((sum, p) => sum + p.commissionAmount, 0)
+        .toFixed(2)
+    );
+    const netLandlordPayable = Number(
+      Math.max(0, totalCollected - managementCommission).toFixed(2)
+    );
+    const activeTenants = enrichedTenants.filter(
+      (t) => t.status === "active" || t.status === "notice"
+    );
+
+    const kpis: WorkspaceKpis = {
+      totalExpected,
+      totalCollected,
+      totalBalance,
+      managementCommission,
+      effectiveCommissionRate:
+        totalCollected > 0
+          ? Number(((managementCommission / totalCollected) * 100).toFixed(2))
+          : resolvedAgency.defaultCommissionRate,
+      netLandlordPayable,
+      collectionRate:
+        totalExpected > 0
+          ? Math.min(100, Math.round((totalCollected / totalExpected) * 100))
+          : totalCollected > 0
+          ? 100
+          : 0,
+      activeTenantsCount: activeTenants.length,
+      paidTenantsCount: activeTenants.filter(
+        (t) => t.paymentStatus === "paid" || t.paymentStatus === "overpaid"
+      ).length,
+      partialTenantsCount: activeTenants.filter(
+        (t) => t.paymentStatus === "partial"
+      ).length,
+      arrearsTenantsCount: activeTenants.filter(
+        (t) => t.paymentStatus === "arrears"
+      ).length,
+      totalPlotsCount: enrichedPlots.length,
+    };
+
+    const enrichedPayments: PaymentItem[] = paymentRows.map((p) => {
+      const tenant = tenantMap.get(p.tenantId);
+      const plot = plotMap.get(p.plotId);
+      return {
+        id: p.id,
+        plotId: p.plotId,
+        plotName: plot?.name ?? "Unknown Plot",
+        tenantId: p.tenantId,
+        tenantName: tenant?.fullName ?? "Unknown Tenant",
+        unitNumber: tenant?.unitNumber ?? "—",
+        amount: Number(p.amount) || 0,
+        mpesaCode: p.mpesaCode,
+        paymentMethod: p.paymentMethod,
+        paymentDate: p.paymentDate,
+        billingPeriod: p.billingPeriod,
+        notes: p.notes,
+        bankVerified: Boolean(p.bankVerified),
+        bankVerifiedAt: p.bankVerifiedAt || "",
+        whatsappReceiptStatus: (
+          p.whatsappReceiptStatus === "sent" ||
+          p.whatsappReceiptStatus === "pending" ||
+          p.whatsappReceiptStatus === "failed"
+            ? p.whatsappReceiptStatus
+            : "manual_ready"
+        ) as WhatsAppReceiptStatus,
+        whatsappReceiptSentAt: p.whatsappReceiptSentAt || "",
+        whatsappReceiptError: p.whatsappReceiptError || "",
+        whatsappReceiptMessageId: p.whatsappReceiptMessageId || "",
+        createdAt: p.createdAt.toISOString(),
+      };
+    });
+
+    const enrichedAgreements: AgreementItem[] = agreementRows.map((a) => {
+      const tenant = tenantMap.get(a.tenantId);
+      const plot = plotMap.get(a.plotId);
+      return {
+        id: a.id,
+        plotId: a.plotId,
+        plotName: plot?.name ?? "Unknown Plot",
+        landlordName: plot?.landlordName ?? "Benedict Nyatangi",
+        caretakerName: plot?.caretakerName ?? "",
+        tenantId: a.tenantId,
+        tenantName: tenant?.fullName ?? "Unknown Tenant",
+        unitNumber: tenant?.unitNumber ?? "—",
+        startDate: a.startDate,
+        endDate: a.endDate,
+        monthlyRent: Number(a.monthlyRent) || 0,
+        depositAmount: Number(a.depositAmount) || 0,
+        status: a.status,
+        terms: a.terms,
+        signedAt: a.signedAt,
+        signToken: a.signToken || `tok-${a.id}`,
+        workflowStage: normalizeWorkflowStage(a.workflowStage),
+        requiresCaretakerApproval: Boolean(a.requiresCaretakerApproval),
+        caretakerApprovedAt: a.caretakerApprovedAt || "",
+        caretakerApprovedBy: a.caretakerApprovedBy || "",
+        caretakerNotes: a.caretakerNotes || "",
+        agentStampedAt: a.agentStampedAt || "",
+        agentStampedBy: a.agentStampedBy || "",
+        landlordStampedAt: a.landlordStampedAt || "",
+        landlordStampedBy: a.landlordStampedBy || "",
+        landlordStampLabel: a.landlordStampLabel || "LANDLORD APPROVED",
+        tenantSignedAt: a.tenantSignedAt || "",
+        tenantSignMethod: a.tenantSignMethod || "",
+        tenantSignatureName: a.tenantSignatureName || "",
+        tenantSignatureData: a.tenantSignatureData || "",
+        signedFileName: a.signedFileName || "",
+        signedFileUrl: a.signedFileUrl || "",
+        agreementDate: a.agreementDate || a.signedAt || a.startDate,
+        rentDueDay: Number(a.rentDueDay) || 10,
+        rentDueTime: a.rentDueTime || "5:00 PM",
+        lockoutPenalty:
+          typeof a.lockoutPenalty === "number" ? a.lockoutPenalty : 1000,
+        agreementFee:
+          typeof a.agreementFee === "number" ? a.agreementFee : 1000,
+        noticePeriodDays: Number(a.noticePeriodDays) || 30,
+        isLocked: Boolean(a.isLocked),
+        lockedAt: a.lockedAt || "",
+        lockedReason: a.lockedReason || "",
+        version: Number(a.version) || 1,
+        versionHistory: parseVersionHistory(a.versionHistoryJson),
+      };
+    });
+
+    const photosByInspection = new Map<string, InspectionPhotoItem[]>();
+    for (const ph of inspectionPhotoRows) {
+      const cond: InspectionPhotoCondition =
+        ph.conditionStatus === "fair" ||
+        ph.conditionStatus === "wear" ||
+        ph.conditionStatus === "damage" ||
+        ph.conditionStatus === "missing"
+          ? ph.conditionStatus
+          : "good";
+      const phase: InspectionPhase =
+        ph.phase === "move_out" ? "move_out" : "move_in";
+      const item: InspectionPhotoItem = {
+        id: ph.id,
+        inspectionId: ph.inspectionId,
+        agencyId: ph.agencyId,
+        plotId: ph.plotId,
+        tenantId: ph.tenantId,
+        agreementId: ph.agreementId || "",
+        phase,
+        areaLabel: ph.areaLabel,
+        photoUrl: ph.photoUrl,
+        fileName: ph.fileName || "",
+        conditionStatus: cond,
+        notes: ph.notes || "",
+        uploadedByRole: ph.uploadedByRole || "admin",
+        uploadedByName: ph.uploadedByName || "",
+        isLocked: Boolean(ph.isLocked),
+        lockedAt: ph.lockedAt || "",
+        capturedAt: ph.capturedAt || "",
+        createdAt: ph.createdAt.toISOString(),
+      };
+      const arr = photosByInspection.get(ph.inspectionId) ?? [];
+      arr.push(item);
+      photosByInspection.set(ph.inspectionId, arr);
+    }
+
+    const enrichedInspections: HouseInspectionItem[] = inspectionRows.map(
+      (ins) => {
+        const tenant = tenantMap.get(ins.tenantId);
+        const plot = plotMap.get(ins.plotId);
+        return {
+          id: ins.id,
+          agencyId: ins.agencyId,
+          plotId: ins.plotId,
+          plotName: plot?.name ?? "Unknown Plot",
+          landlordName: plot?.landlordName ?? "Benedict Nyatangi",
+          tenantId: ins.tenantId,
+          tenantName: tenant?.fullName ?? "Unknown Tenant",
+          unitNumber: tenant?.unitNumber ?? "—",
+          agreementId: ins.agreementId || "",
+          moveInNotes: ins.moveInNotes || "",
+          moveInSignedAt: ins.moveInSignedAt || "",
+          moveInSignedBy: ins.moveInSignedBy || "",
+          moveInLocked: Boolean(ins.moveInLocked),
+          moveInLockedAt: ins.moveInLockedAt || "",
+          moveOutNotes: ins.moveOutNotes || "",
+          moveOutSignedAt: ins.moveOutSignedAt || "",
+          moveOutSignedBy: ins.moveOutSignedBy || "",
+          moveOutLocked: Boolean(ins.moveOutLocked),
+          moveOutLockedAt: ins.moveOutLockedAt || "",
+          comparisonSummary: ins.comparisonSummary || "",
+          damageDeductionEstimate: Number(ins.damageDeductionEstimate) || 0,
+          photos: photosByInspection.get(ins.id) ?? [],
+          createdAt: ins.createdAt.toISOString(),
+          updatedAt: ins.updatedAt.toISOString(),
+        };
+      }
+    );
+
+    const enrichedNotices: VacateNoticeItem[] = noticeRows.map((n) => {
+      const tenant = tenantMap.get(n.tenantId);
+      const plot = plotMap.get(n.plotId);
+      return {
+        id: n.id,
+        agencyId: n.agencyId,
+        plotId: n.plotId,
+        plotName: plot?.name ?? "Unknown Plot",
+        landlordName: plot?.landlordName ?? "Benedict Nyatangi",
+        tenantId: n.tenantId,
+        tenantName: tenant?.fullName ?? "Unknown Tenant",
+        tenantPhone: tenant?.phone ?? "",
+        unitNumber: tenant?.unitNumber ?? "—",
+        signToken: n.signToken,
+        noticeDate: n.noticeDate,
+        vacateDate: n.vacateDate,
+        reason: n.reason,
+        depositNotes: n.depositNotes,
+        arrearsSnapshot: Number(n.arrearsSnapshot) || 0,
+        noticeBody: n.noticeBody,
+        initiatedBy: n.initiatedBy,
+        status: normalizeNoticeStatus(n.status),
+        caretakerDispatchedAt: n.caretakerDispatchedAt || "",
+        caretakerName: n.caretakerName || "",
+        tenantSignedAt: n.tenantSignedAt || "",
+        tenantSignatureName: n.tenantSignatureName || "",
+        tenantSignatureData: n.tenantSignatureData || "",
+        signedFileName: n.signedFileName || "",
+        signedFileUrl: n.signedFileUrl || "",
+        createdAt: n.createdAt.toISOString(),
+      };
+    });
+
+    const enrichedMpesaSubs: MpesaSubmissionItem[] = mpesaSubRows.map((s) => {
+      const tenant = tenantMap.get(s.tenantId);
+      const plot = plotMap.get(s.plotId);
+      const status =
+        s.status === "approved" || s.status === "rejected"
+          ? s.status
+          : "pending_approval";
+      return {
+        id: s.id,
+        agencyId: s.agencyId,
+        plotId: s.plotId,
+        plotName: plot?.name ?? "Unknown Plot",
+        tenantId: s.tenantId,
+        tenantName: tenant?.fullName ?? "Unknown Tenant",
+        unitNumber: tenant?.unitNumber ?? "—",
+        submittedByRole: s.submittedByRole,
+        submittedByName: s.submittedByName,
+        rawMessage: s.rawMessage,
+        mpesaCode: s.mpesaCode,
+        parsedAmount: Number(s.parsedAmount) || 0,
+        parsedSender: s.parsedSender,
+        parsedDate: s.parsedDate,
+        billingPeriod: s.billingPeriod,
+        status,
+        reviewedBy: s.reviewedBy,
+        reviewedAt: s.reviewedAt,
+        rejectionReason: s.rejectionReason,
+        paymentId: s.paymentId,
+        createdAt: s.createdAt.toISOString(),
+      };
+    });
+
+    const enrichedBankMsgs: BankMessageItem[] = bankMsgRows.map((b) => {
+      const plot = b.plotId ? plotMap.get(b.plotId) : undefined;
+      const matchStatus =
+        b.matchStatus === "verified_match" || b.matchStatus === "partial_match"
+          ? b.matchStatus
+          : "unmatched";
+      return {
+        id: b.id,
+        agencyId: b.agencyId,
+        plotId: b.plotId,
+        plotName: plot?.name ?? "All Plots",
+        landlordName: b.landlordName,
+        billingPeriod: b.billingPeriod,
+        bankName: b.bankName,
+        rawMessage: b.rawMessage,
+        extractedAmount: Number(b.extractedAmount) || 0,
+        extractedRef: b.extractedRef,
+        extractedDate: b.extractedDate,
+        extractedSender: b.extractedSender,
+        matchStatus,
+        matchedPaymentId: b.matchedPaymentId,
+        matchedTenantId: b.matchedTenantId,
+        matchedSummary: b.matchedSummary,
+        caretakerNotified: Boolean(b.caretakerNotified),
+        agentNotified: Boolean(b.agentNotified),
+        createdAt: b.createdAt.toISOString(),
+      };
+    });
+
+    const schedRow = scheduleRows[0];
+    const reminderSchedule: ReminderScheduleItem = schedRow
+      ? {
+          id: schedRow.id,
+          agencyId: schedRow.agencyId,
+          enabled: Boolean(schedRow.enabled),
+          sendLastDay: Boolean(schedRow.sendLastDay),
+          sendDay5: Boolean(schedRow.sendDay5),
+          sendDay10: Boolean(schedRow.sendDay10),
+          stopWhenPaid: Boolean(schedRow.stopWhenPaid),
+          defaultChannel:
+            schedRow.defaultChannel === "sms" ||
+            schedRow.defaultChannel === "log"
+              ? schedRow.defaultChannel
+              : "whatsapp",
+          templateLastDay: schedRow.templateLastDay,
+          templateDay5: schedRow.templateDay5,
+          templateDay10: schedRow.templateDay10,
+          lastRunAt: schedRow.lastRunAt,
+          lastRunSlot: schedRow.lastRunSlot,
+        }
+      : {
+          id: `rem-sched-${activeAgencyId}`,
+          agencyId: activeAgencyId,
+          enabled: true,
+          sendLastDay: true,
+          sendDay5: true,
+          sendDay10: true,
+          stopWhenPaid: true,
+          defaultChannel: "whatsapp",
+          templateLastDay:
+            "Hello {{tenantName}}, gentle end-of-month reminder from {{agencyName}}: rent for {{period}} ({{plotName}}, Unit {{unit}}) of {{amountDue}} is due. Pay via M-Pesa Paybill {{paybill}}, Account {{account}}.",
+          templateDay5:
+            "Hello {{tenantName}}, 5th-of-the-month rent reminder from {{agencyName}}: your balance for {{period}} ({{plotName}}, Unit {{unit}}) is {{amountDue}}. Kindly clear via Paybill {{paybill}} (Account {{account}}).",
+          templateDay10:
+            "Hello {{tenantName}}, final 10th-of-the-month rent reminder from {{agencyName}}: {{amountDue}} remains unpaid for {{period}} ({{plotName}}, Unit {{unit}}). Please settle urgently via Paybill {{paybill}} (Account {{account}}).",
+          lastRunAt: "",
+          lastRunSlot: "",
+        };
+
+    const enrichedRuns: ReminderRunItem[] = runRows.map((r) => ({
+      id: r.id,
+      agencyId: r.agencyId,
+      billingPeriod: r.billingPeriod,
+      scheduleSlot: r.scheduleSlot,
+      triggerMode: r.triggerMode,
+      tenantsEvaluated: r.tenantsEvaluated,
+      tenantsDue: r.tenantsDue,
+      tenantsSkippedPaid: r.tenantsSkippedPaid,
+      messagesLogged: r.messagesLogged,
+      summary: r.summary,
+      createdAt: r.createdAt.toISOString(),
+    }));
+
+    const enrichedNotifs: SystemNotificationItem[] = notifRows.map((n) => ({
+      id: n.id,
+      agencyId: n.agencyId,
+      recipientRole:
+        n.recipientRole === "caretaker" ||
+        n.recipientRole === "landlord" ||
+        n.recipientRole === "tenant"
+          ? n.recipientRole
+          : "agent",
+      category: n.category,
+      title: n.title,
+      message: n.message,
+      relatedId: n.relatedId,
+      isRead: Boolean(n.isRead),
+      createdAt: n.createdAt.toISOString(),
+    }));
+
+    const enrichedRemittances: RemittanceItem[] = remittanceRows.map((r) => {
+      const plot = plotMap.get(r.plotId);
+      return {
+        id: r.id,
+        plotId: r.plotId,
+        plotName: plot?.name ?? "Unknown Plot",
+        landlordName: r.landlordName,
+        billingPeriod: r.billingPeriod,
+        grossCollected: Number(r.grossCollected) || 0,
+        commissionRate: Number(r.commissionRate) || 5,
+        commissionAmount: Number(r.commissionAmount) || 0,
+        netRemitted: Number(r.netRemitted) || 0,
+        remittanceDate: r.remittanceDate,
+        referenceCode: r.referenceCode,
+        paymentMethod: r.paymentMethod,
+        status: r.status,
+        stampLabel: r.stampLabel || "COLLECTED & REMITTED TO LANDLORD",
+        notes: r.notes,
+        createdAt: r.createdAt.toISOString(),
+      };
+    });
+
+    const enrichedMessages: TenantMessageItem[] = messageRows.map((m) => {
+      const tenant = tenantMap.get(m.tenantId);
+      const plot = plotMap.get(m.plotId);
+      const msgType =
+        m.messageType === "thank_you" || m.messageType === "custom"
+          ? m.messageType
+          : "reminder";
+      const channel =
+        m.channel === "sms" || m.channel === "copy" || m.channel === "log"
+          ? m.channel
+          : "whatsapp";
+      return {
+        id: m.id,
+        plotId: m.plotId,
+        plotName: plot?.name ?? "Unknown Plot",
+        tenantId: m.tenantId,
+        tenantName: tenant?.fullName ?? "Unknown Tenant",
+        unitNumber: tenant?.unitNumber ?? "—",
+        messageType: msgType,
+        channel,
+        billingPeriod: m.billingPeriod,
+        subject: m.subject,
+        body: m.body,
+        recipientPhone: m.recipientPhone,
+        createdAt: m.createdAt.toISOString(),
+      };
+    });
+
+    const enrichedLogs: BackupLogItem[] = logRows.map((l) => ({
+      id: l.id,
+      action: l.action,
+      format: l.format,
+      summary: l.summary,
+      recordsProcessed: l.recordsProcessed,
+      createdAt: l.createdAt.toISOString(),
+    }));
+
+    const availablePeriods = Array.from(periodSet).sort((a, b) =>
+      b.localeCompare(a)
+    );
+
+    // Build Landlord Multi-Plot Rollups (supports unlimited landlords owning 1..N plots)
+    const landlordRollupMap = new Map<string, LandlordPortfolioSummary>();
+    for (const p of enrichedPlots) {
+      const lKey = (p.landlordName || "Unassigned Landlord").trim().toLowerCase();
+      const existing = landlordRollupMap.get(lKey) ?? {
+        landlordName: p.landlordName || "Unassigned Landlord",
+        landlordPhone: p.landlordPhone || "",
+        plotIds: [],
+        plotNames: [],
+        plotCount: 0,
+        totalUnits: 0,
+        activeTenants: 0,
+        expectedRent: 0,
+        collectedRent: 0,
+        balanceArrears: 0,
+        commissionAmount: 0,
+        netLandlordPayable: 0,
+        collectionRate: 0,
+      };
+      existing.plotIds.push(p.id);
+      existing.plotNames.push(p.name);
+      existing.plotCount += 1;
+      if (!existing.landlordPhone && p.landlordPhone) {
+        existing.landlordPhone = p.landlordPhone;
+      }
+      existing.totalUnits += p.totalUnits;
+      existing.activeTenants += p.activeTenants;
+      existing.expectedRent += p.expectedRent;
+      existing.collectedRent += p.collectedRent;
+      existing.balanceArrears += p.balanceArrears;
+      existing.commissionAmount = Number(
+        (existing.commissionAmount + p.commissionAmount).toFixed(2)
+      );
+      existing.netLandlordPayable = Number(
+        (existing.netLandlordPayable + p.netLandlordPayable).toFixed(2)
+      );
+      existing.collectionRate =
+        existing.expectedRent > 0
+          ? Math.min(
+              100,
+              Math.round((existing.collectedRent / existing.expectedRent) * 100)
+            )
+          : existing.collectedRent > 0
+          ? 100
+          : 0;
+      landlordRollupMap.set(lKey, existing);
+    }
+    const landlordsSummary = Array.from(landlordRollupMap.values()).sort((a, b) =>
+      a.landlordName.localeCompare(b.landlordName)
+    );
+
+    // Build Plot-Level Caretaker Assignments Summary (plots without caretaker cleanly omitted from caretaker list)
+    const caretakerMap = new Map<string, CaretakerAssignmentSummary>();
+    for (const p of enrichedPlots) {
+      const cName = (p.caretakerName || "").trim();
+      if (!cName) continue;
+      const cKey = cName.toLowerCase();
+      const existing = caretakerMap.get(cKey) ?? {
+        caretakerName: cName,
+        caretakerPhone: p.caretakerPhone || "",
+        plotIds: [],
+        plotNames: [],
+        plotCount: 0,
+        activeTenants: 0,
+      };
+      existing.plotIds.push(p.id);
+      existing.plotNames.push(p.name);
+      existing.plotCount += 1;
+      if (!existing.caretakerPhone && p.caretakerPhone) {
+        existing.caretakerPhone = p.caretakerPhone;
+      }
+      existing.activeTenants += p.activeTenants;
+      caretakerMap.set(cKey, existing);
+    }
+    const caretakersSummary = Array.from(caretakerMap.values()).sort((a, b) =>
+      a.caretakerName.localeCompare(b.caretakerName)
+    );
+
+    const enrichedWaAiLogs: WhatsAppAiLogItem[] = waAiLogRows.map((row) => ({
+      id: row.id,
+      agencyId: row.agencyId,
+      senderPhone: row.senderPhone,
+      verifiedRole:
+        row.verifiedRole === "admin" ||
+        row.verifiedRole === "landlord" ||
+        row.verifiedRole === "caretaker" ||
+        row.verifiedRole === "tenant"
+          ? row.verifiedRole
+          : "guest",
+      verifiedActorName: row.verifiedActorName,
+      scopeSummary: row.scopeSummary,
+      inboundMessage: row.inboundMessage,
+      aiReply: row.aiReply,
+      intent: row.intent,
+      handoffRequired: Boolean(row.handoffRequired),
+      privacyBlocked: Boolean(row.privacyBlocked),
+      channel: row.channel === "webhook" ? "webhook" : "simulator",
+      provider: row.provider === "openai" ? "openai" : "rule_engine",
+      whatsappMessageId: row.whatsappMessageId,
+      createdAt: row.createdAt.toISOString(),
+    }));
+
+    // Optional strict server-side role scoping when non-admin role is explicitly requested on /api/workspace
+    const activeRole = scope?.role ?? "admin";
+    let finalPlots = enrichedPlots;
+    let finalTenants = enrichedTenants;
+    let finalPayments = enrichedPayments;
+    let finalAgreements = enrichedAgreements;
+    let finalInspections = enrichedInspections;
+    let finalNotices = enrichedNotices;
+    let finalMpesaSubs = enrichedMpesaSubs;
+    let finalBankMsgs = enrichedBankMsgs;
+    let finalRemittances = enrichedRemittances;
+    let finalMessages = enrichedMessages;
+    let finalNotifs = enrichedNotifs;
+    let finalMgmtLetters = mgmtLetterRows.map(
+      (m): ManagementLetterItem => ({
+        id: m.id,
+        agencyId: m.agencyId,
+        plotId: m.plotId || "",
+        landlordName: m.landlordName,
+        landlordPhone: m.landlordPhone || "",
+        landlordEmail: m.landlordEmail || "",
+        propertyName: m.propertyName,
+        propertyLocation: m.propertyLocation || "",
+        unitCount: Number(m.unitCount) || 0,
+        commissionRate: Number(m.commissionRate) || 5,
+        customTerms: m.customTerms || "",
+        letterSubject: m.letterSubject,
+        letterBody: m.letterBody,
+        status:
+          m.status === "sent" || m.status === "accepted" ? m.status : "draft",
+        sentChannel: m.sentChannel || "",
+        sentAt: m.sentAt || "",
+        createdAt: m.createdAt.toISOString(),
+        updatedAt: m.updatedAt.toISOString(),
+      })
+    );
+    let finalAgenciesList = agenciesList;
+    let finalAuditLogs = auditLogRows.map(
+      (a): AuditLogItem => ({
+        id: a.id,
+        agencyId: a.agencyId,
+        actorRole: a.actorRole,
+        actorName: a.actorName,
+        action: a.action,
+        entityType: a.entityType,
+        entityId: a.entityId,
+        summary: a.summary,
+        createdAt: a.createdAt.toISOString(),
+      })
+    );
+    let finalBackupLogs = enrichedLogs;
+    let finalWaAiLogs = enrichedWaAiLogs;
+
+    if (activeRole === "landlord") {
+      const targetLandlord = (scope?.landlordName || "").trim().toLowerCase();
+      finalPlots = targetLandlord
+        ? enrichedPlots.filter(
+            (p) => p.landlordName.trim().toLowerCase() === targetLandlord
+          )
+        : enrichedPlots;
+      const pSet = new Set(finalPlots.map((p) => p.id));
+      finalTenants = enrichedTenants.filter((t) => pSet.has(t.plotId));
+      finalPayments = enrichedPayments.filter((p) => pSet.has(p.plotId));
+      finalAgreements = enrichedAgreements.filter((a) => pSet.has(a.plotId));
+      finalInspections = enrichedInspections.filter((i) => pSet.has(i.plotId));
+      finalNotices = enrichedNotices.filter((n) => pSet.has(n.plotId));
+      finalRemittances = enrichedRemittances.filter((r) => pSet.has(r.plotId));
+      finalBankMsgs = enrichedBankMsgs.filter(
+        (b) => !b.plotId || pSet.has(b.plotId)
+      );
+      finalMpesaSubs = [];
+      finalMessages = [];
+      finalMgmtLetters = [];
+      finalBackupLogs = [];
+      finalAuditLogs = [];
+      finalNotifs = enrichedNotifs.filter((n) => n.recipientRole === "landlord");
+      finalWaAiLogs = enrichedWaAiLogs.filter(
+        (l) => l.verifiedRole === "landlord"
+      );
+      finalAgenciesList = agenciesList.filter((a) => a.id === activeAgencyId);
+    } else if (activeRole === "caretaker") {
+      const targetCaretaker = (scope?.caretakerName || "").trim().toLowerCase();
+      finalPlots = enrichedPlots
+        .filter((p) => {
+          const c = p.caretakerName.trim().toLowerCase();
+          if (!c) return false;
+          return targetCaretaker ? c === targetCaretaker : true;
+        })
+        .map((p) => ({
+          ...p,
+          commissionAmount: 0,
+          netLandlordPayable: 0,
+        }));
+      const pSet = new Set(finalPlots.map((p) => p.id));
+      finalTenants = enrichedTenants.filter((t) => pSet.has(t.plotId));
+      finalPayments = enrichedPayments.filter((p) => pSet.has(p.plotId));
+      finalAgreements = enrichedAgreements.filter((a) => pSet.has(a.plotId));
+      finalInspections = enrichedInspections.filter((i) => pSet.has(i.plotId));
+      finalNotices = enrichedNotices.filter((n) => pSet.has(n.plotId));
+      finalMpesaSubs = enrichedMpesaSubs.filter((s) => pSet.has(s.plotId));
+      finalRemittances = [];
+      finalBankMsgs = [];
+      finalMgmtLetters = [];
+      finalBackupLogs = [];
+      finalAuditLogs = [];
+      finalNotifs = enrichedNotifs.filter((n) => n.recipientRole === "caretaker");
+      finalWaAiLogs = enrichedWaAiLogs.filter(
+        (l) => l.verifiedRole === "caretaker"
+      );
+      finalAgenciesList = agenciesList.filter((a) => a.id === activeAgencyId);
+    } else if (activeRole === "tenant") {
+      const targetTenantId = (scope?.tenantId || "").trim();
+      finalTenants = targetTenantId
+        ? enrichedTenants.filter((t) => t.id === targetTenantId)
+        : enrichedTenants.slice(0, 1);
+      const tIds = new Set(finalTenants.map((t) => t.id));
+      const pIds = new Set(finalTenants.map((t) => t.plotId));
+      finalPlots = enrichedPlots
+        .filter((p) => pIds.has(p.id))
+        .map((p) => ({
+          ...p,
+          expectedRent: 0,
+          collectedRent: 0,
+          balanceArrears: 0,
+          commissionAmount: 0,
+          netLandlordPayable: 0,
+        }));
+      finalPayments = enrichedPayments.filter((p) => tIds.has(p.tenantId));
+      finalAgreements = enrichedAgreements.filter((a) => tIds.has(a.tenantId));
+      finalInspections = enrichedInspections.filter((i) =>
+        tIds.has(i.tenantId)
+      );
+      finalNotices = enrichedNotices.filter((n) => tIds.has(n.tenantId));
+      finalMessages = enrichedMessages.filter((m) => tIds.has(m.tenantId));
+      finalMpesaSubs = [];
+      finalBankMsgs = [];
+      finalRemittances = [];
+      finalMgmtLetters = [];
+      finalBackupLogs = [];
+      finalAuditLogs = [];
+      finalNotifs = enrichedNotifs.filter((n) => n.recipientRole === "tenant");
+      finalWaAiLogs = enrichedWaAiLogs.filter(
+        (l) => l.verifiedRole === "tenant"
+      );
+      finalAgenciesList = agenciesList.filter((a) => a.id === activeAgencyId);
+    }
+
+    return {
+      billingPeriod,
+      agency: {
+        id: resolvedAgency.id,
+        slug: resolvedAgency.slug || "ambua-nest",
+        name: resolvedAgency.name,
+        displayName: resolvedAgency.displayName || "Eldoret House Finder",
+        defaultCommissionRate: resolvedAgency.defaultCommissionRate,
+        currency: resolvedAgency.currency,
+        phone: resolvedAgency.phone,
+        secondaryPhone: resolvedAgency.secondaryPhone || "",
+        email: resolvedAgency.email,
+        address: resolvedAgency.address,
+        paybillNumber: resolvedAgency.paybillNumber,
+        accountPrefix: resolvedAgency.accountPrefix,
+        paybillNotes: resolvedAgency.paybillNotes || "",
+        receiptThankYouNote:
+          resolvedAgency.receiptThankYouNote ||
+          "Thank you for your timely rent payment!",
+        logoUrl: resolvedAgency.logoUrl || "",
+        logoScale: Number(resolvedAgency.logoScale) || 100,
+        stampMode: normalizeStampMode(resolvedAgency.stampMode),
+        stampImageUrl: resolvedAgency.stampImageUrl || "",
+        stampTitle: resolvedAgency.stampTitle || "AMBUA NEST REALTY",
+        stampSubtitle: resolvedAgency.stampSubtitle || "ELDORET • OFFICIAL",
+        stampFooter: resolvedAgency.stampFooter || "PAID & VERIFIED",
+        stampColor: resolvedAgency.stampColor || "#064E3B",
+        stampBorderStyle: normalizeBorderStyle(resolvedAgency.stampBorderStyle),
+        stampRotation:
+          typeof resolvedAgency.stampRotation === "number"
+            ? resolvedAgency.stampRotation
+            : -8,
+        stampOpacity:
+          typeof resolvedAgency.stampOpacity === "number"
+            ? resolvedAgency.stampOpacity
+            : 0.88,
+        stampPosition: normalizeStampPosition(resolvedAgency.stampPosition),
+        stampScale: Number(resolvedAgency.stampScale) || 100,
+        agentSignatureName:
+          resolvedAgency.agentSignatureName || "Ambua Nest Managing Agent",
+        agentSignatureTitle:
+          resolvedAgency.agentSignatureTitle || "Authorized Managing Agent",
+        agentSignatureUrl: resolvedAgency.agentSignatureUrl || "",
+        whatsappAutoSend: resolvedAgency.whatsappAutoSend !== false,
+        planTier: resolvedAgency.planTier || "starter_1000",
+        subscriptionStatus: resolvedAgency.subscriptionStatus || "active",
+        trialStartedAt: resolvedAgency.trialStartedAt || "",
+        trialEndsAt: resolvedAgency.trialEndsAt || "",
+        monthlyPlanPrice: Number(resolvedAgency.monthlyPlanPrice) || 1000,
+        showPoweredBy: resolvedAgency.showPoweredBy !== false,
+        isPrimary: Boolean(resolvedAgency.isPrimary),
+        ownerName: resolvedAgency.ownerName || "Agency Admin",
+      },
+      agenciesList: finalAgenciesList,
+      kpis,
+      plots: finalPlots,
+      landlordsSummary:
+        activeRole === "landlord"
+          ? landlordsSummary.filter((l) =>
+              finalPlots.some(
+                (p) =>
+                  p.landlordName.trim().toLowerCase() ===
+                  l.landlordName.trim().toLowerCase()
+              )
+            )
+          : activeRole === "admin"
+          ? landlordsSummary
+          : [],
+      caretakersSummary:
+        activeRole === "admin" || activeRole === "caretaker"
+          ? caretakersSummary
+          : [],
+      tenants: finalTenants,
+      payments: finalPayments,
+      agreements: finalAgreements,
+      inspections: finalInspections,
+      notices: finalNotices,
+      mpesaSubmissions: finalMpesaSubs,
+      bankMessages: finalBankMsgs,
+      reminderSchedule,
+      reminderRuns: activeRole === "admin" ? enrichedRuns : [],
+      notifications: finalNotifs,
+      remittances: finalRemittances,
+      messages: finalMessages,
+      managementLetters: finalMgmtLetters,
+      whatsappAiLogs: finalWaAiLogs,
+      auditLogs: finalAuditLogs,
+      availablePeriods,
+      backupLogs: finalBackupLogs,
+      databaseTables: [
+        "agencies",
+        "plots",
+        "tenants",
+        "payments",
+        "agreements",
+        "house_inspections",
+        "inspection_photos",
+        "vacate_notices",
+        "mpesa_submissions",
+        "bank_messages",
+        "reminder_schedules",
+        "reminder_runs",
+        "system_notifications",
+        "remittances",
+        "tenant_messages",
+        "management_letters",
+        "whatsapp_ai_logs",
+        "audit_logs",
+        "backup_logs",
+      ],
+      syncedAt: new Date().toISOString(),
+    };
+  });
+}

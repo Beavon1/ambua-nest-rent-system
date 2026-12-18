@@ -1,0 +1,333 @@
+"use client";
+
+import React, { useState } from "react";
+import { X, Building2, Save, AlertCircle } from "lucide-react";
+import type { PlotSummary } from "@/lib/types";
+
+interface PlotModalProps {
+  open: boolean;
+  onClose: () => void;
+  editingPlot: PlotSummary | null;
+  existingLandlords?: Array<{ name: string; phone: string }>;
+  existingCaretakers?: Array<{ name: string; phone: string }>;
+  defaultCommissionRate: number;
+  onSave: (payload: {
+    id?: string;
+    name: string;
+    code: string;
+    location: string;
+    landlordName: string;
+    landlordPhone: string;
+    caretakerName: string;
+    caretakerPhone: string;
+    commissionRate: number;
+    totalUnits: number;
+    notes: string;
+  }) => Promise<void>;
+}
+
+export function PlotModal(props: PlotModalProps) {
+  if (!props.open) return null;
+  return (
+    <PlotModalInner
+      key={props.editingPlot?.id ?? "new-plot"}
+      {...props}
+    />
+  );
+}
+
+function PlotModalInner({
+  onClose,
+  editingPlot,
+  existingLandlords = [],
+  existingCaretakers = [],
+  defaultCommissionRate,
+  onSave,
+}: PlotModalProps) {
+  const [name, setName] = useState(editingPlot?.name ?? "");
+  const [code, setCode] = useState(editingPlot?.code ?? "");
+  const [location, setLocation] = useState(editingPlot?.location ?? "");
+  const [landlordName, setLandlordName] = useState(
+    editingPlot?.landlordName ?? "Benedict Nyatangi"
+  );
+  const [landlordPhone, setLandlordPhone] = useState(
+    editingPlot?.landlordPhone ?? "+254 722 810 430"
+  );
+  const [caretakerName, setCaretakerName] = useState(
+    editingPlot?.caretakerName ?? ""
+  );
+  const [caretakerPhone, setCaretakerPhone] = useState(
+    editingPlot?.caretakerPhone ?? ""
+  );
+  const [commissionRate, setCommissionRate] = useState(
+    String(editingPlot?.commissionRate ?? (defaultCommissionRate || 5))
+  );
+  const [totalUnits, setTotalUnits] = useState(
+    String(editingPlot?.totalUnits ?? 10)
+  );
+  const [notes, setNotes] = useState(editingPlot?.notes ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!name.trim()) {
+      setError("Plot name is required.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSave({
+        id: editingPlot?.id,
+        name: name.trim(),
+        code: code.trim(),
+        location: location.trim(),
+        landlordName: landlordName.trim() || "Benedict Nyatangi",
+        landlordPhone: landlordPhone.trim(),
+        caretakerName: caretakerName.trim(),
+        caretakerPhone: caretakerPhone.trim(),
+        commissionRate: Number(commissionRate) || 5,
+        totalUnits: Math.max(0, Math.round(Number(totalUnits) || 0)),
+        notes: notes.trim(),
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save plot");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-900 text-white">
+              <Building2 className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                {editingPlot ? "Edit Plot Details" : "Add New Rental Plot"}
+              </h2>
+              <p className="text-xs text-slate-500">
+                Assign landlord, optional caretaker & management commission
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4 p-6">
+          {error && (
+            <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Plot Name
+              </label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. BENOM CHINESE"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+                required
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Plot Code
+              </label>
+              <input
+                type="text"
+                value={code}
+                onChange={(e) => setCode(e.target.value.toUpperCase())}
+                placeholder="BN-CHN"
+                className="font-numeric w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold uppercase focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+              Location / Estate
+            </label>
+            <input
+              type="text"
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              placeholder="e.g. Langas Kisumu Ndogo, Eldoret"
+              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Landlord Full Name (Existing or New)
+              </label>
+              <input
+                type="text"
+                list="ambua-landlords-datalist"
+                value={landlordName}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLandlordName(val);
+                  const matched = existingLandlords.find(
+                    (l) => l.name.toLowerCase() === val.trim().toLowerCase()
+                  );
+                  if (matched?.phone) setLandlordPhone(matched.phone);
+                }}
+                placeholder="e.g. Benedict Nyatangi (or type new landlord)"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+                required
+              />
+              <datalist id="ambua-landlords-datalist">
+                {existingLandlords.map((l) => (
+                  <option key={l.name} value={l.name} />
+                ))}
+              </datalist>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Landlord Phone
+              </label>
+              <input
+                type="text"
+                value={landlordPhone}
+                onChange={(e) => setLandlordPhone(e.target.value)}
+                placeholder="+254 7XX XXX XXX"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Assigned Caretaker (enables Caretaker Approval first on Agreements) */}
+          <div className="grid grid-cols-1 gap-4 rounded-xl border border-emerald-100 bg-emerald-50/40 p-3.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-emerald-950">
+                Plot-Level Caretaker (Optional — Leave Blank for Direct Agency)
+              </label>
+              <input
+                type="text"
+                list="ambua-caretakers-datalist"
+                value={caretakerName}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCaretakerName(val);
+                  const matched = existingCaretakers.find(
+                    (c) => c.name.toLowerCase() === val.trim().toLowerCase()
+                  );
+                  if (matched?.phone) setCaretakerPhone(matched.phone);
+                }}
+                placeholder="Leave blank if no caretaker on plot"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-emerald-600 focus:outline-none"
+              />
+              <datalist id="ambua-caretakers-datalist">
+                {existingCaretakers.map((c) => (
+                  <option key={c.name} value={c.name} />
+                ))}
+              </datalist>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-emerald-950">
+                Caretaker Phone
+              </label>
+              <input
+                type="text"
+                value={caretakerPhone}
+                onChange={(e) => setCaretakerPhone(e.target.value)}
+                placeholder="+254 7XX XXX XXX"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+            <p className="text-[11px] text-emerald-800 sm:col-span-2">
+              When a caretaker is assigned, new tenancy agreements require{" "}
+              <strong>Caretaker Approval</strong> first before Agent & Landlord
+              stamping.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Management Commission (%)
+              </label>
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                max="100"
+                value={commissionRate}
+                onChange={(e) => setCommissionRate(e.target.value)}
+                className="font-numeric w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+                required
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Total Units
+              </label>
+              <input
+                type="number"
+                min="0"
+                value={totalUnits}
+                onChange={(e) => setTotalUnits(e.target.value)}
+                className="font-numeric w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+              Notes
+            </label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Optional management notes or utility instructions..."
+              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#047857] disabled:opacity-60"
+            >
+              <Save className="h-4 w-4" />
+              {saving ? "Saving…" : editingPlot ? "Update Plot" : "Create Plot"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

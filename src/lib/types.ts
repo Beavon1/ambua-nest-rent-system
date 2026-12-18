@@ -1,0 +1,735 @@
+export type StampMode = "generated" | "image";
+export type StampBorderStyle =
+  | "double-circle"
+  | "rectangle-double"
+  | "badge-oval"
+  | "dashed-rect";
+export type StampPosition =
+  | "bottom-right"
+  | "bottom-left"
+  | "top-right"
+  | "center-watermark";
+
+export type ViewRole = "admin" | "caretaker" | "landlord" | "tenant";
+
+export type AgreementWorkflowStage =
+  | "draft"
+  | "pending_caretaker"
+  | "pending_agent"
+  | "pending_landlord"
+  | "pending_tenant"
+  | "executed";
+
+export type VacateNoticeStatus =
+  | "draft"
+  | "requested"
+  | "dispatched"
+  | "signed"
+  | "completed"
+  | "cancelled";
+
+export interface AgencySummaryItem {
+  id: string;
+  slug: string;
+  name: string;
+  displayName: string;
+  planTier: string;
+  subscriptionStatus: string;
+  trialEndsAt: string;
+  monthlyPlanPrice: number;
+  isPrimary: boolean;
+}
+
+export interface Agency {
+  id: string;
+  slug: string;
+  name: string;
+  displayName: string;
+  defaultCommissionRate: number;
+  currency: string;
+  phone: string;
+  secondaryPhone: string;
+  email: string;
+  address: string;
+  paybillNumber: string;
+  accountPrefix: string;
+  paybillNotes: string;
+  receiptThankYouNote: string;
+  logoUrl: string;
+  logoScale: number;
+  stampMode: StampMode;
+  stampImageUrl: string;
+  stampTitle: string;
+  stampSubtitle: string;
+  stampFooter: string;
+  stampColor: string;
+  stampBorderStyle: StampBorderStyle;
+  stampRotation: number;
+  stampOpacity: number;
+  stampPosition: StampPosition;
+  stampScale: number;
+  agentSignatureName: string;
+  agentSignatureTitle: string;
+  agentSignatureUrl: string;
+  whatsappAutoSend: boolean;
+  // Multi-Tenant SaaS / White-Label fields
+  planTier: string;
+  subscriptionStatus: string;
+  trialStartedAt: string;
+  trialEndsAt: string;
+  monthlyPlanPrice: number;
+  showPoweredBy: boolean;
+  isPrimary: boolean;
+  ownerName: string;
+}
+
+export interface PlotSummary {
+  id: string;
+  agencyId: string;
+  name: string;
+  code: string;
+  location: string;
+  landlordName: string;
+  landlordPhone: string;
+  caretakerName: string;
+  caretakerPhone: string;
+  commissionRate: number;
+  totalUnits: number;
+  notes: string;
+  activeTenants: number;
+  totalTenants: number;
+  expectedRent: number;
+  collectedRent: number;
+  balanceArrears: number;
+  commissionAmount: number;
+  netLandlordPayable: number;
+  collectionRate: number;
+}
+
+export type TenantPaymentStatus =
+  | "paid"
+  | "partial"
+  | "arrears"
+  | "overpaid"
+  | "vacated"
+  | "vacant";
+
+export type WhatsAppReceiptStatus =
+  | "sent"
+  | "pending"
+  | "manual_ready"
+  | "failed";
+
+export interface TenantLedgerItem {
+  id: string;
+  plotId: string;
+  plotName: string;
+  landlordName: string;
+  caretakerName: string;
+  commissionRate: number;
+  unitNumber: string;
+  fullName: string;
+  phone: string;
+  idNumber: string;
+  monthlyRent: number;
+  depositAmount: number;
+  arrearsBroughtForward: number;
+  status: string;
+  lockoutActive: boolean;
+  lockoutPenaltyDue: number;
+  agreementFeePaid: boolean;
+  moveInDate: string;
+  notes: string;
+  expectedForPeriod: number;
+  paidForPeriod: number;
+  balanceForPeriod: number;
+  paymentStatus: TenantPaymentStatus;
+  lastMpesaCode: string;
+  lastPaymentDate: string;
+  paymentCountForPeriod: number;
+}
+
+export interface PaymentItem {
+  id: string;
+  plotId: string;
+  plotName: string;
+  tenantId: string;
+  tenantName: string;
+  unitNumber: string;
+  amount: number;
+  mpesaCode: string;
+  paymentMethod: string;
+  paymentDate: string;
+  billingPeriod: string;
+  notes: string;
+  bankVerified: boolean;
+  bankVerifiedAt: string;
+  whatsappReceiptStatus: WhatsAppReceiptStatus;
+  whatsappReceiptSentAt: string;
+  whatsappReceiptError: string;
+  whatsappReceiptMessageId: string;
+  createdAt: string;
+}
+
+export interface AgreementVersionEntry {
+  version: number;
+  updatedAt: string;
+  updatedBy: string;
+  note: string;
+  monthlyRent: number;
+  depositAmount: number;
+  workflowStage: string;
+}
+
+export interface AgreementItem {
+  id: string;
+  plotId: string;
+  plotName: string;
+  landlordName: string;
+  caretakerName: string;
+  tenantId: string;
+  tenantName: string;
+  unitNumber: string;
+  startDate: string;
+  endDate: string;
+  monthlyRent: number;
+  depositAmount: number;
+  status: string;
+  terms: string;
+  signedAt: string;
+  signToken: string;
+  workflowStage: AgreementWorkflowStage;
+  requiresCaretakerApproval: boolean;
+  caretakerApprovedAt: string;
+  caretakerApprovedBy: string;
+  caretakerNotes: string;
+  agentStampedAt: string;
+  agentStampedBy: string;
+  landlordStampedAt: string;
+  landlordStampedBy: string;
+  landlordStampLabel: string;
+  tenantSignedAt: string;
+  tenantSignMethod: string;
+  tenantSignatureName: string;
+  tenantSignatureData: string;
+  signedFileName: string;
+  signedFileUrl: string;
+  agreementDate: string;
+  rentDueDay: number;
+  rentDueTime: string;
+  lockoutPenalty: number;
+  agreementFee: number;
+  noticePeriodDays: number;
+  isLocked: boolean;
+  lockedAt: string;
+  lockedReason: string;
+  version: number;
+  versionHistory: AgreementVersionEntry[];
+}
+
+export type InspectionPhase = "move_in" | "move_out";
+
+export type InspectionPhotoCondition =
+  | "good"
+  | "fair"
+  | "wear"
+  | "damage"
+  | "missing";
+
+export interface InspectionPhotoItem {
+  id: string;
+  inspectionId: string;
+  agencyId: string;
+  plotId: string;
+  tenantId: string;
+  agreementId: string;
+  phase: InspectionPhase;
+  areaLabel: string;
+  photoUrl: string;
+  fileName: string;
+  conditionStatus: InspectionPhotoCondition;
+  notes: string;
+  uploadedByRole: string;
+  uploadedByName: string;
+  isLocked: boolean;
+  lockedAt: string;
+  capturedAt: string;
+  createdAt: string;
+}
+
+export interface HouseInspectionItem {
+  id: string;
+  agencyId: string;
+  plotId: string;
+  plotName: string;
+  landlordName: string;
+  tenantId: string;
+  tenantName: string;
+  unitNumber: string;
+  agreementId: string;
+  moveInNotes: string;
+  moveInSignedAt: string;
+  moveInSignedBy: string;
+  moveInLocked: boolean;
+  moveInLockedAt: string;
+  moveOutNotes: string;
+  moveOutSignedAt: string;
+  moveOutSignedBy: string;
+  moveOutLocked: boolean;
+  moveOutLockedAt: string;
+  comparisonSummary: string;
+  damageDeductionEstimate: number;
+  photos: InspectionPhotoItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VacateNoticeItem {
+  id: string;
+  agencyId: string;
+  plotId: string;
+  plotName: string;
+  landlordName: string;
+  tenantId: string;
+  tenantName: string;
+  tenantPhone: string;
+  unitNumber: string;
+  signToken: string;
+  noticeDate: string;
+  vacateDate: string;
+  reason: string;
+  depositNotes: string;
+  arrearsSnapshot: number;
+  noticeBody: string;
+  initiatedBy: string;
+  status: VacateNoticeStatus;
+  caretakerDispatchedAt: string;
+  caretakerName: string;
+  tenantSignedAt: string;
+  tenantSignatureName: string;
+  tenantSignatureData: string;
+  signedFileName: string;
+  signedFileUrl: string;
+  createdAt: string;
+}
+
+export interface MpesaSubmissionItem {
+  id: string;
+  agencyId: string;
+  plotId: string;
+  plotName: string;
+  tenantId: string;
+  tenantName: string;
+  unitNumber: string;
+  submittedByRole: string;
+  submittedByName: string;
+  rawMessage: string;
+  mpesaCode: string;
+  parsedAmount: number;
+  parsedSender: string;
+  parsedDate: string;
+  billingPeriod: string;
+  status: "pending_approval" | "approved" | "rejected";
+  reviewedBy: string;
+  reviewedAt: string;
+  rejectionReason: string;
+  paymentId: string;
+  createdAt: string;
+}
+
+export interface BankMessageItem {
+  id: string;
+  agencyId: string;
+  plotId: string;
+  plotName: string;
+  landlordName: string;
+  billingPeriod: string;
+  bankName: string;
+  rawMessage: string;
+  extractedAmount: number;
+  extractedRef: string;
+  extractedDate: string;
+  extractedSender: string;
+  matchStatus: "verified_match" | "partial_match" | "unmatched";
+  matchedPaymentId: string;
+  matchedTenantId: string;
+  matchedSummary: string;
+  caretakerNotified: boolean;
+  agentNotified: boolean;
+  createdAt: string;
+}
+
+export interface ReminderScheduleItem {
+  id: string;
+  agencyId: string;
+  enabled: boolean;
+  sendLastDay: boolean;
+  sendDay5: boolean;
+  sendDay10: boolean;
+  stopWhenPaid: boolean;
+  defaultChannel: "whatsapp" | "sms" | "log";
+  templateLastDay: string;
+  templateDay5: string;
+  templateDay10: string;
+  lastRunAt: string;
+  lastRunSlot: string;
+}
+
+export interface ReminderRunItem {
+  id: string;
+  agencyId: string;
+  billingPeriod: string;
+  scheduleSlot: string;
+  triggerMode: string;
+  tenantsEvaluated: number;
+  tenantsDue: number;
+  tenantsSkippedPaid: number;
+  messagesLogged: number;
+  summary: string;
+  createdAt: string;
+}
+
+export interface SystemNotificationItem {
+  id: string;
+  agencyId: string;
+  recipientRole: "agent" | "caretaker" | "landlord" | "tenant";
+  category: string;
+  title: string;
+  message: string;
+  relatedId: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface RemittanceItem {
+  id: string;
+  plotId: string;
+  plotName: string;
+  landlordName: string;
+  billingPeriod: string;
+  grossCollected: number;
+  commissionRate: number;
+  commissionAmount: number;
+  netRemitted: number;
+  remittanceDate: string;
+  referenceCode: string;
+  paymentMethod: string;
+  status: string;
+  stampLabel: string;
+  notes: string;
+  createdAt: string;
+}
+
+export interface TenantMessageItem {
+  id: string;
+  plotId: string;
+  plotName: string;
+  tenantId: string;
+  tenantName: string;
+  unitNumber: string;
+  messageType: "reminder" | "thank_you" | "custom";
+  channel: "whatsapp" | "sms" | "copy" | "log";
+  billingPeriod: string;
+  subject: string;
+  body: string;
+  recipientPhone: string;
+  createdAt: string;
+}
+
+export interface ManagementLetterItem {
+  id: string;
+  agencyId: string;
+  plotId: string;
+  landlordName: string;
+  landlordPhone: string;
+  landlordEmail: string;
+  propertyName: string;
+  propertyLocation: string;
+  unitCount: number;
+  commissionRate: number;
+  customTerms: string;
+  letterSubject: string;
+  letterBody: string;
+  status: "draft" | "sent" | "accepted";
+  sentChannel: string;
+  sentAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LandlordPortfolioSummary {
+  landlordName: string;
+  landlordPhone: string;
+  plotIds: string[];
+  plotNames: string[];
+  plotCount: number;
+  totalUnits: number;
+  activeTenants: number;
+  expectedRent: number;
+  collectedRent: number;
+  balanceArrears: number;
+  commissionAmount: number;
+  netLandlordPayable: number;
+  collectionRate: number;
+}
+
+export interface CaretakerAssignmentSummary {
+  caretakerName: string;
+  caretakerPhone: string;
+  plotIds: string[];
+  plotNames: string[];
+  plotCount: number;
+  activeTenants: number;
+}
+
+export interface WhatsAppAiLogItem {
+  id: string;
+  agencyId: string;
+  senderPhone: string;
+  verifiedRole: "admin" | "landlord" | "caretaker" | "tenant" | "guest";
+  verifiedActorName: string;
+  scopeSummary: string;
+  inboundMessage: string;
+  aiReply: string;
+  intent: string;
+  handoffRequired: boolean;
+  privacyBlocked: boolean;
+  channel: "webhook" | "simulator";
+  provider: "openai" | "rule_engine";
+  whatsappMessageId: string;
+  createdAt: string;
+}
+
+export interface AuditLogItem {
+  id: string;
+  agencyId: string;
+  actorRole: string;
+  actorName: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface BackupLogItem {
+  id: string;
+  action: string;
+  format: string;
+  summary: string;
+  recordsProcessed: number;
+  createdAt: string;
+}
+
+export interface WorkspaceKpis {
+  totalExpected: number;
+  totalCollected: number;
+  totalBalance: number;
+  managementCommission: number;
+  effectiveCommissionRate: number;
+  netLandlordPayable: number;
+  collectionRate: number;
+  activeTenantsCount: number;
+  paidTenantsCount: number;
+  partialTenantsCount: number;
+  arrearsTenantsCount: number;
+  totalPlotsCount: number;
+}
+
+export interface WorkspacePayload {
+  billingPeriod: string;
+  agency: Agency;
+  agenciesList: AgencySummaryItem[];
+  kpis: WorkspaceKpis;
+  plots: PlotSummary[];
+  landlordsSummary: LandlordPortfolioSummary[];
+  caretakersSummary: CaretakerAssignmentSummary[];
+  tenants: TenantLedgerItem[];
+  payments: PaymentItem[];
+  agreements: AgreementItem[];
+  inspections: HouseInspectionItem[];
+  notices: VacateNoticeItem[];
+  mpesaSubmissions: MpesaSubmissionItem[];
+  bankMessages: BankMessageItem[];
+  reminderSchedule: ReminderScheduleItem;
+  reminderRuns: ReminderRunItem[];
+  notifications: SystemNotificationItem[];
+  remittances: RemittanceItem[];
+  messages: TenantMessageItem[];
+  managementLetters: ManagementLetterItem[];
+  whatsappAiLogs: WhatsAppAiLogItem[];
+  auditLogs: AuditLogItem[];
+  availablePeriods: string[];
+  backupLogs: BackupLogItem[];
+  databaseTables: string[];
+  syncedAt: string;
+}
+
+export interface AmbuaBackupV3Plot {
+  id?: string;
+  name: string;
+  code?: string;
+  location?: string;
+  landlordName?: string;
+  landlord?: string;
+  landlordPhone?: string;
+  caretakerName?: string;
+  caretakerPhone?: string;
+  commissionRate?: number;
+  commission?: number;
+  totalUnits?: number;
+  notes?: string;
+}
+
+export interface AmbuaBackupV3Tenant {
+  id?: string;
+  plotId?: string;
+  plotName?: string;
+  unitNumber: string;
+  fullName: string;
+  phone?: string;
+  idNumber?: string;
+  monthlyRent: number;
+  depositAmount?: number;
+  arrearsBroughtForward?: number;
+  status?: string;
+  moveInDate?: string;
+  notes?: string;
+}
+
+export interface AmbuaBackupV3Payment {
+  id?: string;
+  plotId?: string;
+  plotName?: string;
+  tenantId?: string;
+  tenantName?: string;
+  unitNumber?: string;
+  amount: number;
+  mpesaCode?: string;
+  paymentMethod?: string;
+  paymentDate: string;
+  billingPeriod: string;
+  notes?: string;
+}
+
+export interface AmbuaBackupV3Agreement {
+  id?: string;
+  plotId?: string;
+  plotName?: string;
+  tenantId?: string;
+  tenantName?: string;
+  unitNumber?: string;
+  startDate: string;
+  endDate?: string;
+  monthlyRent: number;
+  depositAmount?: number;
+  status?: string;
+  terms?: string;
+  signedAt?: string;
+}
+
+export interface AmbuaBackupV3Remittance {
+  id?: string;
+  plotId?: string;
+  plotName?: string;
+  landlordName: string;
+  billingPeriod: string;
+  grossCollected: number;
+  commissionRate: number;
+  commissionAmount: number;
+  netRemitted: number;
+  remittanceDate: string;
+  referenceCode?: string;
+  paymentMethod?: string;
+  status?: string;
+  stampLabel?: string;
+  notes?: string;
+}
+
+export interface AmbuaBackupV3Message {
+  id?: string;
+  plotId?: string;
+  plotName?: string;
+  tenantId?: string;
+  tenantName?: string;
+  unitNumber?: string;
+  messageType?: string;
+  channel?: string;
+  billingPeriod?: string;
+  subject?: string;
+  body: string;
+  recipientPhone?: string;
+}
+
+export interface AmbuaBackupV3 {
+  format: "ambua-nest-v3";
+  version: number;
+  exportedAt: string;
+  agency: {
+    id?: string;
+    name: string;
+    displayName?: string;
+    defaultCommissionRate: number;
+    currency: string;
+    phone?: string;
+    secondaryPhone?: string;
+    email?: string;
+    address?: string;
+    paybillNumber?: string;
+    accountPrefix?: string;
+    paybillNotes?: string;
+    receiptThankYouNote?: string;
+    logoUrl?: string;
+    logoScale?: number;
+    stampMode?: StampMode;
+    stampImageUrl?: string;
+    stampTitle?: string;
+    stampSubtitle?: string;
+    stampFooter?: string;
+    stampColor?: string;
+    stampBorderStyle?: StampBorderStyle;
+    stampRotation?: number;
+    stampOpacity?: number;
+    stampPosition?: StampPosition;
+    stampScale?: number;
+  };
+  plots: AmbuaBackupV3Plot[];
+  tenants: AmbuaBackupV3Tenant[];
+  payments: AmbuaBackupV3Payment[];
+  agreements: AmbuaBackupV3Agreement[];
+  remittances?: AmbuaBackupV3Remittance[];
+  messages?: AmbuaBackupV3Message[];
+}
+
+export interface RestoreStats {
+  plotsInserted: number;
+  plotsUpdated: number;
+  tenantsInserted: number;
+  tenantsUpdated: number;
+  paymentsInserted: number;
+  paymentsUpdated: number;
+  paymentsSkipped: number;
+  agreementsInserted: number;
+  agreementsUpdated: number;
+  remittancesInserted?: number;
+  remittancesUpdated?: number;
+  messagesInserted?: number;
+  warnings: string[];
+  durationMs: number;
+}
+
+export interface QueuedOfflinePayment {
+  localId: string;
+  tenantId: string;
+  tenantName: string;
+  plotId: string;
+  plotName: string;
+  unitNumber: string;
+  amount: number;
+  mpesaCode: string;
+  paymentMethod: string;
+  paymentDate: string;
+  billingPeriod: string;
+  notes: string;
+  queuedAt: string;
+}

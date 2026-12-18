@@ -1,0 +1,131 @@
+import { NextRequest } from "next/server";
+import { db } from "@/db";
+import { agencies } from "@/db/schema";
+import { withDatabaseReady } from "@/db/bootstrap";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import { requireRoles, resolveActorContext } from "@/lib/rbac";
+
+export const dynamic = "force-dynamic";
+
+const updateAgencySchema = z.object({
+  agencyId: z.string().trim().optional(),
+  name: z.string().trim().min(1).max(160).optional(),
+  displayName: z.string().trim().max(160).optional(),
+  defaultCommissionRate: z.coerce.number().min(0).max(100).optional(),
+  currency: z.string().trim().min(1).max(10).optional(),
+  phone: z.string().trim().max(80).optional(),
+  secondaryPhone: z.string().trim().max(80).optional(),
+  email: z.string().trim().max(140).optional(),
+  address: z.string().trim().max(260).optional(),
+  paybillNumber: z.string().trim().max(60).optional(),
+  accountPrefix: z.string().trim().max(60).optional(),
+  paybillNotes: z.string().trim().max(1000).optional(),
+  receiptThankYouNote: z.string().trim().max(1500).optional(),
+  logoUrl: z.string().max(4_000_000).optional(),
+  logoScale: z.coerce.number().int().min(40).max(200).optional(),
+  stampMode: z.enum(["generated", "image"]).optional(),
+  stampImageUrl: z.string().max(4_000_000).optional(),
+  stampTitle: z.string().trim().max(120).optional(),
+  stampSubtitle: z.string().trim().max(120).optional(),
+  stampFooter: z.string().trim().max(120).optional(),
+  stampColor: z.string().trim().max(30).optional(),
+  stampBorderStyle: z
+    .enum(["double-circle", "rectangle-double", "badge-oval", "dashed-rect"])
+    .optional(),
+  stampRotation: z.coerce.number().int().min(-35).max(35).optional(),
+  stampOpacity: z.coerce.number().min(0.2).max(1).optional(),
+  stampPosition: z
+    .enum(["bottom-right", "bottom-left", "top-right", "center-watermark"])
+    .optional(),
+  stampScale: z.coerce.number().int().min(60).max(160).optional(),
+  agentSignatureName: z.string().trim().max(160).optional(),
+  agentSignatureTitle: z.string().trim().max(160).optional(),
+  agentSignatureUrl: z.string().max(4_000_000).optional(),
+  whatsappAutoSend: z.boolean().optional(),
+  planTier: z.enum(["trial", "starter_1000", "pro"]).optional(),
+  subscriptionStatus: z.enum(["trialing", "active", "past_due"]).optional(),
+  ownerName: z.string().trim().max(120).optional(),
+});
+
+export async function GET(request: NextRequest) {
+  try {
+    const agency = await withDatabaseReady(async () => {
+      const actor = await resolveActorContext(request);
+      const [row] = await db
+        .select()
+        .from(agencies)
+        .where(eq(agencies.id, actor.agencyId))
+        .limit(1);
+      return row ?? null;
+    });
+    return Response.json({ agency });
+  } catch (error) {
+    console.error("[GET /api/agency] Error:", error);
+    return Response.json(
+      { error: "Failed to load agency settings" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(request: NextRequest) {
+  try {
+    const body = await request.json();
+    const actor = await withDatabaseReady(() =>
+      resolveActorContext(request, body)
+    );
+
+    const denied = requireRoles(
+      actor,
+      ["admin"],
+      "change agency settings, commission defaults, or official stamp configuration"
+    );
+    if (denied) return denied;
+
+    const parsed = updateAgencySchema.safeParse(body);
+    if (!parsed.success) {
+      return Response.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid agency settings" },
+        { status: 400 }
+      );
+    }
+
+    const { agencyId: _ignored, ...restData } = parsed.data;
+    void _ignored;
+
+    const updated = await withDatabaseReady(async () => {
+      const [existing] = await db
+        .select()
+        .from(agencies)
+        .where(eq(agencies.id, actor.agencyId))
+        .limit(1);
+
+      const effectiveTier =
+        restData.planTier ?? existing?.planTier ?? "starter_1000";
+      const showPoweredBy = effectiveTier !== "pro";
+
+      const [row] = await db
+        .update(agencies)
+        .set({ ...restData, showPoweredBy, updatedAt: new Date() })
+        .where(eq(agencies.id, actor.agencyId))
+        .returning();
+      return row;
+    });
+
+    if (!updated) {
+      return Response.json({ error: "Agency not found" }, { status: 404 });
+    }
+
+    return Response.json({ agency: updated });
+  } catch (error) {
+    console.error("[PATCH /api/agency] Error:", error);
+    return Response.json(
+      {
+        error:
+          error instanceof Error ? error.message : "Failed to update agency",
+      },
+      { status: 500 }
+    );
+  }
+}

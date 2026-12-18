@@ -1,0 +1,339 @@
+import crypto from "crypto";
+import { db } from "@/db";
+import {
+  agencies,
+  auditLogs,
+  payments,
+  plots,
+  tenantMessages,
+  tenants,
+} from "@/db/schema";
+import { and, eq } from "drizzle-orm";
+import {
+  buildWhatsAppLink,
+  formatDateTimeKE,
+  formatKES,
+  formatPeriodLabel,
+  formatShortDate,
+  generateReceiptNumber,
+  toWhatsAppPhone,
+} from "./format";
+import type { WhatsAppReceiptStatus } from "./types";
+
+export interface WhatsAppReceiptFormatInput {
+  agencyName: string;
+  agencyDisplayName?: string;
+  agencyPhone?: string;
+  currency?: string;
+  accountPrefix?: string;
+  thankYouNote?: string;
+  paymentId: string;
+  paymentDate: string;
+  loggedAt: string;
+  billingPeriod: string;
+  amount: number;
+  mpesaCode?: string;
+  paymentMethod: string;
+  plotName: string;
+  unitNumber: string;
+  tenantName: string;
+  remainingBalance: number;
+  creditBalance?: number;
+}
+
+export function buildFormattedWhatsAppReceiptText(
+  input: WhatsAppReceiptFormatInput
+): string {
+  const currency = input.currency || "KES";
+  const receiptNo = generateReceiptNumber(
+    input.paymentId,
+    input.paymentDate,
+    input.accountPrefix || "ANR"
+  );
+  const brand = input.agencyDisplayName
+    ? `${input.agencyName} (${input.agencyDisplayName})`
+    : input.agencyName || "Ambua Nest Realty";
+
+  const balanceLine =
+    (input.creditBalance ?? 0) > 0
+      ? `Credit Balance: CR ${formatKES(input.creditBalance ?? 0, currency)}`
+      : `Remaining Balance: ${formatKES(Math.max(0, input.remainingBalance), currency)}`;
+
+  return `*OFFICIAL RENT RECEIPT — ${brand.toUpperCase()}*
+Receipt No: *${receiptNo}*
+Tenant: *${input.tenantName}*
+Property & Unit: *${input.plotName} — Unit ${input.unitNumber}*
+Rent Period: *${formatPeriodLabel(input.billingPeriod)}*
+
+Amount Paid: *${formatKES(input.amount, currency)}*
+Payment Channel: *${input.paymentMethod}${input.mpesaCode ? ` · Ref: ${input.mpesaCode}` : ""}*
+Date of Payment: *${formatShortDate(input.paymentDate)}*
+Date Logged to System: *${formatDateTimeKE(input.loggedAt)}*
+${balanceLine}
+
+${input.thankYouNote || "Thank you for your timely rent payment!"}
+— ${brand}${input.agencyPhone ? ` | Tel: ${input.agencyPhone}` : ""}`;
+}
+
+export async function logAuditEntry(entry: {
+  agencyId: string;
+  actorRole?: string;
+  actorName?: string;
+  action: string;
+  entityType: string;
+  entityId?: string;
+  summary: string;
+  metadata?: Record<string, unknown>;
+}): Promise<void> {
+  try {
+    await db.insert(auditLogs).values({
+      id: `aud-${crypto.randomUUID().slice(0, 12)}`,
+      agencyId: entry.agencyId,
+      actorRole: entry.actorRole || "admin",
+      actorName: entry.actorName || "System",
+      action: entry.action,
+      entityType: entry.entityType,
+      entityId: entry.entityId || "",
+      summary: entry.summary,
+      metadataJson: JSON.stringify(entry.metadata ?? {}),
+    });
+  } catch (err) {
+    console.error("[logAuditEntry] Warning:", err);
+  }
+}
+
+export interface DispatchWhatsAppReceiptResult {
+  status: WhatsAppReceiptStatus;
+  sentAt: string;
+  error: string;
+  messageId: string;
+  receiptText: string;
+  waLink: string;
+  cloudConfigured: boolean;
+}
+
+/**
+ * Triggers automated WhatsApp receipt delivery for a payment:
+ * - If WHATSAPP_CLOUD_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID are configured,
+ *   sends directly via Meta WhatsApp Business Cloud API.
+ * - Otherwise marks status as "manual_ready" with formatted receipt & wa.me link.
+ * - If mode === "manual_sent", marks status as "sent" after user launches wa.me.
+ * - Always persists delivery status on payments, logs message, and records audit trail.
+ */
+export async function dispatchWhatsAppReceipt(options: {
+  paymentId: string;
+  mode?: "auto" | "cloud" | "manual_sent";
+  actorRole?: string;
+  actorName?: string;
+}): Promise<DispatchWhatsAppReceiptResult> {
+  const mode = options.mode ?? "auto";
+
+  const [payment] = await db
+    .select()
+    .from(payments)
+    .where(eq(payments.id, options.paymentId))
+    .limit(1);
+
+  if (!payment) {
+    throw new Error("Payment not found");
+  }
+
+  const [tenant] = await db
+    .select()
+    .from(tenants)
+    .where(eq(tenants.id, payment.tenantId))
+    .limit(1);
+
+  const [plot] = await db
+    .select()
+    .from(plots)
+    .where(eq(plots.id, payment.plotId))
+    .limit(1);
+
+  const [agency] = plot
+    ? await db
+        .select()
+        .from(agencies)
+        .where(eq(agencies.id, plot.agencyId))
+        .limit(1)
+    : await db.select().from(agencies).limit(1);
+
+  const periodPayments = await db
+    .select()
+    .from(payments)
+    .where(
+      and(
+        eq(payments.tenantId, payment.tenantId),
+        eq(payments.billingPeriod, payment.billingPeriod)
+      )
+    );
+
+  const expected =
+    (Number(tenant?.monthlyRent) || 0) +
+    Math.max(0, Number(tenant?.arrearsBroughtForward) || 0) +
+    (tenant?.lockoutActive ? Math.max(0, Number(tenant?.lockoutPenaltyDue) || 0) : 0);
+  const totalPaid = periodPayments.reduce(
+    (sum, p) => sum + (Number(p.amount) || 0),
+    0
+  );
+  const remainingBalance = Math.max(0, expected - totalPaid);
+  const creditBalance = totalPaid > expected ? totalPaid - expected : 0;
+
+  const receiptText = buildFormattedWhatsAppReceiptText({
+    agencyName: agency?.name || "Ambua Nest Realty",
+    agencyDisplayName: agency?.displayName || "Eldoret House Finder",
+    agencyPhone: agency?.phone || "",
+    currency: agency?.currency || "KES",
+    accountPrefix: agency?.accountPrefix || "AMBUA",
+    thankYouNote: agency?.receiptThankYouNote || "",
+    paymentId: payment.id,
+    paymentDate: payment.paymentDate,
+    loggedAt: payment.createdAt.toISOString(),
+    billingPeriod: payment.billingPeriod,
+    amount: Number(payment.amount) || 0,
+    mpesaCode: payment.mpesaCode,
+    paymentMethod: payment.paymentMethod,
+    plotName: plot?.name || "Managed Plot",
+    unitNumber: tenant?.unitNumber || "Unit",
+    tenantName: tenant?.fullName || "Tenant",
+    remainingBalance,
+    creditBalance,
+  });
+
+  const tenantPhone = tenant?.phone || "";
+  const waPhone = toWhatsAppPhone(tenantPhone);
+  const waLink = buildWhatsAppLink(tenantPhone, receiptText);
+
+  const accessToken = process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() || "";
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || "";
+  const apiVersion = process.env.WHATSAPP_API_VERSION?.trim() || "v20.0";
+  const cloudConfigured = Boolean(accessToken && phoneNumberId);
+
+  const nowIso = new Date().toISOString();
+  let status: WhatsAppReceiptStatus = "manual_ready";
+  let sentAt = "";
+  let errorMsg = "";
+  let messageId = "";
+
+  if (mode === "manual_sent") {
+    status = "sent";
+    sentAt = nowIso;
+    messageId = `wa-manual-${Date.now()}`;
+  } else if (!waPhone) {
+    status = "failed";
+    errorMsg = "Tenant has no valid WhatsApp phone number on file.";
+  } else if (mode === "auto" && agency && agency.whatsappAutoSend === false) {
+    status = "manual_ready";
+    errorMsg = "Auto-send paused in Settings — ready for one-click WhatsApp send.";
+  } else if (cloudConfigured) {
+    try {
+      const response = await fetch(
+        `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            messaging_product: "whatsapp",
+            recipient_type: "individual",
+            to: waPhone,
+            type: "text",
+            text: {
+              preview_url: false,
+              body: receiptText,
+            },
+          }),
+        }
+      );
+
+      const json = (await response.json().catch(() => ({}))) as {
+        messages?: Array<{ id?: string }>;
+        error?: { message?: string };
+      };
+
+      if (response.ok) {
+        status = "sent";
+        sentAt = nowIso;
+        messageId = json.messages?.[0]?.id || `wa-cloud-${Date.now()}`;
+      } else {
+        status = "failed";
+        errorMsg =
+          json.error?.message ||
+          `WhatsApp Cloud API returned HTTP ${response.status}`;
+      }
+    } catch (err) {
+      status = "failed";
+      errorMsg =
+        err instanceof Error
+          ? err.message
+          : "Network error calling WhatsApp Business Cloud API.";
+    }
+  } else {
+    status = "manual_ready";
+    errorMsg =
+      "WhatsApp Cloud API env vars not configured — one-click wa.me receipt ready.";
+  }
+
+  await db
+    .update(payments)
+    .set({
+      whatsappReceiptStatus: status,
+      whatsappReceiptSentAt: sentAt,
+      whatsappReceiptError: errorMsg,
+      whatsappReceiptMessageId: messageId,
+      updatedAt: new Date(),
+    })
+    .where(eq(payments.id, payment.id));
+
+  // Log in tenant_messages when delivered or manually dispatched
+  if (status === "sent" && tenant && plot) {
+    await db.insert(tenantMessages).values({
+      id: `msg-rcpt-${crypto.randomUUID().slice(0, 10)}`,
+      plotId: plot.id,
+      tenantId: tenant.id,
+      messageType: "thank_you",
+      channel: "whatsapp",
+      billingPeriod: payment.billingPeriod,
+      subject: `WhatsApp Rent Receipt — ${payment.mpesaCode || formatKES(payment.amount)}`,
+      body: receiptText,
+      recipientPhone: tenant.phone,
+    });
+  }
+
+  // Always log in audit_logs trail
+  if (plot) {
+    await logAuditEntry({
+      agencyId: plot.agencyId,
+      actorRole: options.actorRole || "admin",
+      actorName: options.actorName || "Receipt Engine",
+      action:
+        status === "sent"
+          ? "whatsapp_receipt_sent"
+          : status === "failed"
+          ? "whatsapp_receipt_failed"
+          : "whatsapp_receipt_ready",
+      entityType: "payment",
+      entityId: payment.id,
+      summary: `WhatsApp receipt for ${tenant?.fullName ?? "Tenant"} (${plot.name} ${tenant?.unitNumber ?? ""}, ${formatKES(payment.amount)}): ${status.toUpperCase()}${errorMsg && status !== "sent" ? ` — ${errorMsg}` : ""}`,
+      metadata: {
+        status,
+        mode,
+        cloudConfigured,
+        mpesaCode: payment.mpesaCode,
+        messageId,
+      },
+    });
+  }
+
+  return {
+    status,
+    sentAt,
+    error: errorMsg,
+    messageId,
+    receiptText,
+    waLink,
+    cloudConfigured,
+  };
+}

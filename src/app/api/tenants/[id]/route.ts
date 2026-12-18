@@ -1,0 +1,213 @@
+import { NextRequest } from "next/server";
+import { db } from "@/db";
+import { plots, tenants } from "@/db/schema";
+import { withDatabaseReady } from "@/db/bootstrap";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import { logAuditEntry } from "@/lib/whatsapp-receipt";
+import {
+  assertPlotScope,
+  assertSameAgency,
+  forbiddenResponse,
+  requireRoles,
+  resolveActorContext,
+} from "@/lib/rbac";
+
+export const dynamic = "force-dynamic";
+
+const updateTenantSchema = z.object({
+  plotId: z.string().trim().min(1).optional(),
+  unitNumber: z.string().trim().min(1).max(40).optional(),
+  fullName: z.string().trim().min(1).max(160).optional(),
+  phone: z.string().trim().max(40).optional(),
+  idNumber: z.string().trim().max(40).optional(),
+  monthlyRent: z.coerce.number().min(0).optional(),
+  depositAmount: z.coerce.number().min(0).optional(),
+  arrearsBroughtForward: z.coerce.number().optional(),
+  status: z.enum(["active", "notice", "vacated", "vacant"]).optional(),
+  lockoutActive: z.boolean().optional(),
+  lockoutPenaltyDue: z.coerce.number().min(0).optional(),
+  agreementFeePaid: z.boolean().optional(),
+  moveInDate: z.string().trim().max(30).optional(),
+  notes: z.string().trim().max(1000).optional(),
+});
+
+export async function PATCH(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await context.params;
+    const body = await request.json();
+    const actor = await withDatabaseReady(() =>
+      resolveActorContext(request, body)
+    );
+
+    const denied = requireRoles(
+      actor,
+      ["admin", "caretaker"],
+      "update tenant operational status"
+    );
+    if (denied) return denied;
+
+    const parsed = updateTenantSchema.safeParse(body);
+    if (!parsed.success) {
+      return Response.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid tenant update" },
+        { status: 400 }
+      );
+    }
+
+    const result = await withDatabaseReady(async () => {
+      const [before] = await db
+        .select()
+        .from(tenants)
+        .where(eq(tenants.id, id))
+        .limit(1);
+      if (!before) return { error: "Tenant not found", status: 404 as const };
+
+      const [plot] = await db
+        .select()
+        .from(plots)
+        .where(eq(plots.id, before.plotId))
+        .limit(1);
+      if (!plot) return { error: "Plot not found", status: 404 as const };
+
+      const scopeErr = assertPlotScope(
+        actor,
+        plot,
+        "update unit status in this plot"
+      );
+      if (scopeErr) return { response: scopeErr };
+
+      // Caretakers are strictly limited to operational status & notes (no financial/rent/plot edits)
+      if (actor.role === "caretaker") {
+        if (
+          parsed.data.plotId !== undefined ||
+          parsed.data.monthlyRent !== undefined ||
+          parsed.data.depositAmount !== undefined ||
+          parsed.data.arrearsBroughtForward !== undefined ||
+          parsed.data.lockoutPenaltyDue !== undefined ||
+          parsed.data.agreementFeePaid !== undefined
+        ) {
+          return {
+            response: forbiddenResponse(
+              "Forbidden: Caretakers can only update operational status and notes on assigned plots (no financial or plot edits)."
+            ),
+          };
+        }
+      }
+
+      const patch =
+        actor.role === "caretaker"
+          ? {
+              ...(parsed.data.status !== undefined
+                ? { status: parsed.data.status }
+                : {}),
+              ...(parsed.data.notes !== undefined
+                ? { notes: parsed.data.notes }
+                : {}),
+            }
+          : { ...parsed.data };
+
+      if (
+        actor.role === "admin" &&
+        patch.lockoutActive === true &&
+        patch.lockoutPenaltyDue === undefined
+      ) {
+        patch.lockoutPenaltyDue = before.lockoutPenaltyDue || 1000;
+      }
+      if (
+        actor.role === "admin" &&
+        patch.lockoutActive === false &&
+        patch.lockoutPenaltyDue === undefined
+      ) {
+        patch.lockoutPenaltyDue = 0;
+      }
+
+      const [row] = await db
+        .update(tenants)
+        .set({ ...patch, updatedAt: new Date() })
+        .where(eq(tenants.id, id))
+        .returning();
+
+      if (
+        row &&
+        actor.role === "admin" &&
+        parsed.data.lockoutActive !== undefined &&
+        parsed.data.lockoutActive !== before.lockoutActive
+      ) {
+        await logAuditEntry({
+          agencyId: plot.agencyId,
+          actorRole: "admin",
+          actorName: "Admin / Agent",
+          action: row.lockoutActive ? "unit_lockout_applied" : "unit_unlocked",
+          entityType: "tenant",
+          entityId: row.id,
+          summary: row.lockoutActive
+            ? `Lockout applied on ${plot.name} Unit ${row.unitNumber} (${row.fullName}) — KES ${row.lockoutPenaltyDue || 1000} lockout/unlock penalty added to balance.`
+            : `Unit unlocked for ${plot.name} Unit ${row.unitNumber} (${row.fullName}) — lockout penalty cleared.`,
+        });
+      }
+
+      return { tenant: row, status: 200 as const };
+    });
+
+    if ("response" in result && result.response) return result.response;
+    if ("error" in result) {
+      return Response.json({ error: result.error }, { status: result.status });
+    }
+
+    return Response.json({ tenant: result.tenant });
+  } catch (error) {
+    console.error("[PATCH /api/tenants/[id]] Error:", error);
+    return Response.json(
+      { error: "Failed to update tenant" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await context.params;
+    const actor = await withDatabaseReady(() => resolveActorContext(request));
+
+    const denied = requireRoles(actor, ["admin"], "delete tenants or units");
+    if (denied) return denied;
+
+    const result = await withDatabaseReady(async () => {
+      const [existing] = await db
+        .select()
+        .from(tenants)
+        .where(eq(tenants.id, id))
+        .limit(1);
+      if (!existing) return { error: "Tenant not found", status: 404 as const };
+
+      const agErr = assertSameAgency(actor, existing.agencyId, "tenant");
+      if (agErr) return { response: agErr };
+
+      const [row] = await db
+        .delete(tenants)
+        .where(eq(tenants.id, id))
+        .returning();
+      return { deleted: row, status: 200 as const };
+    });
+
+    if ("response" in result && result.response) return result.response;
+    if ("error" in result) {
+      return Response.json({ error: result.error }, { status: result.status });
+    }
+
+    return Response.json({ deleted: true, id: result.deleted.id });
+  } catch (error) {
+    console.error("[DELETE /api/tenants/[id]] Error:", error);
+    return Response.json(
+      { error: "Failed to delete tenant" },
+      { status: 500 }
+    );
+  }
+}

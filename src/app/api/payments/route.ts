@@ -1,0 +1,214 @@
+import { NextRequest } from "next/server";
+import { db } from "@/db";
+import { payments, plots, tenants } from "@/db/schema";
+import { withDatabaseReady } from "@/db/bootstrap";
+import { desc, eq, inArray } from "drizzle-orm";
+import { z } from "zod";
+import crypto from "crypto";
+import { getCurrentPeriod, getTodayISO, normalizeMpesaCode } from "@/lib/format";
+import { hashRawMessage } from "@/lib/mpesa";
+import { dispatchWhatsAppReceipt } from "@/lib/whatsapp-receipt";
+import {
+  assertSameAgency,
+  isPlotAccessibleByActor,
+  requireRoles,
+  resolveActorContext,
+} from "@/lib/rbac";
+
+export const dynamic = "force-dynamic";
+
+const createPaymentSchema = z.object({
+  tenantId: z.string().trim().min(1, "Tenant is required"),
+  amount: z.coerce.number().positive("Payment amount must be greater than 0"),
+  mpesaCode: z.string().trim().max(40).optional().default(""),
+  rawMessage: z.string().trim().max(2000).optional().default(""),
+  paymentMethod: z
+    .enum(["M-Pesa", "Bank Transfer", "Cash", "Cheque"])
+    .optional()
+    .default("M-Pesa"),
+  paymentDate: z.string().trim().optional().default(""),
+  billingPeriod: z.string().trim().optional().default(""),
+  notes: z.string().trim().max(500).optional().default(""),
+});
+
+export async function GET(request: NextRequest) {
+  try {
+    const rows = await withDatabaseReady(async () => {
+      const actor = await resolveActorContext(request);
+      const agencyPlots = await db
+        .select()
+        .from(plots)
+        .where(eq(plots.agencyId, actor.agencyId));
+      const allowedPlotIds = agencyPlots
+        .filter((p) => isPlotAccessibleByActor(actor, p))
+        .map((p) => p.id);
+
+      if (allowedPlotIds.length === 0) return [];
+
+      const list = await db
+        .select()
+        .from(payments)
+        .where(inArray(payments.plotId, allowedPlotIds))
+        .orderBy(desc(payments.paymentDate), desc(payments.createdAt));
+
+      if (actor.role === "tenant" && actor.tenantId) {
+        return list.filter((p) => p.tenantId === actor.tenantId);
+      }
+      return list;
+    });
+    return Response.json({ payments: rows });
+  } catch (error) {
+    console.error("[GET /api/payments] Error:", error);
+    return Response.json({ error: "Failed to list payments" }, { status: 500 });
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const body = await request.json();
+    const actor = await withDatabaseReady(() =>
+      resolveActorContext(request, body)
+    );
+
+    const denied = requireRoles(
+      actor,
+      ["admin"],
+      "post payments directly to the rent ledger (Caretakers must submit via M-Pesa Paste for Admin approval)"
+    );
+    if (denied) return denied;
+
+    const parsed = createPaymentSchema.safeParse(body);
+    if (!parsed.success) {
+      return Response.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid payment payload" },
+        { status: 400 }
+      );
+    }
+
+    const mpesaCode = normalizeMpesaCode(parsed.data.mpesaCode);
+    const rawMessageHash = parsed.data.rawMessage
+      ? hashRawMessage(parsed.data.rawMessage)
+      : "";
+    const paymentDate = /^\d{4}-\d{2}-\d{2}$/.test(parsed.data.paymentDate)
+      ? parsed.data.paymentDate
+      : getTodayISO();
+    const billingPeriod = /^\d{4}-\d{2}$/.test(parsed.data.billingPeriod)
+      ? parsed.data.billingPeriod
+      : paymentDate.slice(0, 7) || getCurrentPeriod();
+
+    const result = await withDatabaseReady(async () => {
+      const [tenant] = await db
+        .select()
+        .from(tenants)
+        .where(eq(tenants.id, parsed.data.tenantId))
+        .limit(1);
+
+      if (!tenant) {
+        return { error: "Selected tenant does not exist", status: 404 as const };
+      }
+
+      const [plot] = await db
+        .select()
+        .from(plots)
+        .where(eq(plots.id, tenant.plotId))
+        .limit(1);
+      if (!plot) {
+        return { error: "Plot not found", status: 404 as const };
+      }
+
+      const agErr = assertSameAgency(actor, plot.agencyId, "tenant payment");
+      if (agErr) return { response: agErr };
+
+      if (mpesaCode) {
+        const [existingCode] = await db
+          .select()
+          .from(payments)
+          .where(eq(payments.mpesaCode, mpesaCode))
+          .limit(1);
+
+        if (existingCode) {
+          return {
+            error: `Duplicate blocked: M-Pesa transaction code ${mpesaCode} has already been posted to the ledger.`,
+            status: 409 as const,
+          };
+        }
+      }
+
+      if (rawMessageHash) {
+        const [existingHash] = await db
+          .select()
+          .from(payments)
+          .where(eq(payments.rawMessageHash, rawMessageHash))
+          .limit(1);
+
+        if (existingHash) {
+          return {
+            error:
+              "Duplicate blocked: This exact M-Pesa confirmation message has already been posted.",
+            status: 409 as const,
+          };
+        }
+      }
+
+      const id = `pay-${crypto.randomUUID().slice(0, 12)}`;
+      const now = new Date();
+      const [created] = await db
+        .insert(payments)
+        .values({
+          id,
+          agencyId: plot.agencyId,
+          plotId: tenant.plotId,
+          tenantId: tenant.id,
+          amount: parsed.data.amount,
+          mpesaCode,
+          rawMessageHash,
+          paymentMethod: parsed.data.paymentMethod,
+          paymentDate,
+          billingPeriod,
+          notes: parsed.data.notes,
+          whatsappReceiptStatus: "pending",
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      const whatsappDelivery = await dispatchWhatsAppReceipt({
+        paymentId: created.id,
+        mode: "auto",
+        actorRole: "admin",
+        actorName: "Payment Ledger",
+      }).catch(() => null);
+
+      const [finalPayment] = await db
+        .select()
+        .from(payments)
+        .where(eq(payments.id, created.id))
+        .limit(1);
+
+      return {
+        payment: finalPayment ?? created,
+        whatsappDelivery,
+        status: 201 as const,
+      };
+    });
+
+    if ("response" in result && result.response) return result.response;
+    if ("error" in result) {
+      return Response.json({ error: result.error }, { status: result.status });
+    }
+
+    return Response.json(
+      { payment: result.payment, whatsappDelivery: result.whatsappDelivery },
+      { status: 201 }
+    );
+  } catch (error) {
+    console.error("[POST /api/payments] Error:", error);
+    return Response.json(
+      {
+        error:
+          error instanceof Error ? error.message : "Failed to record payment",
+      },
+      { status: 500 }
+    );
+  }
+}

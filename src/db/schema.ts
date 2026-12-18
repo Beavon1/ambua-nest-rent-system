@@ -1,0 +1,720 @@
+import {
+  pgTable,
+  text,
+  doublePrecision,
+  integer,
+  boolean,
+  timestamp,
+  index,
+} from "drizzle-orm/pg-core";
+
+export const agencies = pgTable("agencies", {
+  id: text("id").primaryKey(),
+  slug: text("slug").notNull().default("ambua-nest"),
+  name: text("name").notNull().default("Ambua Nest Realty"),
+  displayName: text("display_name").notNull().default("Eldoret House Finder"),
+  defaultCommissionRate: doublePrecision("default_commission_rate")
+    .notNull()
+    .default(5),
+  currency: text("currency").notNull().default("KES"),
+  phone: text("phone").notNull().default("+254 718 442 910"),
+  secondaryPhone: text("secondary_phone").notNull().default(""),
+  email: text("email").notNull().default("management@ambuanestrealty.co.ke"),
+  address: text("address")
+    .notNull()
+    .default("Eldoret CBD, Uasin Gishu County, Kenya"),
+  paybillNumber: text("paybill_number").notNull().default("522533"),
+  accountPrefix: text("account_prefix").notNull().default("AMBUA"),
+  paybillNotes: text("paybill_notes")
+    .notNull()
+    .default(
+      "Pay via M-Pesa Paybill 522533 · Account: Unit Number / Tenant Name. Rent due by the 5th–10th monthly cycle."
+    ),
+  receiptThankYouNote: text("receipt_thank_you_note")
+    .notNull()
+    .default(
+      "Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty (Eldoret House Finder)."
+    ),
+  // Agency / Mbwana Logo
+  logoUrl: text("logo_url").notNull().default(""),
+  logoScale: integer("logo_scale").notNull().default(100),
+  // Official Mbwana Stamp
+  stampMode: text("stamp_mode").notNull().default("generated"),
+  stampImageUrl: text("stamp_image_url").notNull().default(""),
+  stampTitle: text("stamp_title").notNull().default("AMBUA NEST REALTY"),
+  stampSubtitle: text("stamp_subtitle").notNull().default("ELDORET • OFFICIAL"),
+  stampFooter: text("stamp_footer").notNull().default("PAID & VERIFIED"),
+  stampColor: text("stamp_color").notNull().default("#064E3B"),
+  stampBorderStyle: text("stamp_border_style")
+    .notNull()
+    .default("double-circle"),
+  stampRotation: integer("stamp_rotation").notNull().default(-8),
+  stampOpacity: doublePrecision("stamp_opacity").notNull().default(0.88),
+  stampPosition: text("stamp_position").notNull().default("bottom-right"),
+  stampScale: integer("stamp_scale").notNull().default(100),
+  // Automated Agent Signature & WhatsApp Auto-Receipt Defaults
+  agentSignatureName: text("agent_signature_name")
+    .notNull()
+    .default("Ambua Nest Managing Agent"),
+  agentSignatureTitle: text("agent_signature_title")
+    .notNull()
+    .default("Authorized Managing Agent"),
+  agentSignatureUrl: text("agent_signature_url").notNull().default(""),
+  whatsappAutoSend: boolean("whatsapp_auto_send").notNull().default(true),
+  // Multi-Tenant SaaS / White-Label Subscription Metadata
+  planTier: text("plan_tier").notNull().default("starter_1000"),
+  subscriptionStatus: text("subscription_status").notNull().default("active"),
+  trialStartedAt: text("trial_started_at").notNull().default(""),
+  trialEndsAt: text("trial_ends_at").notNull().default(""),
+  monthlyPlanPrice: doublePrecision("monthly_plan_price")
+    .notNull()
+    .default(1000),
+  showPoweredBy: boolean("show_powered_by").notNull().default(true),
+  isPrimary: boolean("is_primary").notNull().default(false),
+  ownerName: text("owner_name").notNull().default("Ambua Nest Admin"),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+export const plots = pgTable(
+  "plots",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    code: text("code").notNull().default(""),
+    location: text("location").notNull().default(""),
+    landlordName: text("landlord_name").notNull().default("Benedict Nyatangi"),
+    landlordPhone: text("landlord_phone").notNull().default(""),
+    caretakerName: text("caretaker_name").notNull().default(""),
+    caretakerPhone: text("caretaker_phone").notNull().default(""),
+    commissionRate: doublePrecision("commission_rate").notNull().default(5),
+    totalUnits: integer("total_units").notNull().default(0),
+    notes: text("notes").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_plots_agency_id").on(table.agencyId),
+    index("idx_plots_name").on(table.name),
+  ]
+);
+
+export const tenants = pgTable(
+  "tenants",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    unitNumber: text("unit_number").notNull(),
+    fullName: text("full_name").notNull(),
+    phone: text("phone").notNull().default(""),
+    idNumber: text("id_number").notNull().default(""),
+    monthlyRent: doublePrecision("monthly_rent").notNull().default(0),
+    depositAmount: doublePrecision("deposit_amount").notNull().default(0),
+    arrearsBroughtForward: doublePrecision("arrears_brought_forward")
+      .notNull()
+      .default(0),
+    status: text("status").notNull().default("active"),
+    lockoutActive: boolean("lockout_active").notNull().default(false),
+    lockoutPenaltyDue: doublePrecision("lockout_penalty_due")
+      .notNull()
+      .default(0),
+    agreementFeePaid: boolean("agreement_fee_paid").notNull().default(false),
+    moveInDate: text("move_in_date").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_tenants_agency_id").on(table.agencyId),
+    index("idx_tenants_plot_id").on(table.plotId),
+    index("idx_tenants_status").on(table.status),
+  ]
+);
+
+export const payments = pgTable(
+  "payments",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    amount: doublePrecision("amount").notNull(),
+    mpesaCode: text("mpesa_code").notNull().default(""),
+    rawMessageHash: text("raw_message_hash").notNull().default(""),
+    paymentMethod: text("payment_method").notNull().default("M-Pesa"),
+    paymentDate: text("payment_date").notNull(),
+    billingPeriod: text("billing_period").notNull(),
+    notes: text("notes").notNull().default(""),
+    bankVerified: boolean("bank_verified").notNull().default(false),
+    bankVerifiedAt: text("bank_verified_at").notNull().default(""),
+    whatsappReceiptStatus: text("whatsapp_receipt_status")
+      .notNull()
+      .default("manual_ready"),
+    whatsappReceiptSentAt: text("whatsapp_receipt_sent_at")
+      .notNull()
+      .default(""),
+    whatsappReceiptError: text("whatsapp_receipt_error").notNull().default(""),
+    whatsappReceiptMessageId: text("whatsapp_receipt_message_id")
+      .notNull()
+      .default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_payments_agency_id").on(table.agencyId),
+    index("idx_payments_plot_id").on(table.plotId),
+    index("idx_payments_tenant_id").on(table.tenantId),
+    index("idx_payments_billing_period").on(table.billingPeriod),
+    index("idx_payments_mpesa_code").on(table.mpesaCode),
+    index("idx_payments_msg_hash").on(table.rawMessageHash),
+  ]
+);
+
+export const agreements = pgTable(
+  "agreements",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    startDate: text("start_date").notNull(),
+    endDate: text("end_date").notNull().default(""),
+    monthlyRent: doublePrecision("monthly_rent").notNull().default(0),
+    depositAmount: doublePrecision("deposit_amount").notNull().default(0),
+    status: text("status").notNull().default("active"),
+    terms: text("terms").notNull().default(""),
+    signedAt: text("signed_at").notNull().default(""),
+    // Multi-step approval, stamping & signature workflow
+    signToken: text("sign_token").notNull().default(""),
+    workflowStage: text("workflow_stage").notNull().default("executed"),
+    requiresCaretakerApproval: boolean("requires_caretaker_approval")
+      .notNull()
+      .default(false),
+    caretakerApprovedAt: text("caretaker_approved_at").notNull().default(""),
+    caretakerApprovedBy: text("caretaker_approved_by").notNull().default(""),
+    caretakerNotes: text("caretaker_notes").notNull().default(""),
+    agentStampedAt: text("agent_stamped_at").notNull().default(""),
+    agentStampedBy: text("agent_stamped_by").notNull().default(""),
+    landlordStampedAt: text("landlord_stamped_at").notNull().default(""),
+    landlordStampedBy: text("landlord_stamped_by").notNull().default(""),
+    landlordStampLabel: text("landlord_stamp_label")
+      .notNull()
+      .default("LANDLORD APPROVED"),
+    tenantSignedAt: text("tenant_signed_at").notNull().default(""),
+    tenantSignMethod: text("tenant_sign_method").notNull().default(""),
+    tenantSignatureName: text("tenant_signature_name").notNull().default(""),
+    tenantSignatureData: text("tenant_signature_data").notNull().default(""),
+    signedFileName: text("signed_file_name").notNull().default(""),
+    signedFileUrl: text("signed_file_url").notNull().default(""),
+    agreementDate: text("agreement_date").notNull().default(""),
+    rentDueDay: integer("rent_due_day").notNull().default(10),
+    rentDueTime: text("rent_due_time").notNull().default("5:00 PM"),
+    lockoutPenalty: doublePrecision("lockout_penalty").notNull().default(1000),
+    agreementFee: doublePrecision("agreement_fee").notNull().default(1000),
+    noticePeriodDays: integer("notice_period_days").notNull().default(30),
+    isLocked: boolean("is_locked").notNull().default(false),
+    lockedAt: text("locked_at").notNull().default(""),
+    lockedReason: text("locked_reason").notNull().default(""),
+    version: integer("version").notNull().default(1),
+    versionHistoryJson: text("version_history_json").notNull().default("[]"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_agreements_plot_id").on(table.plotId),
+    index("idx_agreements_tenant_id").on(table.tenantId),
+    index("idx_agreements_sign_token").on(table.signToken),
+  ]
+);
+
+export const houseInspections = pgTable(
+  "house_inspections",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    agreementId: text("agreement_id").notNull().default(""),
+    moveInNotes: text("move_in_notes").notNull().default(""),
+    moveInSignedAt: text("move_in_signed_at").notNull().default(""),
+    moveInSignedBy: text("move_in_signed_by").notNull().default(""),
+    moveInLocked: boolean("move_in_locked").notNull().default(false),
+    moveInLockedAt: text("move_in_locked_at").notNull().default(""),
+    moveOutNotes: text("move_out_notes").notNull().default(""),
+    moveOutSignedAt: text("move_out_signed_at").notNull().default(""),
+    moveOutSignedBy: text("move_out_signed_by").notNull().default(""),
+    moveOutLocked: boolean("move_out_locked").notNull().default(false),
+    moveOutLockedAt: text("move_out_locked_at").notNull().default(""),
+    comparisonSummary: text("comparison_summary").notNull().default(""),
+    damageDeductionEstimate: doublePrecision("damage_deduction_estimate")
+      .notNull()
+      .default(0),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_house_inspections_agency_id").on(table.agencyId),
+    index("idx_house_inspections_tenant_id").on(table.tenantId),
+    index("idx_house_inspections_agreement_id").on(table.agreementId),
+  ]
+);
+
+export const inspectionPhotos = pgTable(
+  "inspection_photos",
+  {
+    id: text("id").primaryKey(),
+    inspectionId: text("inspection_id")
+      .notNull()
+      .references(() => houseInspections.id, { onDelete: "cascade" }),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    agreementId: text("agreement_id").notNull().default(""),
+    phase: text("phase").notNull().default("move_in"),
+    areaLabel: text("area_label").notNull(),
+    photoUrl: text("photo_url").notNull(),
+    fileName: text("file_name").notNull().default(""),
+    conditionStatus: text("condition_status").notNull().default("good"),
+    notes: text("notes").notNull().default(""),
+    uploadedByRole: text("uploaded_by_role").notNull().default("admin"),
+    uploadedByName: text("uploaded_by_name").notNull().default(""),
+    isLocked: boolean("is_locked").notNull().default(false),
+    lockedAt: text("locked_at").notNull().default(""),
+    capturedAt: text("captured_at").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_inspection_photos_inspection_id").on(table.inspectionId),
+    index("idx_inspection_photos_tenant_id").on(table.tenantId),
+    index("idx_inspection_photos_phase").on(table.phase),
+  ]
+);
+
+export const vacateNotices = pgTable(
+  "vacate_notices",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    signToken: text("sign_token").notNull(),
+    noticeDate: text("notice_date").notNull(),
+    vacateDate: text("vacate_date").notNull(),
+    reason: text("reason").notNull().default(""),
+    depositNotes: text("deposit_notes").notNull().default(""),
+    arrearsSnapshot: doublePrecision("arrears_snapshot").notNull().default(0),
+    noticeBody: text("notice_body").notNull().default(""),
+    initiatedBy: text("initiated_by").notNull().default("tenant"),
+    status: text("status").notNull().default("requested"),
+    caretakerDispatchedAt: text("caretaker_dispatched_at")
+      .notNull()
+      .default(""),
+    caretakerName: text("caretaker_name").notNull().default(""),
+    tenantSignedAt: text("tenant_signed_at").notNull().default(""),
+    tenantSignatureName: text("tenant_signature_name").notNull().default(""),
+    tenantSignatureData: text("tenant_signature_data").notNull().default(""),
+    signedFileName: text("signed_file_name").notNull().default(""),
+    signedFileUrl: text("signed_file_url").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_vacate_notices_agency_id").on(table.agencyId),
+    index("idx_vacate_notices_tenant_id").on(table.tenantId),
+    index("idx_vacate_notices_sign_token").on(table.signToken),
+  ]
+);
+
+export const mpesaSubmissions = pgTable(
+  "mpesa_submissions",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    submittedByRole: text("submitted_by_role").notNull().default("caretaker"),
+    submittedByName: text("submitted_by_name").notNull().default("Caretaker"),
+    rawMessage: text("raw_message").notNull(),
+    messageHash: text("message_hash").notNull(),
+    mpesaCode: text("mpesa_code").notNull().default(""),
+    parsedAmount: doublePrecision("parsed_amount").notNull().default(0),
+    parsedSender: text("parsed_sender").notNull().default(""),
+    parsedDate: text("parsed_date").notNull().default(""),
+    billingPeriod: text("billing_period").notNull(),
+    status: text("status").notNull().default("pending_approval"),
+    reviewedBy: text("reviewed_by").notNull().default(""),
+    reviewedAt: text("reviewed_at").notNull().default(""),
+    rejectionReason: text("rejection_reason").notNull().default(""),
+    paymentId: text("payment_id").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_mpesa_sub_agency").on(table.agencyId),
+    index("idx_mpesa_sub_code").on(table.mpesaCode),
+    index("idx_mpesa_sub_hash").on(table.messageHash),
+    index("idx_mpesa_sub_status").on(table.status),
+  ]
+);
+
+export const bankMessages = pgTable(
+  "bank_messages",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    plotId: text("plot_id").notNull().default(""),
+    landlordName: text("landlord_name").notNull().default("Benedict Nyatangi"),
+    billingPeriod: text("billing_period").notNull().default(""),
+    bankName: text("bank_name").notNull().default(""),
+    rawMessage: text("raw_message").notNull(),
+    messageHash: text("message_hash").notNull().default(""),
+    extractedAmount: doublePrecision("extracted_amount").notNull().default(0),
+    extractedRef: text("extracted_ref").notNull().default(""),
+    extractedDate: text("extracted_date").notNull().default(""),
+    extractedSender: text("extracted_sender").notNull().default(""),
+    matchStatus: text("match_status").notNull().default("unmatched"),
+    matchedPaymentId: text("matched_payment_id").notNull().default(""),
+    matchedTenantId: text("matched_tenant_id").notNull().default(""),
+    matchedSummary: text("matched_summary").notNull().default(""),
+    caretakerNotified: boolean("caretaker_notified").notNull().default(true),
+    agentNotified: boolean("agent_notified").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_bank_messages_agency").on(table.agencyId),
+    index("idx_bank_messages_hash").on(table.messageHash),
+  ]
+);
+
+export const reminderSchedules = pgTable("reminder_schedules", {
+  id: text("id").primaryKey(),
+  agencyId: text("agency_id")
+    .notNull()
+    .references(() => agencies.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").notNull().default(true),
+  sendLastDay: boolean("send_last_day").notNull().default(true),
+  sendDay5: boolean("send_day_5").notNull().default(true),
+  sendDay10: boolean("send_day_10").notNull().default(true),
+  stopWhenPaid: boolean("stop_when_paid").notNull().default(true),
+  defaultChannel: text("default_channel").notNull().default("whatsapp"),
+  templateLastDay: text("template_last_day")
+    .notNull()
+    .default(
+      "Hello {{tenantName}}, gentle end-of-month reminder from {{agencyName}}: rent for {{period}} ({{plotName}}, Unit {{unit}}) of {{amountDue}} is due. Pay via M-Pesa Paybill {{paybill}}, Account {{account}}."
+    ),
+  templateDay5: text("template_day_5")
+    .notNull()
+    .default(
+      "Hello {{tenantName}}, 5th-of-the-month rent reminder from {{agencyName}}: your balance for {{period}} ({{plotName}}, Unit {{unit}}) is {{amountDue}}. Kindly clear via Paybill {{paybill}} (Account {{account}})."
+    ),
+  templateDay10: text("template_day_10")
+    .notNull()
+    .default(
+      "Hello {{tenantName}}, final 10th-of-the-month rent reminder from {{agencyName}}: {{amountDue}} remains unpaid for {{period}} ({{plotName}}, Unit {{unit}}). Please settle urgently via Paybill {{paybill}} (Account {{account}})."
+    ),
+  lastRunAt: text("last_run_at").notNull().default(""),
+  lastRunSlot: text("last_run_slot").notNull().default(""),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+export const reminderRuns = pgTable(
+  "reminder_runs",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    billingPeriod: text("billing_period").notNull(),
+    scheduleSlot: text("schedule_slot").notNull().default("manual"),
+    triggerMode: text("trigger_mode").notNull().default("manual"),
+    tenantsEvaluated: integer("tenants_evaluated").notNull().default(0),
+    tenantsDue: integer("tenants_due").notNull().default(0),
+    tenantsSkippedPaid: integer("tenants_skipped_paid").notNull().default(0),
+    messagesLogged: integer("messages_logged").notNull().default(0),
+    summary: text("summary").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [index("idx_reminder_runs_agency").on(table.agencyId)]
+);
+
+export const systemNotifications = pgTable(
+  "system_notifications",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    recipientRole: text("recipient_role").notNull().default("agent"),
+    category: text("category").notNull().default("bank_verification"),
+    title: text("title").notNull(),
+    message: text("message").notNull(),
+    relatedId: text("related_id").notNull().default(""),
+    isRead: boolean("is_read").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_sys_notif_agency").on(table.agencyId),
+    index("idx_sys_notif_role").on(table.recipientRole),
+  ]
+);
+
+export const remittances = pgTable(
+  "remittances",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    landlordName: text("landlord_name").notNull().default("Benedict Nyatangi"),
+    billingPeriod: text("billing_period").notNull(),
+    grossCollected: doublePrecision("gross_collected").notNull().default(0),
+    commissionRate: doublePrecision("commission_rate").notNull().default(5),
+    commissionAmount: doublePrecision("commission_amount").notNull().default(0),
+    netRemitted: doublePrecision("net_remitted").notNull().default(0),
+    remittanceDate: text("remittance_date").notNull(),
+    referenceCode: text("reference_code").notNull().default(""),
+    paymentMethod: text("payment_method").notNull().default("Bank Transfer"),
+    status: text("status").notNull().default("remitted"),
+    stampLabel: text("stamp_label")
+      .notNull()
+      .default("COLLECTED & REMITTED TO LANDLORD"),
+    notes: text("notes").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_remittances_plot_id").on(table.plotId),
+    index("idx_remittances_period").on(table.billingPeriod),
+  ]
+);
+
+export const tenantMessages = pgTable(
+  "tenant_messages",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    messageType: text("message_type").notNull().default("reminder"),
+    channel: text("channel").notNull().default("whatsapp"),
+    billingPeriod: text("billing_period").notNull().default(""),
+    subject: text("subject").notNull().default(""),
+    body: text("body").notNull(),
+    recipientPhone: text("recipient_phone").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_tenant_messages_tenant_id").on(table.tenantId),
+    index("idx_tenant_messages_plot_id").on(table.plotId),
+  ]
+);
+
+export const managementLetters = pgTable(
+  "management_letters",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    plotId: text("plot_id").notNull().default(""),
+    landlordName: text("landlord_name").notNull(),
+    landlordPhone: text("landlord_phone").notNull().default(""),
+    landlordEmail: text("landlord_email").notNull().default(""),
+    propertyName: text("property_name").notNull(),
+    propertyLocation: text("property_location").notNull().default(""),
+    unitCount: integer("unit_count").notNull().default(0),
+    commissionRate: doublePrecision("commission_rate").notNull().default(5),
+    customTerms: text("custom_terms").notNull().default(""),
+    letterSubject: text("letter_subject").notNull(),
+    letterBody: text("letter_body").notNull(),
+    status: text("status").notNull().default("draft"),
+    sentChannel: text("sent_channel").notNull().default(""),
+    sentAt: text("sent_at").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [index("idx_mgmt_letters_agency").on(table.agencyId)]
+);
+
+export const auditLogs = pgTable(
+  "audit_logs",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    actorRole: text("actor_role").notNull().default("admin"),
+    actorName: text("actor_name").notNull().default("System"),
+    action: text("action").notNull(),
+    entityType: text("entity_type").notNull().default("system"),
+    entityId: text("entity_id").notNull().default(""),
+    summary: text("summary").notNull(),
+    metadataJson: text("metadata_json").notNull().default("{}"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_audit_logs_agency").on(table.agencyId),
+    index("idx_audit_logs_entity").on(table.entityType, table.entityId),
+  ]
+);
+
+export const whatsappAiLogs = pgTable(
+  "whatsapp_ai_logs",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    senderPhone: text("sender_phone").notNull().default(""),
+    verifiedRole: text("verified_role").notNull().default("guest"),
+    verifiedActorName: text("verified_actor_name").notNull().default("Guest"),
+    scopeSummary: text("scope_summary").notNull().default(""),
+    inboundMessage: text("inbound_message").notNull(),
+    aiReply: text("ai_reply").notNull(),
+    intent: text("intent").notNull().default("general"),
+    handoffRequired: boolean("handoff_required").notNull().default(false),
+    privacyBlocked: boolean("privacy_blocked").notNull().default(false),
+    channel: text("channel").notNull().default("simulator"),
+    provider: text("provider").notNull().default("rule_engine"),
+    whatsappMessageId: text("whatsapp_message_id").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_wa_ai_logs_agency").on(table.agencyId),
+    index("idx_wa_ai_logs_role").on(table.verifiedRole),
+  ]
+);
+
+export const backupLogs = pgTable(
+  "backup_logs",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    action: text("action").notNull(),
+    format: text("format").notNull().default("ambua-nest-v3"),
+    summary: text("summary").notNull().default(""),
+    recordsProcessed: integer("records_processed").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [index("idx_backup_logs_agency").on(table.agencyId)]
+);
+
+export type AgencyRow = typeof agencies.$inferSelect;
+export type ManagementLetterRow = typeof managementLetters.$inferSelect;
+export type AuditLogRow = typeof auditLogs.$inferSelect;
+export type WhatsAppAiLogRow = typeof whatsappAiLogs.$inferSelect;
+export type PlotRow = typeof plots.$inferSelect;
+export type TenantRow = typeof tenants.$inferSelect;
+export type PaymentRow = typeof payments.$inferSelect;
+export type AgreementRow = typeof agreements.$inferSelect;
+export type HouseInspectionRow = typeof houseInspections.$inferSelect;
+export type InspectionPhotoRow = typeof inspectionPhotos.$inferSelect;
+export type VacateNoticeRow = typeof vacateNotices.$inferSelect;
+export type MpesaSubmissionRow = typeof mpesaSubmissions.$inferSelect;
+export type BankMessageRow = typeof bankMessages.$inferSelect;
+export type ReminderScheduleRow = typeof reminderSchedules.$inferSelect;
+export type ReminderRunRow = typeof reminderRuns.$inferSelect;
+export type SystemNotificationRow = typeof systemNotifications.$inferSelect;
+export type RemittanceRow = typeof remittances.$inferSelect;
+export type TenantMessageRow = typeof tenantMessages.$inferSelect;
+export type BackupLogRow = typeof backupLogs.$inferSelect;

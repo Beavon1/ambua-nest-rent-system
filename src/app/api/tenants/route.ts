@@ -1,0 +1,242 @@
+import { NextRequest } from "next/server";
+import { db } from "@/db";
+import { agencies, agreements, plots, tenants } from "@/db/schema";
+import { withDatabaseReady } from "@/db/bootstrap";
+import { asc, eq, inArray } from "drizzle-orm";
+import { z } from "zod";
+import crypto from "crypto";
+import { getTodayISO } from "@/lib/format";
+import { buildTenancyAgreementDraft } from "@/lib/agreement-template";
+import {
+  assertSameAgency,
+  isPlotAccessibleByActor,
+  requireRoles,
+  resolveActorContext,
+} from "@/lib/rbac";
+
+export const dynamic = "force-dynamic";
+
+const createTenantSchema = z.object({
+  plotId: z.string().trim().min(1, "Plot is required"),
+  unitNumber: z.string().trim().min(1, "Unit number is required").max(40),
+  fullName: z.string().trim().max(160).optional().default(""),
+  phone: z.string().trim().max(40).optional().default(""),
+  idNumber: z.string().trim().max(40).optional().default(""),
+  monthlyRent: z.coerce.number().min(0, "Monthly rent must be 0 or greater"),
+  depositAmount: z.coerce.number().min(0).optional().default(0),
+  arrearsBroughtForward: z.coerce.number().optional().default(0),
+  status: z
+    .enum(["active", "notice", "vacated", "vacant"])
+    .optional()
+    .default("active"),
+  lockoutActive: z.boolean().optional().default(false),
+  lockoutPenaltyDue: z.coerce.number().min(0).optional().default(0),
+  agreementFeePaid: z.boolean().optional().default(false),
+  moveInDate: z.string().trim().max(30).optional().default(""),
+  notes: z.string().trim().max(1000).optional().default(""),
+  createAgreement: z.boolean().optional().default(true),
+});
+
+export async function GET(request: NextRequest) {
+  try {
+    const rows = await withDatabaseReady(async () => {
+      const actor = await resolveActorContext(request);
+      const agencyPlots = await db
+        .select()
+        .from(plots)
+        .where(eq(plots.agencyId, actor.agencyId));
+      const allowedPlotIds = agencyPlots
+        .filter((p) => isPlotAccessibleByActor(actor, p))
+        .map((p) => p.id);
+
+      if (allowedPlotIds.length === 0) return [];
+
+      const list = await db
+        .select()
+        .from(tenants)
+        .where(inArray(tenants.plotId, allowedPlotIds))
+        .orderBy(asc(tenants.unitNumber), asc(tenants.fullName));
+
+      if (actor.role === "tenant" && actor.tenantId) {
+        return list.filter((t) => t.id === actor.tenantId);
+      }
+      return list;
+    });
+    return Response.json({ tenants: rows });
+  } catch (error) {
+    console.error("[GET /api/tenants] Error:", error);
+    return Response.json({ error: "Failed to list tenants" }, { status: 500 });
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const body = await request.json();
+    const actor = await withDatabaseReady(() =>
+      resolveActorContext(request, body)
+    );
+
+    const denied = requireRoles(
+      actor,
+      ["admin"],
+      "create tenants or add units"
+    );
+    if (denied) return denied;
+
+    const parsed = createTenantSchema.safeParse(body);
+    if (!parsed.success) {
+      return Response.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid tenant payload" },
+        { status: 400 }
+      );
+    }
+
+    const result = await withDatabaseReady(async () => {
+      const [plot] = await db
+        .select()
+        .from(plots)
+        .where(eq(plots.id, parsed.data.plotId))
+        .limit(1);
+
+      if (!plot) {
+        return { error: "Selected plot does not exist", status: 404 as const };
+      }
+
+      const agErr = assertSameAgency(actor, plot.agencyId, "plot");
+      if (agErr) return { response: agErr };
+
+      const id = `ten-${crypto.randomUUID().slice(0, 12)}`;
+      const now = new Date();
+      const moveInDate = parsed.data.moveInDate || getTodayISO();
+
+      const resolvedName =
+        parsed.data.fullName.trim() ||
+        (parsed.data.status === "vacant"
+          ? `Vacant Unit (${parsed.data.unitNumber})`
+          : "Tenant");
+
+      const [tenant] = await db
+        .insert(tenants)
+        .values({
+          id,
+          agencyId: plot.agencyId,
+          plotId: parsed.data.plotId,
+          unitNumber: parsed.data.unitNumber,
+          fullName: resolvedName,
+          phone: parsed.data.phone,
+          idNumber: parsed.data.idNumber,
+          monthlyRent: parsed.data.monthlyRent,
+          depositAmount:
+            parsed.data.status === "vacant"
+              ? 0
+              : parsed.data.depositAmount || parsed.data.monthlyRent,
+          arrearsBroughtForward: parsed.data.arrearsBroughtForward,
+          status: parsed.data.status,
+          lockoutActive: parsed.data.lockoutActive,
+          lockoutPenaltyDue: parsed.data.lockoutActive
+            ? parsed.data.lockoutPenaltyDue || 1000
+            : 0,
+          agreementFeePaid: parsed.data.agreementFeePaid,
+          moveInDate: parsed.data.status === "vacant" ? "" : moveInDate,
+          notes: parsed.data.notes,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      if (parsed.data.createAgreement && parsed.data.status !== "vacant") {
+        const [agency] = await db
+          .select()
+          .from(agencies)
+          .where(eq(agencies.id, plot.agencyId))
+          .limit(1);
+        const hasCaretaker = Boolean(plot.caretakerName?.trim());
+        const workflowStage = hasCaretaker
+          ? "pending_caretaker"
+          : "pending_agent";
+        const draftTerms = buildTenancyAgreementDraft({
+          agencyName: agency?.name || "Ambua Nest Realty",
+          agencyDisplayName: agency?.displayName || "Eldoret House Finder",
+          agencyPhone: agency?.phone || "",
+          agencyAddress: agency?.address || "",
+          paybillNumber: agency?.paybillNumber || "522533",
+          accountPrefix: agency?.accountPrefix || "AMBUA",
+          currency: agency?.currency || "KES",
+          plotName: plot.name,
+          plotLocation: plot.location,
+          unitNumber: tenant.unitNumber,
+          landlordName: plot.landlordName,
+          caretakerName: plot.caretakerName,
+          tenantName: tenant.fullName,
+          tenantPhone: tenant.phone,
+          tenantIdNumber: tenant.idNumber,
+          agreementDate: getTodayISO(),
+          startDate: moveInDate,
+          monthlyRent: tenant.monthlyRent,
+          depositAmount: tenant.depositAmount,
+          rentDueDay: 10,
+          rentDueTime: "5:00 PM",
+          lockoutPenalty: 1000,
+          agreementFee: 1000,
+          noticePeriodDays: 30,
+        });
+
+        await db.insert(agreements).values({
+          id: `agr-${crypto.randomUUID().slice(0, 12)}`,
+          agencyId: plot.agencyId,
+          plotId: parsed.data.plotId,
+          tenantId: tenant.id,
+          startDate: moveInDate,
+          endDate: "",
+          agreementDate: getTodayISO(),
+          monthlyRent: tenant.monthlyRent,
+          depositAmount: tenant.depositAmount,
+          rentDueDay: 10,
+          rentDueTime: "5:00 PM",
+          lockoutPenalty: 1000,
+          agreementFee: 1000,
+          noticePeriodDays: 30,
+          status: tenant.status === "vacated" ? "terminated" : "active",
+          terms: draftTerms,
+          signedAt: "",
+          signToken: `agr-${crypto.randomBytes(10).toString("hex")}`,
+          workflowStage,
+          requiresCaretakerApproval: hasCaretaker,
+          isLocked: false,
+          version: 1,
+          versionHistoryJson: JSON.stringify([
+            {
+              version: 1,
+              updatedAt: now.toISOString(),
+              updatedBy: "System Auto-Draft",
+              note: "Auto-drafted standard Ambua Nest Realty tenancy agreement upon tenant onboarding.",
+              monthlyRent: tenant.monthlyRent,
+              depositAmount: tenant.depositAmount,
+              workflowStage,
+            },
+          ]),
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      return { tenant, status: 201 as const };
+    });
+
+    if ("response" in result && result.response) return result.response;
+    if ("error" in result) {
+      return Response.json({ error: result.error }, { status: result.status });
+    }
+
+    return Response.json({ tenant: result.tenant }, { status: 201 });
+  } catch (error) {
+    console.error("[POST /api/tenants] Error:", error);
+    return Response.json(
+      {
+        error:
+          error instanceof Error ? error.message : "Failed to create tenant",
+      },
+      { status: 500 }
+    );
+  }
+}

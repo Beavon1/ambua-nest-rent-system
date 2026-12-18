@@ -1,0 +1,339 @@
+import { NextRequest } from "next/server";
+import { db } from "@/db";
+import {
+  mpesaSubmissions,
+  payments,
+  plots,
+  systemNotifications,
+  tenants,
+} from "@/db/schema";
+import { withDatabaseReady } from "@/db/bootstrap";
+import { and, desc, eq, ne } from "drizzle-orm";
+import { z } from "zod";
+import crypto from "crypto";
+import { parseMpesaMessage } from "@/lib/mpesa";
+import { getCurrentPeriod, getTodayISO, normalizeMpesaCode } from "@/lib/format";
+import { dispatchWhatsAppReceipt } from "@/lib/whatsapp-receipt";
+import {
+  assertPlotScope,
+  requireRoles,
+  resolveActorContext,
+} from "@/lib/rbac";
+
+export const dynamic = "force-dynamic";
+
+const submitMpesaSchema = z.object({
+  tenantId: z.string().trim().min(1, "Please select the tenant for this M-Pesa message"),
+  rawMessage: z.string().trim().min(8, "Please paste a valid M-Pesa confirmation message").max(3000),
+  submittedByRole: z.enum(["admin", "caretaker"]).default("admin"),
+  submittedByName: z.string().trim().max(160).optional().default(""),
+  overrideAmount: z.coerce.number().positive().optional(),
+  overrideCode: z.string().trim().max(40).optional(),
+  overrideDate: z.string().trim().optional(),
+  billingPeriod: z.string().trim().optional(),
+});
+
+export async function GET(request: NextRequest) {
+  try {
+    const rows = await withDatabaseReady(async () => {
+      const actor = await resolveActorContext(request);
+      if (actor.role === "landlord" || actor.role === "tenant") return [];
+      return db
+        .select()
+        .from(mpesaSubmissions)
+        .where(eq(mpesaSubmissions.agencyId, actor.agencyId))
+        .orderBy(desc(mpesaSubmissions.createdAt));
+    });
+    return Response.json({ submissions: rows });
+  } catch (error) {
+    console.error("[GET /api/mpesa] Error:", error);
+    return Response.json(
+      { error: "Failed to load M-Pesa submissions" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const body = await request.json();
+    const actor = await withDatabaseReady(() =>
+      resolveActorContext(request, body)
+    );
+    const denied = requireRoles(
+      actor,
+      ["admin", "caretaker"],
+      "paste M-Pesa payment confirmations"
+    );
+    if (denied) return denied;
+
+    const parsedInput = submitMpesaSchema.safeParse(body);
+    if (!parsedInput.success) {
+      return Response.json(
+        { error: parsedInput.error.issues[0]?.message ?? "Invalid M-Pesa paste payload" },
+        { status: 400 }
+      );
+    }
+
+    const extracted = parseMpesaMessage(parsedInput.data.rawMessage);
+    const mpesaCode = normalizeMpesaCode(
+      parsedInput.data.overrideCode || extracted.mpesaCode
+    );
+    const amount = Number(parsedInput.data.overrideAmount || extracted.amount) || 0;
+    const paymentDate =
+      parsedInput.data.overrideDate &&
+      /^\d{4}-\d{2}-\d{2}$/.test(parsedInput.data.overrideDate)
+        ? parsedInput.data.overrideDate
+        : extracted.paymentDate || getTodayISO();
+    const billingPeriod =
+      parsedInput.data.billingPeriod &&
+      /^\d{4}-\d{2}$/.test(parsedInput.data.billingPeriod)
+        ? parsedInput.data.billingPeriod
+        : extracted.billingPeriod || getCurrentPeriod();
+
+    if (amount <= 0) {
+      return Response.json(
+        {
+          error:
+            "Could not detect a positive KES amount from the pasted M-Pesa message. Please verify the text or enter the amount.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!mpesaCode) {
+      return Response.json(
+        {
+          error:
+            "Could not detect an M-Pesa transaction code (e.g. TD49K8M2PQ). Please verify the pasted message or specify the code.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const result = await withDatabaseReady(async () => {
+      const [tenant] = await db
+        .select()
+        .from(tenants)
+        .where(eq(tenants.id, parsedInput.data.tenantId))
+        .limit(1);
+
+      if (!tenant) {
+        return { error: "Selected tenant not found", status: 404 as const };
+      }
+
+      const [plot] = await db
+        .select()
+        .from(plots)
+        .where(eq(plots.id, tenant.plotId))
+        .limit(1);
+
+      if (!plot) {
+        return { error: "Plot not found", status: 404 as const };
+      }
+
+      const scopeErr = assertPlotScope(
+        actor,
+        plot,
+        "submit M-Pesa messages for this plot"
+      );
+      if (scopeErr) return { response: scopeErr };
+
+      // STRICT DEDUPLICATION CHECK 1: Existing posted payment by M-Pesa code
+      const [dupCodePayment] = await db
+        .select()
+        .from(payments)
+        .where(eq(payments.mpesaCode, mpesaCode))
+        .limit(1);
+      if (dupCodePayment) {
+        return {
+          error: `Duplicate blocked: M-Pesa code ${mpesaCode} is already posted to the rent ledger (Payment ${dupCodePayment.id}).`,
+          status: 409 as const,
+        };
+      }
+
+      // STRICT DEDUPLICATION CHECK 2: Existing posted payment by message hash
+      const [dupHashPayment] = await db
+        .select()
+        .from(payments)
+        .where(eq(payments.rawMessageHash, extracted.messageHash))
+        .limit(1);
+      if (dupHashPayment) {
+        return {
+          error:
+            "Duplicate blocked: This exact M-Pesa message was already posted to the rent ledger.",
+          status: 409 as const,
+        };
+      }
+
+      // STRICT DEDUPLICATION CHECK 3: Existing pending/approved submission by code or hash
+      const [dupSubCode] = await db
+        .select()
+        .from(mpesaSubmissions)
+        .where(
+          and(
+            eq(mpesaSubmissions.mpesaCode, mpesaCode),
+            ne(mpesaSubmissions.status, "rejected")
+          )
+        )
+        .limit(1);
+      if (dupSubCode) {
+        return {
+          error: `Duplicate blocked: M-Pesa code ${mpesaCode} is already in the M-Pesa submission queue (${dupSubCode.status.replace("_", " ")}).`,
+          status: 409 as const,
+        };
+      }
+
+      const [dupSubHash] = await db
+        .select()
+        .from(mpesaSubmissions)
+        .where(
+          and(
+            eq(mpesaSubmissions.messageHash, extracted.messageHash),
+            ne(mpesaSubmissions.status, "rejected")
+          )
+        )
+        .limit(1);
+      if (dupSubHash) {
+        return {
+          error:
+            "Duplicate blocked: This exact M-Pesa message has already been submitted.",
+          status: 409 as const,
+        };
+      }
+
+      const now = new Date();
+      const submissionId = `mps-${crypto.randomUUID().slice(0, 12)}`;
+
+      // Admin pastes -> auto-approved & posted directly to payments ledger
+      // Caretakers can NEVER bypass Admin approval even if they send submittedByRole:"admin" in body
+      const effectiveRole =
+        actor.role === "caretaker" ? "caretaker" : parsedInput.data.submittedByRole;
+      if (effectiveRole === "admin") {
+        const paymentId = `pay-${crypto.randomUUID().slice(0, 12)}`;
+        const [createdPayment] = await db
+          .insert(payments)
+          .values({
+            id: paymentId,
+            agencyId: plot.agencyId,
+            plotId: plot.id,
+            tenantId: tenant.id,
+            amount,
+            mpesaCode,
+            rawMessageHash: extracted.messageHash,
+            paymentMethod: "M-Pesa",
+            paymentDate,
+            billingPeriod,
+            notes: `Posted via pasted M-Pesa SMS${extracted.senderName ? ` (${extracted.senderName})` : ""}`,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning();
+
+        const [createdSub] = await db
+          .insert(mpesaSubmissions)
+          .values({
+            id: submissionId,
+            agencyId: plot.agencyId,
+            plotId: plot.id,
+            tenantId: tenant.id,
+            submittedByRole: "admin",
+            submittedByName: parsedInput.data.submittedByName || "Admin / Agent",
+            rawMessage: parsedInput.data.rawMessage,
+            messageHash: extracted.messageHash,
+            mpesaCode,
+            parsedAmount: amount,
+            parsedSender: extracted.senderName,
+            parsedDate: paymentDate,
+            billingPeriod,
+            status: "approved",
+            reviewedBy: "Admin (Direct Post)",
+            reviewedAt: now.toISOString(),
+            paymentId,
+            createdAt: now,
+          })
+          .returning();
+
+        const whatsappDelivery = await dispatchWhatsAppReceipt({
+          paymentId,
+          mode: "auto",
+          actorRole: "admin",
+          actorName: parsedInput.data.submittedByName || "Admin M-Pesa Paste",
+        }).catch(() => null);
+
+        const [finalPayment] = await db
+          .select()
+          .from(payments)
+          .where(eq(payments.id, paymentId))
+          .limit(1);
+
+        return {
+          status: 201 as const,
+          mode: "direct_posted",
+          payment: finalPayment ?? createdPayment,
+          submission: createdSub,
+          whatsappDelivery,
+        };
+      }
+
+      // Caretaker pastes -> routed to Admin approval queue!
+      const [createdSub] = await db
+        .insert(mpesaSubmissions)
+        .values({
+          id: submissionId,
+          agencyId: plot.agencyId,
+          plotId: plot.id,
+          tenantId: tenant.id,
+          submittedByRole: "caretaker",
+          submittedByName:
+            parsedInput.data.submittedByName ||
+            plot.caretakerName ||
+            "Caretaker",
+          rawMessage: parsedInput.data.rawMessage,
+          messageHash: extracted.messageHash,
+          mpesaCode,
+          parsedAmount: amount,
+          parsedSender: extracted.senderName,
+          parsedDate: paymentDate,
+          billingPeriod,
+          status: "pending_approval",
+          createdAt: now,
+        })
+        .returning();
+
+      await db.insert(systemNotifications).values({
+        id: `ntf-${crypto.randomUUID().slice(0, 10)}`,
+        agencyId: plot.agencyId,
+        recipientRole: "agent",
+        category: "mpesa_approval",
+        title: `Caretaker M-Pesa Submission Pending Approval (${mpesaCode})`,
+        message: `${createdSub.submittedByName} submitted KES ${amount.toLocaleString()} for ${tenant.fullName} (${plot.name} - Unit ${tenant.unitNumber}). Review & approve to post to ledger.`,
+        relatedId: createdSub.id,
+      });
+
+      return {
+        status: 201 as const,
+        mode: "pending_approval",
+        submission: createdSub,
+      };
+    });
+
+    if ("response" in result && result.response) return result.response;
+    if ("error" in result) {
+      return Response.json({ error: result.error }, { status: result.status });
+    }
+
+    return Response.json(result, { status: 201 });
+  } catch (error) {
+    console.error("[POST /api/mpesa] Error:", error);
+    return Response.json(
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Failed to process M-Pesa message",
+      },
+      { status: 500 }
+    );
+  }
+}

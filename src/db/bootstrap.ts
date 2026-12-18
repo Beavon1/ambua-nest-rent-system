@@ -1,0 +1,1326 @@
+import { pool } from "./index";
+
+export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
+
+const globalForBootstrap = globalThis as typeof globalThis & {
+  __ambuaNestDbReadyPromise?: Promise<void>;
+  __ambuaNestDbReady?: boolean;
+};
+
+function getCurrentBillingPeriod(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
+
+function getPreviousBillingPeriod(): string {
+  const now = new Date();
+  const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const year = prev.getFullYear();
+  const month = String(prev.getMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
+
+function getTodayISO(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function addDaysISO(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+async function runSchemaMigrations(): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS agencies (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL DEFAULT 'ambua-nest',
+        name TEXT NOT NULL DEFAULT 'Ambua Nest Realty',
+        display_name TEXT NOT NULL DEFAULT 'Eldoret House Finder',
+        default_commission_rate DOUBLE PRECISION NOT NULL DEFAULT 5,
+        currency TEXT NOT NULL DEFAULT 'KES',
+        phone TEXT NOT NULL DEFAULT '+254 718 442 910',
+        secondary_phone TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT 'management@ambuanestrealty.co.ke',
+        address TEXT NOT NULL DEFAULT 'Eldoret CBD, Uasin Gishu County, Kenya',
+        paybill_number TEXT NOT NULL DEFAULT '522533',
+        account_prefix TEXT NOT NULL DEFAULT 'AMBUA',
+        paybill_notes TEXT NOT NULL DEFAULT 'Pay via M-Pesa Paybill 522533 · Account: Unit Number / Tenant Name. Rent due by the 5th–10th monthly cycle.',
+        receipt_thank_you_note TEXT NOT NULL DEFAULT 'Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty (Eldoret House Finder).',
+        logo_url TEXT NOT NULL DEFAULT '',
+        logo_scale INTEGER NOT NULL DEFAULT 100,
+        stamp_mode TEXT NOT NULL DEFAULT 'generated',
+        stamp_image_url TEXT NOT NULL DEFAULT '',
+        stamp_title TEXT NOT NULL DEFAULT 'AMBUA NEST REALTY',
+        stamp_subtitle TEXT NOT NULL DEFAULT 'ELDORET • OFFICIAL',
+        stamp_footer TEXT NOT NULL DEFAULT 'PAID & VERIFIED',
+        stamp_color TEXT NOT NULL DEFAULT '#064E3B',
+        stamp_border_style TEXT NOT NULL DEFAULT 'double-circle',
+        stamp_rotation INTEGER NOT NULL DEFAULT -8,
+        stamp_opacity DOUBLE PRECISION NOT NULL DEFAULT 0.88,
+        stamp_position TEXT NOT NULL DEFAULT 'bottom-right',
+        stamp_scale INTEGER NOT NULL DEFAULT 100,
+        plan_tier TEXT NOT NULL DEFAULT 'starter_1000',
+        subscription_status TEXT NOT NULL DEFAULT 'active',
+        trial_started_at TEXT NOT NULL DEFAULT '',
+        trial_ends_at TEXT NOT NULL DEFAULT '',
+        monthly_plan_price DOUBLE PRECISION NOT NULL DEFAULT 1000,
+        show_powered_by BOOLEAN NOT NULL DEFAULT TRUE,
+        is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+        owner_name TEXT NOT NULL DEFAULT 'Ambua Nest Admin',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS plots (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        code TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
+        landlord_name TEXT NOT NULL DEFAULT 'Benedict Nyatangi',
+        landlord_phone TEXT NOT NULL DEFAULT '',
+        caretaker_name TEXT NOT NULL DEFAULT '',
+        caretaker_phone TEXT NOT NULL DEFAULT '',
+        commission_rate DOUBLE PRECISION NOT NULL DEFAULT 5,
+        total_units INTEGER NOT NULL DEFAULT 0,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS tenants (
+        id TEXT PRIMARY KEY,
+        plot_id TEXT NOT NULL REFERENCES plots(id) ON DELETE CASCADE,
+        unit_number TEXT NOT NULL,
+        full_name TEXT NOT NULL,
+        phone TEXT NOT NULL DEFAULT '',
+        id_number TEXT NOT NULL DEFAULT '',
+        monthly_rent DOUBLE PRECISION NOT NULL DEFAULT 0,
+        deposit_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+        arrears_brought_forward DOUBLE PRECISION NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        move_in_date TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS payments (
+        id TEXT PRIMARY KEY,
+        plot_id TEXT NOT NULL REFERENCES plots(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        amount DOUBLE PRECISION NOT NULL,
+        mpesa_code TEXT NOT NULL DEFAULT '',
+        raw_message_hash TEXT NOT NULL DEFAULT '',
+        payment_method TEXT NOT NULL DEFAULT 'M-Pesa',
+        payment_date TEXT NOT NULL,
+        billing_period TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        bank_verified BOOLEAN NOT NULL DEFAULT FALSE,
+        bank_verified_at TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS agreements (
+        id TEXT PRIMARY KEY,
+        plot_id TEXT NOT NULL REFERENCES plots(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL DEFAULT '',
+        monthly_rent DOUBLE PRECISION NOT NULL DEFAULT 0,
+        deposit_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        terms TEXT NOT NULL DEFAULT '',
+        signed_at TEXT NOT NULL DEFAULT '',
+        sign_token TEXT NOT NULL DEFAULT '',
+        workflow_stage TEXT NOT NULL DEFAULT 'executed',
+        requires_caretaker_approval BOOLEAN NOT NULL DEFAULT FALSE,
+        caretaker_approved_at TEXT NOT NULL DEFAULT '',
+        caretaker_approved_by TEXT NOT NULL DEFAULT '',
+        caretaker_notes TEXT NOT NULL DEFAULT '',
+        agent_stamped_at TEXT NOT NULL DEFAULT '',
+        agent_stamped_by TEXT NOT NULL DEFAULT '',
+        landlord_stamped_at TEXT NOT NULL DEFAULT '',
+        landlord_stamped_by TEXT NOT NULL DEFAULT '',
+        landlord_stamp_label TEXT NOT NULL DEFAULT 'LANDLORD APPROVED',
+        tenant_signed_at TEXT NOT NULL DEFAULT '',
+        tenant_sign_method TEXT NOT NULL DEFAULT '',
+        tenant_signature_name TEXT NOT NULL DEFAULT '',
+        tenant_signature_data TEXT NOT NULL DEFAULT '',
+        signed_file_name TEXT NOT NULL DEFAULT '',
+        signed_file_url TEXT NOT NULL DEFAULT '',
+        version INTEGER NOT NULL DEFAULT 1,
+        version_history_json TEXT NOT NULL DEFAULT '[]',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS vacate_notices (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        plot_id TEXT NOT NULL REFERENCES plots(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        sign_token TEXT NOT NULL,
+        notice_date TEXT NOT NULL,
+        vacate_date TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        deposit_notes TEXT NOT NULL DEFAULT '',
+        arrears_snapshot DOUBLE PRECISION NOT NULL DEFAULT 0,
+        notice_body TEXT NOT NULL DEFAULT '',
+        initiated_by TEXT NOT NULL DEFAULT 'tenant',
+        status TEXT NOT NULL DEFAULT 'requested',
+        caretaker_dispatched_at TEXT NOT NULL DEFAULT '',
+        caretaker_name TEXT NOT NULL DEFAULT '',
+        tenant_signed_at TEXT NOT NULL DEFAULT '',
+        tenant_signature_name TEXT NOT NULL DEFAULT '',
+        tenant_signature_data TEXT NOT NULL DEFAULT '',
+        signed_file_name TEXT NOT NULL DEFAULT '',
+        signed_file_url TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS mpesa_submissions (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        plot_id TEXT NOT NULL REFERENCES plots(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        submitted_by_role TEXT NOT NULL DEFAULT 'caretaker',
+        submitted_by_name TEXT NOT NULL DEFAULT 'Caretaker',
+        raw_message TEXT NOT NULL,
+        message_hash TEXT NOT NULL,
+        mpesa_code TEXT NOT NULL DEFAULT '',
+        parsed_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+        parsed_sender TEXT NOT NULL DEFAULT '',
+        parsed_date TEXT NOT NULL DEFAULT '',
+        billing_period TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending_approval',
+        reviewed_by TEXT NOT NULL DEFAULT '',
+        reviewed_at TEXT NOT NULL DEFAULT '',
+        rejection_reason TEXT NOT NULL DEFAULT '',
+        payment_id TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS bank_messages (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        plot_id TEXT NOT NULL DEFAULT '',
+        landlord_name TEXT NOT NULL DEFAULT 'Benedict Nyatangi',
+        billing_period TEXT NOT NULL DEFAULT '',
+        bank_name TEXT NOT NULL DEFAULT '',
+        raw_message TEXT NOT NULL,
+        message_hash TEXT NOT NULL DEFAULT '',
+        extracted_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+        extracted_ref TEXT NOT NULL DEFAULT '',
+        extracted_date TEXT NOT NULL DEFAULT '',
+        extracted_sender TEXT NOT NULL DEFAULT '',
+        match_status TEXT NOT NULL DEFAULT 'unmatched',
+        matched_payment_id TEXT NOT NULL DEFAULT '',
+        matched_tenant_id TEXT NOT NULL DEFAULT '',
+        matched_summary TEXT NOT NULL DEFAULT '',
+        caretaker_notified BOOLEAN NOT NULL DEFAULT TRUE,
+        agent_notified BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS reminder_schedules (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        send_last_day BOOLEAN NOT NULL DEFAULT TRUE,
+        send_day_5 BOOLEAN NOT NULL DEFAULT TRUE,
+        send_day_10 BOOLEAN NOT NULL DEFAULT TRUE,
+        stop_when_paid BOOLEAN NOT NULL DEFAULT TRUE,
+        default_channel TEXT NOT NULL DEFAULT 'whatsapp',
+        template_last_day TEXT NOT NULL DEFAULT 'Hello {{tenantName}}, gentle end-of-month reminder from {{agencyName}}: rent for {{period}} ({{plotName}}, Unit {{unit}}) of {{amountDue}} is due. Pay via M-Pesa Paybill {{paybill}}, Account {{account}}.',
+        template_day_5 TEXT NOT NULL DEFAULT 'Hello {{tenantName}}, 5th-of-the-month rent reminder from {{agencyName}}: your balance for {{period}} ({{plotName}}, Unit {{unit}}) is {{amountDue}}. Kindly clear via Paybill {{paybill}} (Account {{account}}).',
+        template_day_10 TEXT NOT NULL DEFAULT 'Hello {{tenantName}}, final 10th-of-the-month rent reminder from {{agencyName}}: {{amountDue}} remains unpaid for {{period}} ({{plotName}}, Unit {{unit}}). Please settle urgently via Paybill {{paybill}} (Account {{account}}).',
+        last_run_at TEXT NOT NULL DEFAULT '',
+        last_run_slot TEXT NOT NULL DEFAULT '',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS reminder_runs (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        billing_period TEXT NOT NULL,
+        schedule_slot TEXT NOT NULL DEFAULT 'manual',
+        trigger_mode TEXT NOT NULL DEFAULT 'manual',
+        tenants_evaluated INTEGER NOT NULL DEFAULT 0,
+        tenants_due INTEGER NOT NULL DEFAULT 0,
+        tenants_skipped_paid INTEGER NOT NULL DEFAULT 0,
+        messages_logged INTEGER NOT NULL DEFAULT 0,
+        summary TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS system_notifications (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        recipient_role TEXT NOT NULL DEFAULT 'agent',
+        category TEXT NOT NULL DEFAULT 'bank_verification',
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        related_id TEXT NOT NULL DEFAULT '',
+        is_read BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS remittances (
+        id TEXT PRIMARY KEY,
+        plot_id TEXT NOT NULL REFERENCES plots(id) ON DELETE CASCADE,
+        landlord_name TEXT NOT NULL DEFAULT 'Benedict Nyatangi',
+        billing_period TEXT NOT NULL,
+        gross_collected DOUBLE PRECISION NOT NULL DEFAULT 0,
+        commission_rate DOUBLE PRECISION NOT NULL DEFAULT 5,
+        commission_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+        net_remitted DOUBLE PRECISION NOT NULL DEFAULT 0,
+        remittance_date TEXT NOT NULL,
+        reference_code TEXT NOT NULL DEFAULT '',
+        payment_method TEXT NOT NULL DEFAULT 'Bank Transfer',
+        status TEXT NOT NULL DEFAULT 'remitted',
+        stamp_label TEXT NOT NULL DEFAULT 'COLLECTED & REMITTED TO LANDLORD',
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS tenant_messages (
+        id TEXT PRIMARY KEY,
+        plot_id TEXT NOT NULL REFERENCES plots(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        message_type TEXT NOT NULL DEFAULT 'reminder',
+        channel TEXT NOT NULL DEFAULT 'whatsapp',
+        billing_period TEXT NOT NULL DEFAULT '',
+        subject TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL,
+        recipient_phone TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS house_inspections (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        plot_id TEXT NOT NULL REFERENCES plots(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        agreement_id TEXT NOT NULL DEFAULT '',
+        move_in_notes TEXT NOT NULL DEFAULT '',
+        move_in_signed_at TEXT NOT NULL DEFAULT '',
+        move_in_signed_by TEXT NOT NULL DEFAULT '',
+        move_in_locked BOOLEAN NOT NULL DEFAULT FALSE,
+        move_in_locked_at TEXT NOT NULL DEFAULT '',
+        move_out_notes TEXT NOT NULL DEFAULT '',
+        move_out_signed_at TEXT NOT NULL DEFAULT '',
+        move_out_signed_by TEXT NOT NULL DEFAULT '',
+        move_out_locked BOOLEAN NOT NULL DEFAULT FALSE,
+        move_out_locked_at TEXT NOT NULL DEFAULT '',
+        comparison_summary TEXT NOT NULL DEFAULT '',
+        damage_deduction_estimate DOUBLE PRECISION NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS inspection_photos (
+        id TEXT PRIMARY KEY,
+        inspection_id TEXT NOT NULL REFERENCES house_inspections(id) ON DELETE CASCADE,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        plot_id TEXT NOT NULL REFERENCES plots(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        agreement_id TEXT NOT NULL DEFAULT '',
+        phase TEXT NOT NULL DEFAULT 'move_in',
+        area_label TEXT NOT NULL,
+        photo_url TEXT NOT NULL,
+        file_name TEXT NOT NULL DEFAULT '',
+        condition_status TEXT NOT NULL DEFAULT 'good',
+        notes TEXT NOT NULL DEFAULT '',
+        uploaded_by_role TEXT NOT NULL DEFAULT 'admin',
+        uploaded_by_name TEXT NOT NULL DEFAULT '',
+        is_locked BOOLEAN NOT NULL DEFAULT FALSE,
+        locked_at TEXT NOT NULL DEFAULT '',
+        captured_at TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS management_letters (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        plot_id TEXT NOT NULL DEFAULT '',
+        landlord_name TEXT NOT NULL,
+        landlord_phone TEXT NOT NULL DEFAULT '',
+        landlord_email TEXT NOT NULL DEFAULT '',
+        property_name TEXT NOT NULL,
+        property_location TEXT NOT NULL DEFAULT '',
+        unit_count INTEGER NOT NULL DEFAULT 0,
+        commission_rate DOUBLE PRECISION NOT NULL DEFAULT 5,
+        custom_terms TEXT NOT NULL DEFAULT '',
+        letter_subject TEXT NOT NULL,
+        letter_body TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'draft',
+        sent_channel TEXT NOT NULL DEFAULT '',
+        sent_at TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        actor_role TEXT NOT NULL DEFAULT 'admin',
+        actor_name TEXT NOT NULL DEFAULT 'System',
+        action TEXT NOT NULL,
+        entity_type TEXT NOT NULL DEFAULT 'system',
+        entity_id TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS whatsapp_ai_logs (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        sender_phone TEXT NOT NULL DEFAULT '',
+        verified_role TEXT NOT NULL DEFAULT 'guest',
+        verified_actor_name TEXT NOT NULL DEFAULT 'Guest',
+        scope_summary TEXT NOT NULL DEFAULT '',
+        inbound_message TEXT NOT NULL,
+        ai_reply TEXT NOT NULL,
+        intent TEXT NOT NULL DEFAULT 'general',
+        handoff_required BOOLEAN NOT NULL DEFAULT FALSE,
+        privacy_blocked BOOLEAN NOT NULL DEFAULT FALSE,
+        channel TEXT NOT NULL DEFAULT 'simulator',
+        provider TEXT NOT NULL DEFAULT 'rule_engine',
+        whatsapp_message_id TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS backup_logs (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        action TEXT NOT NULL,
+        format TEXT NOT NULL DEFAULT 'ambua-nest-v3',
+        summary TEXT NOT NULL DEFAULT '',
+        records_processed INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    // Zero-shell column safety upgrades for existing deployments
+    const columnGuards = [
+      // Agencies branding & SaaS columns
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS slug TEXT NOT NULL DEFAULT 'ambua-nest'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT 'Eldoret House Finder'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS secondary_phone TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS paybill_number TEXT NOT NULL DEFAULT '522533'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS account_prefix TEXT NOT NULL DEFAULT 'AMBUA'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS paybill_notes TEXT NOT NULL DEFAULT 'Pay via M-Pesa Paybill 522533 · Account: Unit Number / Tenant Name. Rent due by the 5th–10th monthly cycle.'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS receipt_thank_you_note TEXT NOT NULL DEFAULT 'Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty (Eldoret House Finder).'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS logo_url TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS logo_scale INTEGER NOT NULL DEFAULT 100`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_mode TEXT NOT NULL DEFAULT 'generated'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_image_url TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_title TEXT NOT NULL DEFAULT 'AMBUA NEST REALTY'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_subtitle TEXT NOT NULL DEFAULT 'ELDORET • OFFICIAL'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_footer TEXT NOT NULL DEFAULT 'PAID & VERIFIED'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_color TEXT NOT NULL DEFAULT '#064E3B'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_border_style TEXT NOT NULL DEFAULT 'double-circle'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_rotation INTEGER NOT NULL DEFAULT -8`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_opacity DOUBLE PRECISION NOT NULL DEFAULT 0.88`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_position TEXT NOT NULL DEFAULT 'bottom-right'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_scale INTEGER NOT NULL DEFAULT 100`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS agent_signature_name TEXT NOT NULL DEFAULT 'Ambua Nest Managing Agent'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS agent_signature_title TEXT NOT NULL DEFAULT 'Authorized Managing Agent'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS agent_signature_url TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS whatsapp_auto_send BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS plan_tier TEXT NOT NULL DEFAULT 'starter_1000'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS subscription_status TEXT NOT NULL DEFAULT 'active'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS trial_started_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS trial_ends_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS monthly_plan_price DOUBLE PRECISION NOT NULL DEFAULT 1000`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS show_powered_by BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS is_primary BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS owner_name TEXT NOT NULL DEFAULT 'Ambua Nest Admin'`,
+      // Plots caretaker & metadata columns
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS code TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS landlord_phone TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS caretaker_name TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS caretaker_phone TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS total_units INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''`,
+      // Strict Multi-Agency Isolation agency_id columns on all child tables
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency'`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency'`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency'`,
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency'`,
+      `ALTER TABLE tenant_messages ADD COLUMN IF NOT EXISTS agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency'`,
+      `ALTER TABLE backup_logs ADD COLUMN IF NOT EXISTS agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency'`,
+      // Tenants columns
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS id_number TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS deposit_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS arrears_brought_forward DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS lockout_active BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS lockout_penalty_due DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS agreement_fee_paid BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS move_in_date TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''`,
+      // Payments deduplication, bank verification & automated WhatsApp receipt status columns
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL DEFAULT 'M-Pesa'`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS raw_message_hash TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS bank_verified BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS bank_verified_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS whatsapp_receipt_status TEXT NOT NULL DEFAULT 'manual_ready'`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS whatsapp_receipt_sent_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS whatsapp_receipt_error TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS whatsapp_receipt_message_id TEXT NOT NULL DEFAULT ''`,
+      // Agreements approval, stamping, signing & versioning columns
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS signed_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS sign_token TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS workflow_stage TEXT NOT NULL DEFAULT 'executed'`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS requires_caretaker_approval BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS caretaker_approved_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS caretaker_approved_by TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS caretaker_notes TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS agent_stamped_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS agent_stamped_by TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS landlord_stamped_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS landlord_stamped_by TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS landlord_stamp_label TEXT NOT NULL DEFAULT 'LANDLORD APPROVED'`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS tenant_signed_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS tenant_sign_method TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS tenant_signature_name TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS tenant_signature_data TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS signed_file_name TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS signed_file_url TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS agreement_date TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS rent_due_day INTEGER NOT NULL DEFAULT 10`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS rent_due_time TEXT NOT NULL DEFAULT '5:00 PM'`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS lockout_penalty DOUBLE PRECISION NOT NULL DEFAULT 1000`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS agreement_fee DOUBLE PRECISION NOT NULL DEFAULT 1000`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS notice_period_days INTEGER NOT NULL DEFAULT 30`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS is_locked BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS locked_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS locked_reason TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1`,
+      `ALTER TABLE agreements ADD COLUMN IF NOT EXISTS version_history_json TEXT NOT NULL DEFAULT '[]'`,
+      // Remittances
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS stamp_label TEXT NOT NULL DEFAULT 'COLLECTED & REMITTED TO LANDLORD'`,
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS reference_code TEXT NOT NULL DEFAULT ''`,
+    ];
+
+    for (const stmt of columnGuards) {
+      await client.query(stmt);
+    }
+
+    // Performance indexes
+    const indexStatements = [
+      `CREATE INDEX IF NOT EXISTS idx_plots_agency_id ON plots(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_plots_name ON plots(name)`,
+      `CREATE INDEX IF NOT EXISTS idx_tenants_plot_id ON tenants(plot_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_tenants_status ON tenants(status)`,
+      `CREATE INDEX IF NOT EXISTS idx_payments_plot_id ON payments(plot_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_payments_tenant_id ON payments(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_payments_billing_period ON payments(billing_period)`,
+      `CREATE INDEX IF NOT EXISTS idx_payments_mpesa_code ON payments(mpesa_code)`,
+      `CREATE INDEX IF NOT EXISTS idx_payments_msg_hash ON payments(raw_message_hash)`,
+      `CREATE INDEX IF NOT EXISTS idx_agreements_plot_id ON agreements(plot_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_agreements_tenant_id ON agreements(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_agreements_sign_token ON agreements(sign_token)`,
+      `CREATE INDEX IF NOT EXISTS idx_vacate_notices_agency_id ON vacate_notices(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_vacate_notices_tenant_id ON vacate_notices(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_vacate_notices_sign_token ON vacate_notices(sign_token)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_sub_agency ON mpesa_submissions(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_sub_code ON mpesa_submissions(mpesa_code)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_sub_hash ON mpesa_submissions(message_hash)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_sub_status ON mpesa_submissions(status)`,
+      `CREATE INDEX IF NOT EXISTS idx_bank_messages_agency ON bank_messages(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_bank_messages_hash ON bank_messages(message_hash)`,
+      `CREATE INDEX IF NOT EXISTS idx_reminder_runs_agency ON reminder_runs(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_sys_notif_agency ON system_notifications(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_sys_notif_role ON system_notifications(recipient_role)`,
+      `CREATE INDEX IF NOT EXISTS idx_remittances_plot_id ON remittances(plot_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_remittances_period ON remittances(billing_period)`,
+      `CREATE INDEX IF NOT EXISTS idx_tenant_messages_tenant_id ON tenant_messages(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_tenant_messages_plot_id ON tenant_messages(plot_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_house_inspections_agency_id ON house_inspections(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_house_inspections_tenant_id ON house_inspections(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_house_inspections_agreement_id ON house_inspections(agreement_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_inspection_photos_inspection_id ON inspection_photos(inspection_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_inspection_photos_tenant_id ON inspection_photos(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_inspection_photos_phase ON inspection_photos(phase)`,
+      `CREATE INDEX IF NOT EXISTS idx_tenants_agency_id ON tenants(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_payments_agency_id ON payments(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_agreements_agency_id ON agreements(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_remittances_agency_id ON remittances(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_tenant_messages_agency_id ON tenant_messages(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_backup_logs_agency ON backup_logs(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_wa_ai_logs_agency ON whatsapp_ai_logs(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_wa_ai_logs_role ON whatsapp_ai_logs(verified_role)`,
+      `CREATE INDEX IF NOT EXISTS idx_mgmt_letters_agency ON management_letters(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_audit_logs_agency ON audit_logs(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entity_type, entity_id)`,
+    ];
+
+    for (const idx of indexStatements) {
+      await client.query(idx);
+    }
+
+    // Drop immutability triggers cleanly before safe schema backfills; recreated below
+    await client.query(`DROP TRIGGER IF EXISTS trg_agreements_immutable ON agreements`);
+    await client.query(`DROP TRIGGER IF EXISTS trg_inspection_photos_immutable ON inspection_photos`);
+    await client.query(`DROP TRIGGER IF EXISTS trg_house_inspections_immutable ON house_inspections`);
+
+    // Backfill agency_id on child tables from their parent plot for strict multi-agency isolation
+    await client.query(`
+      UPDATE tenants t SET agency_id = p.agency_id FROM plots p
+      WHERE t.plot_id = p.id AND t.agency_id IS DISTINCT FROM p.agency_id
+    `);
+    await client.query(`
+      UPDATE payments pay SET agency_id = p.agency_id FROM plots p
+      WHERE pay.plot_id = p.id AND pay.agency_id IS DISTINCT FROM p.agency_id
+    `);
+    await client.query(`
+      UPDATE agreements a SET agency_id = p.agency_id FROM plots p
+      WHERE a.plot_id = p.id AND a.agency_id IS DISTINCT FROM p.agency_id
+    `);
+    await client.query(`
+      UPDATE remittances r SET agency_id = p.agency_id FROM plots p
+      WHERE r.plot_id = p.id AND r.agency_id IS DISTINCT FROM p.agency_id
+    `);
+    await client.query(`
+      UPDATE tenant_messages m SET agency_id = p.agency_id FROM plots p
+      WHERE m.plot_id = p.id AND m.agency_id IS DISTINCT FROM p.agency_id
+    `);
+
+    // Backfill sign_token, agreement_date, tenant_signed_at & locked flag on legacy executed agreements
+    await client.query(`
+      UPDATE agreements
+      SET
+        sign_token = CASE WHEN sign_token = '' OR sign_token IS NULL THEN 'agr-' || md5(id || '-' || start_date) ELSE sign_token END,
+        agreement_date = CASE WHEN agreement_date = '' OR agreement_date IS NULL THEN COALESCE(NULLIF(signed_at, ''), start_date) ELSE agreement_date END,
+        tenant_signed_at = CASE WHEN workflow_stage = 'executed' AND tenant_signed_at = '' AND signed_at <> '' THEN signed_at ELSE tenant_signed_at END,
+        is_locked = CASE WHEN workflow_stage = 'executed' AND (tenant_signed_at <> '' OR signed_at <> '') THEN TRUE ELSE is_locked END,
+        locked_at = CASE WHEN workflow_stage = 'executed' AND (tenant_signed_at <> '' OR signed_at <> '') AND locked_at = '' THEN COALESCE(NULLIF(tenant_signed_at, ''), signed_at) ELSE locked_at END,
+        locked_reason = CASE WHEN workflow_stage = 'executed' AND (tenant_signed_at <> '' OR signed_at <> '') AND locked_reason = '' THEN 'Signed & Executed Agreement' ELSE locked_reason END
+      WHERE sign_token = '' OR sign_token IS NULL OR agreement_date = '' OR (workflow_stage = 'executed' AND (tenant_signed_at <> '' OR signed_at <> '') AND is_locked = FALSE)
+    `);
+
+    // Ensure primary agency is marked primary
+    await client.query(
+      `UPDATE agencies SET is_primary = TRUE WHERE id = $1`,
+      [DEFAULT_AGENCY_ID]
+    );
+
+    // Ensure default caretaker names on the 3 Benom plots only if currently blank
+    await client.query(`
+      UPDATE plots
+      SET caretaker_name = 'Caretaker Daniel Kiprotich', caretaker_phone = '+254 715 602 310'
+      WHERE id IN ('plot-benom-chinese', 'plot-benom-kokwas', 'plot-benom-langas-kisumu-ndogo')
+        AND caretaker_name = ''
+    `);
+
+    // First-boot bootstrap seed ONLY when agencies table is completely empty
+    const agencyCountRes = await client.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM agencies`
+    );
+    const agencyCount = Number(agencyCountRes.rows[0]?.count ?? "0");
+
+    if (agencyCount === 0) {
+      const today = getTodayISO();
+      const trialEnd = addDaysISO(30);
+
+      await client.query(
+        `
+        INSERT INTO agencies (
+          id, slug, name, display_name, default_commission_rate, currency, phone, secondary_phone,
+          email, address, paybill_number, account_prefix, paybill_notes, receipt_thank_you_note,
+          stamp_title, stamp_subtitle, stamp_footer, stamp_color, stamp_border_style,
+          plan_tier, subscription_status, trial_started_at, trial_ends_at, monthly_plan_price,
+          show_powered_by, is_primary, owner_name
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
+        ON CONFLICT (id) DO NOTHING
+        `,
+        [
+          DEFAULT_AGENCY_ID,
+          "ambua-nest",
+          "Ambua Nest Realty",
+          "Eldoret House Finder",
+          5,
+          "KES",
+          "+254 718 442 910",
+          "+254 722 810 430",
+          "management@ambuanestrealty.co.ke",
+          "Eldoret CBD, Uasin Gishu County, Kenya",
+          "522533",
+          "AMBUA",
+          "Pay via M-Pesa Paybill 522533 · Account: Unit Number / Tenant Name. Rent due by the 5th–10th monthly cycle.",
+          "Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty (Eldoret House Finder).",
+          "AMBUA NEST REALTY",
+          "ELDORET • OFFICIAL",
+          "PAID & VERIFIED",
+          "#064E3B",
+          "double-circle",
+          "starter_1000",
+          "active",
+          today,
+          trialEnd,
+          1000,
+          true,
+          true,
+          "Ambua Nest Realty Admin",
+        ]
+      );
+
+      const currentPeriod = getCurrentBillingPeriod();
+      const prevPeriod = getPreviousBillingPeriod();
+
+      const seedPlots = [
+        {
+          id: "plot-benom-chinese",
+          name: "BENOM CHINESE",
+          code: "BN-CHN",
+          location: "Langas / Chinese Road, Eldoret",
+          landlordName: "Benedict Nyatangi",
+          landlordPhone: "+254 722 810 430",
+          caretakerName: "Caretaker Daniel Kiprotich",
+          caretakerPhone: "+254 715 602 310",
+          commissionRate: 5,
+          totalUnits: 12,
+          notes:
+            "Residential rental block along Chinese Road under 5% management mandate.",
+        },
+        {
+          id: "plot-benom-kokwas",
+          name: "Benom kokwas",
+          code: "BN-KKW",
+          location: "Kokwas Estate, Eldoret",
+          landlordName: "Benedict Nyatangi",
+          landlordPhone: "+254 722 810 430",
+          caretakerName: "Caretaker Daniel Kiprotich",
+          caretakerPhone: "+254 715 602 310",
+          commissionRate: 5,
+          totalUnits: 10,
+          notes: "Modern bedsitters and one-bedroom units in Kokwas.",
+        },
+        {
+          id: "plot-benom-langas-kisumu-ndogo",
+          name: "Benom langas kisumu ndogo",
+          code: "BN-LKN",
+          location: "Langas Kisumu Ndogo, Eldoret",
+          landlordName: "Benedict Nyatangi",
+          landlordPhone: "+254 722 810 430",
+          caretakerName: "Caretaker Daniel Kiprotich",
+          caretakerPhone: "+254 715 602 310",
+          commissionRate: 5,
+          totalUnits: 14,
+          notes: "High-occupancy residential units in Langas Kisumu Ndogo.",
+        },
+      ];
+
+      for (const p of seedPlots) {
+        await client.query(
+          `
+          INSERT INTO plots (
+            id, agency_id, name, code, location, landlord_name, landlord_phone,
+            caretaker_name, caretaker_phone, commission_rate, total_units, notes
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+          ON CONFLICT (id) DO NOTHING
+          `,
+          [
+            p.id,
+            DEFAULT_AGENCY_ID,
+            p.name,
+            p.code,
+            p.location,
+            p.landlordName,
+            p.landlordPhone,
+            p.caretakerName,
+            p.caretakerPhone,
+            p.commissionRate,
+            p.totalUnits,
+            p.notes,
+          ]
+        );
+      }
+
+      const seedTenants = [
+        {
+          id: "ten-chn-a1",
+          plotId: "plot-benom-chinese",
+          unitNumber: "A1",
+          fullName: "Grace Wanjiku Kamau",
+          phone: "0714 228 901",
+          idNumber: "31849201",
+          monthlyRent: 8500,
+          depositAmount: 8500,
+          arrears: 0,
+          status: "active",
+          moveInDate: "2024-06-01",
+        },
+        {
+          id: "ten-chn-a2",
+          plotId: "plot-benom-chinese",
+          unitNumber: "A2",
+          fullName: "Brian Kipchumba Rotich",
+          phone: "0723 551 082",
+          idNumber: "33910422",
+          monthlyRent: 8500,
+          depositAmount: 8500,
+          arrears: 0,
+          status: "active",
+          moveInDate: "2024-08-01",
+        },
+        {
+          id: "ten-chn-a3",
+          plotId: "plot-benom-chinese",
+          unitNumber: "A3",
+          fullName: "Mercy Chebet Too",
+          phone: "0798 310 445",
+          idNumber: "35102944",
+          monthlyRent: 7500,
+          depositAmount: 7500,
+          arrears: 1500,
+          status: "active",
+          moveInDate: "2025-01-01",
+        },
+        {
+          id: "ten-chn-a4",
+          plotId: "plot-benom-chinese",
+          unitNumber: "A4",
+          fullName: "David Ochieng Otieno",
+          phone: "0701 892 314",
+          idNumber: "29482011",
+          monthlyRent: 9000,
+          depositAmount: 9000,
+          arrears: 0,
+          status: "active",
+          moveInDate: "2024-03-01",
+        },
+        {
+          id: "ten-kkw-b1",
+          plotId: "plot-benom-kokwas",
+          unitNumber: "B1",
+          fullName: "Faith Jepchirchir Kosgei",
+          phone: "0720 674 119",
+          idNumber: "34882105",
+          monthlyRent: 7000,
+          depositAmount: 7000,
+          arrears: 0,
+          status: "active",
+          moveInDate: "2024-09-01",
+        },
+        {
+          id: "ten-kkw-b2",
+          plotId: "plot-benom-kokwas",
+          unitNumber: "B2",
+          fullName: "Samuel Mwangi Njoroge",
+          phone: "0711 409 872",
+          idNumber: "30552198",
+          monthlyRent: 7000,
+          depositAmount: 7000,
+          arrears: 0,
+          status: "active",
+          moveInDate: "2024-11-01",
+        },
+        {
+          id: "ten-kkw-b3",
+          plotId: "plot-benom-kokwas",
+          unitNumber: "B3",
+          fullName: "Esther Nyambura Maina",
+          phone: "0743 992 103",
+          idNumber: "36221089",
+          monthlyRent: 6500,
+          depositAmount: 6500,
+          arrears: 0,
+          status: "active",
+          moveInDate: "2025-02-01",
+        },
+        {
+          id: "ten-lkn-c1",
+          plotId: "plot-benom-langas-kisumu-ndogo",
+          unitNumber: "C1",
+          fullName: "Kevin Barasa Wekesa",
+          phone: "0728 119 640",
+          idNumber: "32771820",
+          monthlyRent: 6000,
+          depositAmount: 6000,
+          arrears: 0,
+          status: "active",
+          moveInDate: "2024-05-01",
+        },
+        {
+          id: "ten-lkn-c2",
+          plotId: "plot-benom-langas-kisumu-ndogo",
+          unitNumber: "C2",
+          fullName: "Beatrice Akinyi Omondi",
+          phone: "0719 773 512",
+          idNumber: "33198274",
+          monthlyRent: 6000,
+          depositAmount: 6000,
+          arrears: 0,
+          status: "active",
+          moveInDate: "2024-10-01",
+        },
+        {
+          id: "ten-lkn-c3",
+          plotId: "plot-benom-langas-kisumu-ndogo",
+          unitNumber: "C3",
+          fullName: "Collins Kiprono Bett",
+          phone: "0708 441 290",
+          idNumber: "35901122",
+          monthlyRent: 5500,
+          depositAmount: 5500,
+          arrears: 0,
+          status: "active",
+          moveInDate: "2025-03-01",
+        },
+      ];
+
+      for (const t of seedTenants) {
+        await client.query(
+          `
+          INSERT INTO tenants (
+            id, plot_id, unit_number, full_name, phone, id_number, monthly_rent, deposit_amount, arrears_brought_forward, status, move_in_date, notes
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+          ON CONFLICT (id) DO NOTHING
+          `,
+          [
+            t.id,
+            t.plotId,
+            t.unitNumber,
+            t.fullName,
+            t.phone,
+            t.idNumber,
+            t.monthlyRent,
+            t.depositAmount,
+            t.arrears,
+            t.status,
+            t.moveInDate,
+            "",
+          ]
+        );
+
+        await client.query(
+          `
+          INSERT INTO agreements (
+            id, plot_id, tenant_id, start_date, end_date, monthly_rent, deposit_amount,
+            status, terms, signed_at, sign_token, workflow_stage, requires_caretaker_approval,
+            caretaker_approved_at, caretaker_approved_by, agent_stamped_at, agent_stamped_by,
+            landlord_stamped_at, landlord_stamped_by, tenant_signed_at, tenant_sign_method, tenant_signature_name
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+          ON CONFLICT (id) DO NOTHING
+          `,
+          [
+            `agr-${t.id}`,
+            t.plotId,
+            t.id,
+            t.moveInDate,
+            "2026-12-31",
+            t.monthlyRent,
+            t.depositAmount,
+            "active",
+            "Rent payable via M-Pesa Paybill 522533 on or before the 5th–10th monthly cycle. One calendar month (30 days) written vacate notice required. Managed by Ambua Nest Realty (Eldoret House Finder) on behalf of Landlord Benedict Nyatangi.",
+            t.moveInDate,
+            `tok-agr-${t.id}`,
+            "executed",
+            true,
+            t.moveInDate,
+            "Caretaker Daniel Kiprotich",
+            t.moveInDate,
+            "Ambua Nest Realty Agent",
+            t.moveInDate,
+            "Benedict Nyatangi",
+            t.moveInDate,
+            "online",
+            t.fullName,
+          ]
+        );
+      }
+
+      const seedPayments = [
+        {
+          id: "pay-cur-1",
+          plotId: "plot-benom-chinese",
+          tenantId: "ten-chn-a1",
+          amount: 8500,
+          mpesaCode: "TD42K9M1PQ",
+          paymentDate: `${currentPeriod}-03`,
+          billingPeriod: currentPeriod,
+          notes: "Paid on time via M-Pesa Paybill",
+        },
+        {
+          id: "pay-cur-2",
+          plotId: "plot-benom-chinese",
+          tenantId: "ten-chn-a2",
+          amount: 8500,
+          mpesaCode: "TD44L7N8RX",
+          paymentDate: `${currentPeriod}-04`,
+          billingPeriod: currentPeriod,
+          notes: "Full monthly rent",
+        },
+        {
+          id: "pay-cur-3",
+          plotId: "plot-benom-chinese",
+          tenantId: "ten-chn-a3",
+          amount: 5000,
+          mpesaCode: "TD47P3W6VZ",
+          paymentDate: `${currentPeriod}-06`,
+          billingPeriod: currentPeriod,
+          notes: "Partial installment; balance promised by 10th",
+        },
+        {
+          id: "pay-cur-4",
+          plotId: "plot-benom-kokwas",
+          tenantId: "ten-kkw-b1",
+          amount: 7000,
+          mpesaCode: "TD43J5H2KM",
+          paymentDate: `${currentPeriod}-02`,
+          billingPeriod: currentPeriod,
+          notes: "Settled in full",
+        },
+        {
+          id: "pay-cur-5",
+          plotId: "plot-benom-kokwas",
+          tenantId: "ten-kkw-b2",
+          amount: 4500,
+          mpesaCode: "TD46Q8T4BN",
+          paymentDate: `${currentPeriod}-05`,
+          billingPeriod: currentPeriod,
+          notes: "Part payment via M-Pesa",
+        },
+        {
+          id: "pay-cur-6",
+          plotId: "plot-benom-langas-kisumu-ndogo",
+          tenantId: "ten-lkn-c1",
+          amount: 6000,
+          mpesaCode: "TD41R6Y9CD",
+          paymentDate: `${currentPeriod}-02`,
+          billingPeriod: currentPeriod,
+          notes: "Full rent cleared",
+        },
+        {
+          id: "pay-cur-7",
+          plotId: "plot-benom-langas-kisumu-ndogo",
+          tenantId: "ten-lkn-c2",
+          amount: 6000,
+          mpesaCode: "TD45M2X7FG",
+          paymentDate: `${currentPeriod}-04`,
+          billingPeriod: currentPeriod,
+          notes: "Full rent cleared",
+        },
+        {
+          id: "pay-prev-1",
+          plotId: "plot-benom-chinese",
+          tenantId: "ten-chn-a1",
+          amount: 8500,
+          mpesaCode: "TC31A4B8DE",
+          paymentDate: `${prevPeriod}-03`,
+          billingPeriod: prevPeriod,
+          notes: "Previous period settled",
+        },
+        {
+          id: "pay-prev-2",
+          plotId: "plot-benom-chinese",
+          tenantId: "ten-chn-a4",
+          amount: 9000,
+          mpesaCode: "TC32C7F1GH",
+          paymentDate: `${prevPeriod}-05`,
+          billingPeriod: prevPeriod,
+          notes: "Previous period settled",
+        },
+        {
+          id: "pay-prev-3",
+          plotId: "plot-benom-kokwas",
+          tenantId: "ten-kkw-b1",
+          amount: 7000,
+          mpesaCode: "TC34E9K2LM",
+          paymentDate: `${prevPeriod}-04`,
+          billingPeriod: prevPeriod,
+          notes: "Previous period settled",
+        },
+      ];
+
+      for (const pay of seedPayments) {
+        await client.query(
+          `
+          INSERT INTO payments (
+            id, plot_id, tenant_id, amount, mpesa_code, payment_method, payment_date, billing_period, notes
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+          ON CONFLICT (id) DO NOTHING
+          `,
+          [
+            pay.id,
+            pay.plotId,
+            pay.tenantId,
+            pay.amount,
+            pay.mpesaCode,
+            "M-Pesa",
+            pay.paymentDate,
+            pay.billingPeriod,
+            pay.notes,
+          ]
+        );
+      }
+
+      await client.query(
+        `
+        INSERT INTO remittances (
+          id, plot_id, landlord_name, billing_period, gross_collected, commission_rate,
+          commission_amount, net_remitted, remittance_date, reference_code, payment_method,
+          status, stamp_label, notes
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+        ON CONFLICT (id) DO NOTHING
+        `,
+        [
+          "rem-prev-chinese",
+          "plot-benom-chinese",
+          "Benedict Nyatangi",
+          prevPeriod,
+          17500,
+          5,
+          875,
+          16625,
+          `${prevPeriod}-11`,
+          "EQB-904821-ANR",
+          "Bank Transfer",
+          "remitted",
+          "COLLECTED & REMITTED TO LANDLORD",
+          "Monthly rent payout remitted after 5% Ambua Nest Realty management commission.",
+        ]
+      );
+
+      await client.query(
+        `
+        INSERT INTO tenant_messages (
+          id, plot_id, tenant_id, message_type, channel, billing_period, subject, body, recipient_phone
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        ON CONFLICT (id) DO NOTHING
+        `,
+        [
+          "msg-seed-1",
+          "plot-benom-chinese",
+          "ten-chn-a1",
+          "thank_you",
+          "whatsapp",
+          currentPeriod,
+          `Rent Receipt & Thank You — ${currentPeriod}`,
+          "Hello Grace Wanjiku Kamau, thank you for your rent payment of KES 8,500 for Unit A1 (BENOM CHINESE), M-Pesa Ref TD42K9M1PQ. Your balance is KES 0. — Ambua Nest Realty (Eldoret House Finder)",
+          "0714 228 901",
+        ]
+      );
+
+      await client.query(
+        `
+        INSERT INTO backup_logs (id, action, format, summary, records_processed)
+        VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (id) DO NOTHING
+        `,
+        [
+          "log-initial-bootstrap",
+          "seed",
+          "ambua-nest-v3",
+          "Auto-initialized PostgreSQL tables and Ambua Nest Realty starter portfolio (Benedict Nyatangi • 3 plots • 5% commission).",
+          seedPlots.length + seedTenants.length + seedPayments.length,
+        ]
+      );
+    }
+
+    // Ensure every agency has a default automated reminder schedule (Last Day, 5th, 10th)
+    await client.query(`
+      INSERT INTO reminder_schedules (id, agency_id)
+      SELECT 'rem-sched-' || a.id, a.id
+      FROM agencies a
+      WHERE NOT EXISTS (
+        SELECT 1 FROM reminder_schedules rs WHERE rs.agency_id = a.id
+      )
+    `);
+
+    // Database-level strict immutability enforcement once signed & locked
+    await client.query(`
+      CREATE OR REPLACE FUNCTION ambua_enforce_agreement_immutability()
+      RETURNS TRIGGER AS $$
+      BEGIN
+        IF TG_OP = 'UPDATE' THEN
+          IF OLD.is_locked = TRUE THEN
+            RAISE EXCEPTION 'Tenancy agreement is Signed & Locked (Immutable) and cannot be modified.' USING ERRCODE = 'P0001';
+          END IF;
+          RETURN NEW;
+        ELSIF TG_OP = 'DELETE' THEN
+          IF OLD.is_locked = TRUE AND EXISTS (SELECT 1 FROM tenants WHERE id = OLD.tenant_id) THEN
+            RAISE EXCEPTION 'Tenancy agreement is Signed & Locked (Immutable) and cannot be deleted.' USING ERRCODE = 'P0001';
+          END IF;
+          RETURN OLD;
+        END IF;
+        RETURN NULL;
+      END;
+      $$ LANGUAGE plpgsql;
+    `);
+
+    await client.query(`
+      CREATE TRIGGER trg_agreements_immutable
+      BEFORE UPDATE OR DELETE ON agreements
+      FOR EACH ROW EXECUTE FUNCTION ambua_enforce_agreement_immutability();
+    `);
+
+    await client.query(`
+      CREATE OR REPLACE FUNCTION ambua_enforce_inspection_photo_immutability()
+      RETURNS TRIGGER AS $$
+      BEGIN
+        IF TG_OP = 'UPDATE' THEN
+          IF OLD.is_locked = TRUE THEN
+            RAISE EXCEPTION 'Inspection photo is Signed & Locked (Immutable) and cannot be modified.' USING ERRCODE = 'P0001';
+          END IF;
+          RETURN NEW;
+        ELSIF TG_OP = 'DELETE' THEN
+          IF OLD.is_locked = TRUE AND EXISTS (SELECT 1 FROM house_inspections WHERE id = OLD.inspection_id) THEN
+            RAISE EXCEPTION 'Inspection photo is Signed & Locked (Immutable) and cannot be deleted.' USING ERRCODE = 'P0001';
+          END IF;
+          RETURN OLD;
+        END IF;
+        RETURN NULL;
+      END;
+      $$ LANGUAGE plpgsql;
+    `);
+
+    await client.query(`
+      CREATE TRIGGER trg_inspection_photos_immutable
+      BEFORE UPDATE OR DELETE ON inspection_photos
+      FOR EACH ROW EXECUTE FUNCTION ambua_enforce_inspection_photo_immutability();
+    `);
+
+    await client.query(`
+      CREATE OR REPLACE FUNCTION ambua_enforce_house_inspection_immutability()
+      RETURNS TRIGGER AS $$
+      BEGIN
+        IF TG_OP = 'UPDATE' THEN
+          IF OLD.move_in_locked = TRUE AND (
+            NEW.move_in_locked IS DISTINCT FROM OLD.move_in_locked OR
+            NEW.move_in_notes IS DISTINCT FROM OLD.move_in_notes OR
+            NEW.move_in_signed_at IS DISTINCT FROM OLD.move_in_signed_at OR
+            NEW.move_in_signed_by IS DISTINCT FROM OLD.move_in_signed_by
+          ) THEN
+            RAISE EXCEPTION 'Move-In inspection is Signed & Locked (Immutable) and cannot be altered.' USING ERRCODE = 'P0001';
+          END IF;
+          IF OLD.move_out_locked = TRUE AND (
+            NEW.move_out_locked IS DISTINCT FROM OLD.move_out_locked OR
+            NEW.move_out_notes IS DISTINCT FROM OLD.move_out_notes OR
+            NEW.move_out_signed_at IS DISTINCT FROM OLD.move_out_signed_at OR
+            NEW.move_out_signed_by IS DISTINCT FROM OLD.move_out_signed_by OR
+            NEW.comparison_summary IS DISTINCT FROM OLD.comparison_summary OR
+            NEW.damage_deduction_estimate IS DISTINCT FROM OLD.damage_deduction_estimate
+          ) THEN
+            RAISE EXCEPTION 'Move-Out inspection is Signed & Locked (Immutable) and cannot be altered.' USING ERRCODE = 'P0001';
+          END IF;
+          RETURN NEW;
+        ELSIF TG_OP = 'DELETE' THEN
+          IF (OLD.move_in_locked = TRUE OR OLD.move_out_locked = TRUE) AND EXISTS (SELECT 1 FROM tenants WHERE id = OLD.tenant_id) THEN
+            RAISE EXCEPTION 'Signed & Locked house inspection records are immutable and cannot be deleted.' USING ERRCODE = 'P0001';
+          END IF;
+          RETURN OLD;
+        END IF;
+        RETURN NULL;
+      END;
+      $$ LANGUAGE plpgsql;
+    `);
+
+    await client.query(`
+      CREATE TRIGGER trg_house_inspections_immutable
+      BEFORE UPDATE OR DELETE ON house_inspections
+      FOR EACH ROW EXECUTE FUNCTION ambua_enforce_house_inspection_immutability();
+    `);
+
+    await client.query("COMMIT");
+    globalForBootstrap.__ambuaNestDbReady = true;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    globalForBootstrap.__ambuaNestDbReady = false;
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function ensureDatabaseReady(force = false): Promise<void> {
+  if (!force && globalForBootstrap.__ambuaNestDbReady) {
+    return;
+  }
+
+  if (!force && globalForBootstrap.__ambuaNestDbReadyPromise) {
+    return globalForBootstrap.__ambuaNestDbReadyPromise;
+  }
+
+  const promise = runSchemaMigrations().catch((err) => {
+    globalForBootstrap.__ambuaNestDbReadyPromise = undefined;
+    globalForBootstrap.__ambuaNestDbReady = false;
+    throw err;
+  });
+
+  globalForBootstrap.__ambuaNestDbReadyPromise = promise;
+  return promise;
+}
+
+function isSchemaMissingError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const errObj = error as { code?: string; cause?: { code?: string } };
+  const code = errObj.code ?? errObj.cause?.code;
+  return code === "42P01" || code === "42703";
+}
+
+export async function withDatabaseReady<T>(
+  operation: () => Promise<T>
+): Promise<T> {
+  await ensureDatabaseReady();
+  try {
+    return await operation();
+  } catch (error) {
+    if (isSchemaMissingError(error)) {
+      await ensureDatabaseReady(true);
+      return await operation();
+    }
+    throw error;
+  }
+}

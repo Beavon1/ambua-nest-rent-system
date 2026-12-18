@@ -84,6 +84,55 @@ verification. Set `DATABASE_SSL_CA` (PEM, `\n` allowed) to enable full verificat
 behaviour is preserved so existing Render deployments keep connecting, and a warning
 is logged at startup.
 
+## 4b. Money paths: idempotency, review queue, audit
+
+**M-Pesa ingestion** (`src/lib/mpesa-reconcile.ts`)
+
+* Each confirmation is stored once in `mpesa_ingestion_events`. Uniqueness is
+  enforced at the database level with two partial unique indexes:
+  `(agency_id, mpesa_receipt_number)` and `(agency_id, fallback_hash)`, both
+  restricted to non-empty values. A retried callback or re-pasted SMS hits the
+  index and is answered as a duplicate (`200 {duplicate:true}` for Safaricom,
+  `409` for the paste UI) — never as a second ledger row.
+* Auto-posting requires **both** a unique unit/account reference and a sender
+  phone that matches the tenant's number on file. Everything else is queued:
+  unmatched reference, ambiguous reference, unit with no phone, missing sender
+  phone, phone mismatch, non-positive amount, vacated tenant.
+* The ledger insert is also guarded by a SELECT on `(agency_id, mpesa_code)` and
+  on the message hash, plus a conditional unique index
+  `uq_payments_agency_mpesa_code` (created only when existing data has no
+  duplicates). A `23505` from any of these is treated as "already posted".
+* Caretaker pastes stay in `pending_approval` (`mpesa_submissions`) and only
+  reach the ledger through admin approval, which also settles the ingestion
+  event and writes an audit row.
+
+**Audit trail** (`src/lib/audit.ts` → `audit_logs`)
+
+Recorded with actor, portal, scope, target, concise before/after and timestamp:
+access-code minting and revocation, manual payment creation, payment deletion,
+M-Pesa submission approval/rejection, needs-review assignment/dismissal,
+commission-rate changes, tenant status and phone changes, message logging, CSV
+exports. Audit writes never throw (a logging failure cannot break the business
+operation) and are visible in *Dashboard → Audit Trail* and
+`GET /api/audit-logs?format=csv`.
+
+**Phone numbers** (`src/lib/phone.ts`) are stored canonically as
+`254XXXXXXXXX` on create/update (tenants, plot landlord/caretaker phones,
+message recipients). Matching and imports accept `07…`, `01…`, `+254…`,
+`254…`, `00254…` with spaces or dashes; anything that is not a Kenyan number is
+kept verbatim rather than destroyed, and simply never matches.
+
+**CSV exports** (`/api/export/[kind]`) are scoped with `getAccessiblePlotIds`,
+quoted per RFC 4180, prefixed with a UTF-8 BOM, and neutralise spreadsheet
+formula injection (`=`, `+`, `-`, `@`) in user-supplied text.
+
+**WhatsApp webhook** — `GET` handshake requires `WHATSAPP_VERIFY_TOKEN` (503 in
+production when unset). `POST` verifies `X-Hub-Signature-256` with
+`WHATSAPP_APP_SECRET` when configured. Inbound message ids are inserted into
+`whatsapp_messages` under a unique `(agency_id, wa_message_id)` index *before*
+the AI runs, so retries are ignored; status callbacks are applied only when they
+move a message forward (`delivered` cannot become `sent`).
+
 ## 5. Known limitations (tracked, not fixed here)
 
 1. **Money is `DOUBLE PRECISION`.** Float arithmetic can drift by cents; a move to
@@ -98,6 +147,15 @@ is logged at startup.
    `system_notifications`.
 6. **CSP allows `'unsafe-inline'`** for scripts/styles because Next.js injects inline
    bootstrap markup. Moving to nonces is a follow-up.
+7. **Daraja callbacks are unsigned.** Safaricom does not sign C2B callbacks; set
+   `MPESA_CALLBACK_TOKEN` and register the callback URL with `?token=…` to add a
+   shared secret. Without it, an attacker who guesses the URL could inject a
+   confirmation — it would still land in the review queue unless the receipt,
+   unit reference and sender phone all match.
+8. **`payments` may still contain pre-existing duplicate M-Pesa codes.** The
+   unique index is skipped (with a log line) when such rows exist rather than
+   deleting money records. Clean them up in a planned window if you see the
+   warning in the boot logs.
 
 ## 6. Verification
 
@@ -159,6 +217,20 @@ curl -s -b /tmp/ck -o /dev/null -w '%{http_code}\n' $BASE/api/workspace   # 401
 
 # 10. Health check still answers
 curl -s $BASE/api/health
+
+# 11. M-Pesa callback is idempotent (run twice with the same receipt)
+PAYLOAD='{"mpesaReceiptNumber":"TEST123456","amount":5000,"senderPhone":"0712345678","accountReference":"A1"}'
+curl -s -H 'Content-Type: application/json' -d "$PAYLOAD" $BASE/api/mpesa/webhook   # duplicate=false
+curl -s -H 'Content-Type: application/json' -d "$PAYLOAD" $BASE/api/mpesa/webhook   # duplicate=true
+
+# 12. Needs Review queue (admin) and audit trail (admin)
+curl -s -b /tmp/cj "$BASE/api/mpesa/review?status=needs_review"
+curl -s -b /tmp/cj "$BASE/api/audit-logs?limit=5"
+curl -s -b /tmp/cj -o /dev/null -w '%{http_code}\n' "$BASE/api/audit-logs?format=csv"   # 200 text/csv
+
+# 13. Portals cannot reach the review queue or audit trail (expect 403)
+curl -s -b /tmp/ck -o /dev/null -w '%{http_code}\n' $BASE/api/mpesa/review
+curl -s -b /tmp/ck -o /dev/null -w '%{http_code}\n' $BASE/api/audit-logs
 ```
 
 ### UI checks

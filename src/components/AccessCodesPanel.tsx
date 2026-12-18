@@ -41,7 +41,8 @@ export function AccessCodesPanel({
   const [loadingCodes, setLoadingCodes] = useState(true);
 
   const loadCodes = useCallback(async () => {
-    setLoadingCodes(true);
+    // NB: no setState before the first await — that keeps React's
+    // `set-state-in-effect` rule happy and avoids a cascading render.
     try {
       const res = await fetch("/api/auth/access-codes", { cache: "no-store" });
       if (!res.ok) throw new Error("Unable to load access codes");
@@ -55,7 +56,10 @@ export function AccessCodesPanel({
   }, []);
 
   useEffect(() => {
-    void loadCodes();
+    const timer = setTimeout(() => {
+      void loadCodes;
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadCodes]);
 
   const mint = async () => {

@@ -13,6 +13,11 @@ import { z } from "zod";
 import crypto from "crypto";
 import { dispatchWhatsAppReceipt } from "@/lib/whatsapp-receipt";
 import {
+  settleSubmissionEvent,
+  settleIngestionEvent,
+} from "@/lib/mpesa-reconcile";
+import { writeAuditLog } from "@/lib/audit";
+import {
   assertSameAgency,
   requireRoles,
   resolveActorContext,
@@ -97,6 +102,25 @@ export async function PATCH(
           .where(eq(mpesaSubmissions.id, id))
           .returning();
 
+        await settleSubmissionEvent({
+          submissionId: sub.id,
+          status: "rejected",
+          reviewedBy: parsed.data.reviewedBy,
+          note: updated.rejectionReason,
+        });
+
+        await writeAuditLog({
+          agencyId: sub.agencyId,
+          actor,
+          action: "mpesa_submission_rejected",
+          entityType: "mpesa_submission",
+          entityId: sub.id,
+          summary: `Rejected ${sub.submittedByName}'s KES ${Number(sub.parsedAmount).toLocaleString()} M-Pesa submission (${sub.mpesaCode}) for ${tenant?.fullName ?? "tenant"} — ${plot?.name ?? ""}. Reason: ${updated.rejectionReason}`,
+          before: { status: "pending_approval" },
+          after: { status: "rejected", rejectionReason: updated.rejectionReason },
+          metadata: { mpesaCode: sub.mpesaCode, amount: sub.parsedAmount },
+        });
+
         await db.insert(systemNotifications).values({
           id: `ntf-${crypto.randomUUID().slice(0, 10)}`,
           agencyId: sub.agencyId,
@@ -170,6 +194,30 @@ export async function PATCH(
         })
         .where(eq(mpesaSubmissions.id, id))
         .returning();
+
+      await settleSubmissionEvent({
+        submissionId: sub.id,
+        status: "matched",
+        paymentId,
+        reviewedBy: parsed.data.reviewedBy,
+        note: "Approved by admin",
+      });
+
+      await writeAuditLog({
+        agencyId: sub.agencyId,
+        actor,
+        action: "mpesa_submission_approved",
+        entityType: "payment",
+        entityId: paymentId,
+        summary: `Approved ${sub.submittedByName}'s KES ${Number(sub.parsedAmount).toLocaleString()} M-Pesa submission (${sub.mpesaCode}) for ${tenant?.fullName ?? "tenant"} — ${plot?.name ?? ""} Unit ${tenant?.unitNumber ?? ""}.`,
+        after: {
+          paymentId,
+          amount: sub.parsedAmount,
+          mpesaCode: sub.mpesaCode,
+          billingPeriod: sub.billingPeriod,
+        },
+        metadata: { submissionId: sub.id },
+      });
 
       await db.insert(systemNotifications).values({
         id: `ntf-${crypto.randomUUID().slice(0, 10)}`,

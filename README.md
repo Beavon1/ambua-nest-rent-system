@@ -67,7 +67,8 @@ auto-submit the code.
 | `DATABASE_URL` | yes | PostgreSQL connection string |
 | `ADMIN_ACCESS_CODE` | recommended | Pins the admin access code (rotate by changing it) |
 | `WHATSAPP_VERIFY_TOKEN` | for webhook | Meta `hub.verify_token`. **In production the webhook refuses to verify when this is unset (503).** |
-| `WHATSAPP_APP_SECRET` | recommended | Enables `X-Hub-Signature-256` verification of inbound WhatsApp payloads |
+| `WHATSAPP_APP_SECRET` | recommended | Enables `X-Hub-Signature-256` HMAC verification of inbound WhatsApp payloads |
+| `MPESA_CALLBACK_TOKEN` | recommended | Shared secret for the Daraja callback (`?token=` or `x-ambua-callback-token`). Unset = callbacks accepted unsigned (Safaricom does not sign C2B). |
 | `WHATSAPP_AI_API_KEY` etc. | optional | Outbound WhatsApp AI provider settings (unchanged) |
 | `DATABASE_SSL_CA` | optional | PEM CA bundle; enables certificate verification |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | optional | `true` / `false`, overrides the TLS policy |
@@ -90,6 +91,41 @@ payload, then the existing `LandlordPortalView` / `CaretakerPortalView` /
 /sign/...           public signing links (unchanged, token-based)
 ```
 
+## M-Pesa reconciliation
+
+Every confirmation — Daraja callback or pasted SMS — is recorded once in
+`mpesa_ingestion_events`:
+
+* `mpesa_receipt_number` **and** a deterministic `fallback_hash` are unique per
+  workspace, so retried callbacks and re-pasted SMS are rejected as duplicates
+  instead of crediting a unit twice.
+* A confirmation is auto-posted only when the account/unit reference resolves to
+  exactly one active tenancy **and** the sender phone matches the tenant's number
+  on file.
+* Unmatched, ambiguous, phone-less, mismatched or vacated-tenancy confirmations
+  go to the **Needs Review** queue (`/api/mpesa/review`, dashboard tab
+  *M-Pesa Reconciliation*) where an admin assigns or dismisses them.
+* Caretaker pastes keep going to `pending_approval` and are only written to the
+  ledger when an admin approves them.
+
+Endpoints:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/mpesa/webhook` | Daraja STK/C2B callback (idempotent, 200 on duplicate) |
+| GET | `/api/mpesa/review` | Needs Review queue + counts (admin) |
+| POST | `/api/mpesa/review/[id]` | `{action:"assign", tenantId}` or `{action:"dismiss"}` (admin) |
+| GET | `/api/audit-logs` | Audit trail, `format=csv` for export (admin) |
+| GET | `/api/export/[tenants\|payments\|mpesa-ingestion\|statement]` | Scoped CSV exports |
+
+## WhatsApp delivery log
+
+`whatsapp_messages` records every receipt, reminder, notice and AI reply with its
+`wa_message_id`, then advances `queued → sent → delivered → read` (or `failed`)
+from Meta's status callbacks. Inbound messages are deduplicated on
+`wa_message_id` before the AI runs, so a webhook retry never sends a second
+reply.
+
 ## Database / migrations
 
 There is no migration runner: `src/db/bootstrap.ts` reconciles schema on boot using
@@ -100,6 +136,14 @@ idempotent DDL. This change set adds three **new** tables and their indexes:
 | `auth_sessions` | one row per live session — `token_hash` (SHA-256 of the cookie value, never the token), role, agency, landlord/caretaker/tenant scope, expiry, revocation timestamp |
 | `portal_access_codes` | portal credentials — `code_hash`, role, scope names, label, expiry, revocation |
 | `auth_events` | security audit trail — login success/failure, code minted/revoked, session revoked |
+| `mpesa_ingestion_events` | one row per M-Pesa confirmation (callback or paste), with match strategy, confidence and review reasons |
+| `whatsapp_messages` | outbound/inbound WhatsApp messages and their delivery status |
+
+`audit_logs` gained `actor_portal`, `actor_scope`, `before_json`, `after_json`,
+`ip_hash`, `user_agent`; `payments` gained `ingestion_event_id`. All additive.
+
+Schema files live in `drizzle/` (baseline + idempotent sprint delta); see
+`drizzle/README.md`. Runtime reconciliation remains `src/db/bootstrap.ts`.
 
 Nothing existing was altered: no column renames, no drops, no destructive resets.
 Existing data keeps working, and existing deployments simply gain login capability.

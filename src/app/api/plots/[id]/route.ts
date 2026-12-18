@@ -10,6 +10,8 @@ import {
   resolveActorContext,
 } from "@/lib/rbac";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
+import { writeAuditLog } from "@/lib/audit";
+import { phoneForStorage } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
 
@@ -65,18 +67,48 @@ export async function PATCH(
 
       const [row] = await db
         .update(plots)
-        .set({ ...parsed.data, updatedAt: new Date() })
+        .set({
+          ...parsed.data,
+          // Numbers are stored canonically (2547… / 2541…) so M-Pesa matching
+          // and wa.me links work regardless of how they were typed.
+          ...(parsed.data.landlordPhone !== undefined
+            ? { landlordPhone: phoneForStorage(parsed.data.landlordPhone) }
+            : {}),
+          ...(parsed.data.caretakerPhone !== undefined
+            ? { caretakerPhone: phoneForStorage(parsed.data.caretakerPhone) }
+            : {}),
+          updatedAt: new Date(),
+        })
         .where(eq(plots.id, id))
         .returning();
 
-      await logAuditEntry({
+      const commissionChanged =
+        Number(existing.commissionRate) !== Number(row.commissionRate);
+      const caretakerChanged =
+        (existing.caretakerName || "") !== (row.caretakerName || "");
+
+      await writeAuditLog({
         agencyId: existing.agencyId,
-        actorRole: "admin",
-        actorName: "Agency Admin",
-        action: "plot_updated",
+        actor,
+        action: commissionChanged ? "plot_commission_changed" : "plot_updated",
         entityType: "plot",
         entityId: row.id,
-        summary: `Updated plot "${row.name}" (Landlord: ${row.landlordName}, Caretaker: ${row.caretakerName || "None"}, Commission: ${row.commissionRate}%).`,
+        summary: commissionChanged
+          ? `Commission on "${row.name}" changed from ${existing.commissionRate}% to ${row.commissionRate}% (landlord ${row.landlordName}).`
+          : `Updated plot "${row.name}" (Landlord: ${row.landlordName}, Caretaker: ${row.caretakerName || "None"}, Commission: ${row.commissionRate}%).`,
+        before: {
+          commissionRate: existing.commissionRate,
+          caretakerName: existing.caretakerName,
+          landlordPhone: existing.landlordPhone,
+          caretakerPhone: existing.caretakerPhone,
+        },
+        after: {
+          commissionRate: row.commissionRate,
+          caretakerName: row.caretakerName,
+          landlordPhone: row.landlordPhone,
+          caretakerPhone: row.caretakerPhone,
+        },
+        metadata: { commissionChanged, caretakerChanged },
       });
 
       return { plot: row, status: 200 as const };

@@ -12,6 +12,7 @@ import {
   requireActorScope,
 } from "@/lib/rbac";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
+import { phoneForStorage } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
 
@@ -111,9 +112,9 @@ export async function POST(request: NextRequest) {
               .toUpperCase(),
           location: parsed.data.location,
           landlordName: parsed.data.landlordName,
-          landlordPhone: parsed.data.landlordPhone,
+          landlordPhone: phoneForStorage(parsed.data.landlordPhone),
           caretakerName: parsed.data.caretakerName,
-          caretakerPhone: parsed.data.caretakerPhone,
+          caretakerPhone: phoneForStorage(parsed.data.caretakerPhone),
           commissionRate: parsed.data.commissionRate,
           totalUnits: parsed.data.totalUnits,
           notes: parsed.data.notes,

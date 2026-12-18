@@ -15,6 +15,12 @@ import { parseMpesaMessage } from "@/lib/mpesa";
 import { getCurrentPeriod, getTodayISO, normalizeMpesaCode } from "@/lib/format";
 import { dispatchWhatsAppReceipt } from "@/lib/whatsapp-receipt";
 import {
+  ingestMpesaConfirmation,
+  settleIngestionEvent,
+  linkSubmissionToEvent,
+} from "@/lib/mpesa-reconcile";
+import { writeAuditLog } from "@/lib/audit";
+import {
   assertPlotScope,
   requireRoles,
   resolveActorContext,
@@ -143,6 +149,47 @@ export async function POST(request: NextRequest) {
       );
       if (scopeErr) return { response: scopeErr };
 
+      // Record the confirmation exactly once. A receipt number (or identical
+      // message content) that was already ingested is refused here, before any
+      // ledger row can be created.
+      const ingestion = await ingestMpesaConfirmation({
+        agencyId: plot.agencyId,
+        source: "paste",
+        rawMessage: parsedInput.data.rawMessage,
+        mpesaReceiptNumber: mpesaCode,
+        amount,
+        senderPhone: extracted.senderPhone,
+        senderName: extracted.senderName,
+        accountReference: extracted.accountReference,
+        paymentDate,
+        billingPeriod,
+        forcedTenantId: tenant.id,
+        autoPost: false,
+        actor,
+        actorName: actor.actorName,
+      });
+
+      if (ingestion.duplicate) {
+        const seen = ingestion.event;
+        return {
+          error: `Duplicate blocked: ${
+            mpesaCode ? `M-Pesa code ${mpesaCode}` : "This exact M-Pesa message"
+          } was already received on ${seen.createdAt.toISOString().slice(0, 10)} (${seen.status.replace(
+            "_",
+            " "
+          )}).`,
+          status: 409 as const,
+          duplicateOf: { eventId: seen.id, status: seen.status, paymentId: seen.paymentId },
+        };
+      }
+
+      if (ingestion.match && ingestion.match.status === "needs_review") {
+        return {
+          error: ingestion.match.reasons[0] ?? "This confirmation needs manual review.",
+          status: 409 as const,
+        };
+      }
+
       // STRICT DEDUPLICATION CHECK 1: Existing posted payment by M-Pesa code
       const [dupCodePayment] = await db
         .select()
@@ -229,6 +276,7 @@ export async function POST(request: NextRequest) {
             paymentDate,
             billingPeriod,
             notes: `Posted via pasted M-Pesa SMS${extracted.senderName ? ` (${extracted.senderName})` : ""}`,
+            ingestionEventId: ingestion.event.id,
             createdAt: now,
             updatedAt: now,
           })
@@ -257,6 +305,28 @@ export async function POST(request: NextRequest) {
             createdAt: now,
           })
           .returning();
+
+        await settleIngestionEvent({
+          eventId: ingestion.event.id,
+          status: "matched",
+          paymentId,
+          tenantId: tenant.id,
+          plotId: plot.id,
+          reviewedBy: parsedInput.data.submittedByName || "Admin M-Pesa Paste",
+          note: "Direct-posted from pasted M-Pesa SMS",
+        });
+        await linkSubmissionToEvent(ingestion.event.id, submissionId, "matched");
+
+        await writeAuditLog({
+          agencyId: plot.agencyId,
+          actor,
+          action: "mpesa_paste_posted",
+          entityType: "payment",
+          entityId: paymentId,
+          summary: `Posted KES ${amount.toLocaleString()} from a pasted M-Pesa SMS (${mpesaCode}) to ${tenant.fullName} — ${plot.name} Unit ${tenant.unitNumber}.`,
+          after: { amount, mpesaCode, tenantId: tenant.id, plotId: plot.id },
+          metadata: { ingestionEventId: ingestion.event.id, submissionId },
+        });
 
         const whatsappDelivery = await dispatchWhatsAppReceipt({
           paymentId,
@@ -305,6 +375,24 @@ export async function POST(request: NextRequest) {
         })
         .returning();
 
+      await linkSubmissionToEvent(ingestion.event.id, submissionId, "pending_verification");
+
+      await writeAuditLog({
+        agencyId: plot.agencyId,
+        actor,
+        action: "mpesa_submission_created",
+        entityType: "mpesa_submission",
+        entityId: createdSub.id,
+        summary: `${createdSub.submittedByName} submitted KES ${amount.toLocaleString()} (${mpesaCode}) for ${tenant.fullName} — ${plot.name} Unit ${tenant.unitNumber}; awaiting admin verification.`,
+        after: {
+          amount,
+          mpesaCode,
+          status: "pending_approval",
+          tenantId: tenant.id,
+        },
+        metadata: { ingestionEventId: ingestion.event.id },
+      });
+
       await db.insert(systemNotifications).values({
         id: `ntf-${crypto.randomUUID().slice(0, 10)}`,
         agencyId: plot.agencyId,
@@ -324,7 +412,15 @@ export async function POST(request: NextRequest) {
 
     if ("response" in result && result.response) return result.response;
     if ("error" in result) {
-      return Response.json({ error: result.error }, { status: result.status });
+      return Response.json(
+        {
+          error: result.error,
+          ...("duplicateOf" in result && result.duplicateOf
+            ? { duplicateOf: result.duplicateOf }
+            : {}),
+        },
+        { status: result.status }
+      );
     }
 
     return Response.json(result, { status: 201 });

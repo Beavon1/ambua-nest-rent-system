@@ -8,6 +8,7 @@ import {
   requireRoles,
   resolveActorContext,
 } from "@/lib/rbac";
+import { writeAuditLog } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +38,27 @@ export async function DELETE(
         .delete(payments)
         .where(eq(payments.id, id))
         .returning();
+
+      // Hard delete: the audit row is the only remaining trace of the amount.
+      await writeAuditLog({
+        agencyId: existing.agencyId,
+        actor,
+        action: "payment_deleted",
+        entityType: "payment",
+        entityId: existing.id,
+        summary: `Deleted payment ${existing.id} of KES ${Number(existing.amount).toLocaleString()} (${existing.mpesaCode || existing.paymentMethod}) for period ${existing.billingPeriod}.`,
+        before: {
+          amount: existing.amount,
+          mpesaCode: existing.mpesaCode,
+          tenantId: existing.tenantId,
+          plotId: existing.plotId,
+          paymentDate: existing.paymentDate,
+          billingPeriod: existing.billingPeriod,
+          notes: existing.notes,
+        },
+        after: null,
+      });
+
       return { deleted: row, status: 200 as const };
     });
 

@@ -594,6 +594,60 @@ async function runSchemaMigrations(): Promise<void> {
       );
     `);
 
+    // ---------------------------------------------------------------------
+    // M-Pesa ingestion ledger & WhatsApp message log (purely additive).
+    // The partial unique indexes below are what stop a retried callback or a
+    // re-pasted SMS from crediting the same unit twice.
+    // ---------------------------------------------------------------------
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS mpesa_ingestion_events (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        source TEXT NOT NULL DEFAULT 'paste',
+        mpesa_receipt_number TEXT NOT NULL DEFAULT '',
+        fallback_hash TEXT NOT NULL DEFAULT '',
+        raw_message TEXT NOT NULL DEFAULT '',
+        amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+        sender_phone TEXT NOT NULL DEFAULT '',
+        sender_name TEXT NOT NULL DEFAULT '',
+        account_reference TEXT NOT NULL DEFAULT '',
+        billing_period TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'needs_review',
+        match_strategy TEXT NOT NULL DEFAULT 'none',
+        match_confidence INTEGER NOT NULL DEFAULT 0,
+        review_reasons TEXT NOT NULL DEFAULT '[]',
+        tenant_id TEXT NOT NULL DEFAULT '',
+        plot_id TEXT NOT NULL DEFAULT '',
+        submission_id TEXT NOT NULL DEFAULT '',
+        payment_id TEXT NOT NULL DEFAULT '',
+        reviewed_by TEXT NOT NULL DEFAULT '',
+        reviewed_at TEXT NOT NULL DEFAULT '',
+        review_note TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS whatsapp_messages (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        direction TEXT NOT NULL DEFAULT 'outbound',
+        wa_message_id TEXT NOT NULL DEFAULT '',
+        related_type TEXT NOT NULL DEFAULT '',
+        related_id TEXT NOT NULL DEFAULT '',
+        recipient_phone TEXT NOT NULL DEFAULT '',
+        template_name TEXT NOT NULL DEFAULT '',
+        body_preview TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'queued',
+        error TEXT NOT NULL DEFAULT '',
+        provider TEXT NOT NULL DEFAULT 'cloud',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
     // Zero-shell column safety upgrades for existing deployments
     const columnGuards = [
       // Agencies branding & SaaS columns
@@ -643,6 +697,15 @@ async function runSchemaMigrations(): Promise<void> {
       `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency'`,
       `ALTER TABLE tenant_messages ADD COLUMN IF NOT EXISTS agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency'`,
       `ALTER TABLE backup_logs ADD COLUMN IF NOT EXISTS agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency'`,
+      // Audit trail: which portal acted, within which scope, and what changed.
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS actor_portal TEXT NOT NULL DEFAULT 'admin'`,
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS actor_scope TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS before_json TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS after_json TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS ip_hash TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_agent TEXT NOT NULL DEFAULT ''`,
+      // Ledger rows remember which ingestion event produced them (idempotency).
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS ingestion_event_id TEXT NOT NULL DEFAULT ''`,
       // Tenants columns
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS id_number TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS deposit_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
@@ -759,10 +822,61 @@ async function runSchemaMigrations(): Promise<void> {
       `CREATE INDEX IF NOT EXISTS idx_auth_events_agency ON auth_events(agency_id)`,
       `CREATE INDEX IF NOT EXISTS idx_auth_events_event ON auth_events(event)`,
       `CREATE INDEX IF NOT EXISTS idx_auth_events_created ON auth_events(created_at)`,
+      // M-Pesa ingestion ledger (partial unique indexes = double-credit guard)
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_mpesa_ing_agency_receipt ON mpesa_ingestion_events(agency_id, mpesa_receipt_number) WHERE mpesa_receipt_number <> ''`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_mpesa_ing_agency_hash ON mpesa_ingestion_events(agency_id, fallback_hash) WHERE fallback_hash <> ''`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_ing_agency_status ON mpesa_ingestion_events(agency_id, status)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_ing_tenant ON mpesa_ingestion_events(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_ing_created ON mpesa_ingestion_events(created_at)`,
+      // WhatsApp delivery log
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_wa_msg_agency_message ON whatsapp_messages(agency_id, wa_message_id) WHERE wa_message_id <> ''`,
+      `CREATE INDEX IF NOT EXISTS idx_wa_msg_agency_status ON whatsapp_messages(agency_id, status)`,
+      `CREATE INDEX IF NOT EXISTS idx_wa_msg_related ON whatsapp_messages(related_type, related_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_wa_msg_created ON whatsapp_messages(created_at)`,
+      // Audit trail filters
+      `CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action)`,
+      `CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at)`,
     ];
 
     for (const idx of indexStatements) {
       await client.query(idx);
+    }
+
+    /**
+     * Ledger-level double-credit guard.
+     *
+     * Live deployments may already contain duplicate (or blank) M-Pesa codes
+     * from before reconciliation existed, so the unique index is only created
+     * when the existing rows allow it. Nothing is deleted: if duplicates are
+     * found we log them and leave the application-level dedup in charge.
+     */
+    try {
+      const dupes = await client.query(`
+        SELECT agency_id, mpesa_code, COUNT(*)::int AS n
+        FROM payments
+        WHERE mpesa_code <> ''
+        GROUP BY agency_id, mpesa_code
+        HAVING COUNT(*) > 1
+        LIMIT 5
+      `);
+      if (dupes.rowCount && dupes.rowCount > 0) {
+        console.warn(
+          "[Ambua Nest Bootstrap] Existing duplicate M-Pesa codes found in payments; " +
+            "unique ledger index skipped (application-level dedup stays active):",
+          dupes.rows
+        );
+      } else {
+        await client.query(`
+          CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_agency_mpesa_code
+          ON payments(agency_id, mpesa_code)
+          WHERE mpesa_code <> ''
+        `);
+      }
+    } catch (err) {
+      console.warn(
+        "[Ambua Nest Bootstrap] Could not create payments mpesa_code unique index:",
+        err instanceof Error ? err.message : err
+      );
     }
 
     // Drop immutability triggers cleanly before safe schema backfills; recreated below

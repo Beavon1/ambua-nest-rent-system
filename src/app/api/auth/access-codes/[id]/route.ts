@@ -7,6 +7,7 @@ import { revokeAccessCode } from "@/lib/access-codes";
 import { requireRoles, resolveActorContext } from "@/lib/rbac";
 import { normalizeRole, revokeSessionsForScope } from "@/lib/session";
 import { recordAuthEvent } from "@/lib/auth-audit";
+import { writeAuditLog } from "@/lib/audit";
 import { clientIpFromRequest } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -78,6 +79,27 @@ export async function DELETE(
       event: "code_revoked",
       actorName: actor.actorName,
       detail: `Revoked ${id}; ${killed} active session(s) terminated`,
+      ip: clientIpFromRequest(request),
+      userAgent: request.headers.get("user-agent") ?? "",
+    });
+
+    await writeAuditLog({
+      agencyId: actor.agencyId,
+      actor,
+      action: "access_code_revoked",
+      entityType: "portal_access_code",
+      entityId: id,
+      summary: `Revoked a ${existing.role} portal code${
+        existing.label ? ` ("${existing.label}")` : ""
+      }; ${killed} live session(s) terminated.`,
+      before: {
+        role: existing.role,
+        landlordName: existing.landlordName,
+        caretakerName: existing.caretakerName,
+        tenantId: existing.tenantId,
+        revoked: false,
+      },
+      after: { revoked: true, sessionsTerminated: killed },
       ip: clientIpFromRequest(request),
       userAgent: request.headers.get("user-agent") ?? "",
     });

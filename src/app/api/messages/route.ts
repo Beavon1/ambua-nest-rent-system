@@ -5,6 +5,9 @@ import { withDatabaseReady } from "@/db/bootstrap";
 import { desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
+import { logQueuedWhatsAppMessage } from "@/lib/whatsapp-send";
+import { writeAuditLog } from "@/lib/audit";
+import { phoneForStorage } from "@/lib/phone";
 import {
   assertPlotScope,
   isPlotAccessibleByActor,
@@ -104,6 +107,10 @@ export async function POST(request: NextRequest) {
       );
       if (scopeErr) return { response: scopeErr };
 
+      const recipientPhone = phoneForStorage(
+        parsed.data.recipientPhone || tenant.phone
+      );
+
       const [created] = await db
         .insert(tenantMessages)
         .values({
@@ -116,9 +123,44 @@ export async function POST(request: NextRequest) {
           billingPeriod: parsed.data.billingPeriod,
           subject: parsed.data.subject,
           body: parsed.data.body,
-          recipientPhone: parsed.data.recipientPhone || tenant.phone,
+          recipientPhone,
         })
         .returning();
+
+      // Tie the reminder / notice to the WhatsApp delivery log. Cloud sends are
+      // recorded as they happen; wa.me sends start life as `queued` and are
+      // advanced when a status callback arrives.
+      const relatedType =
+        parsed.data.messageType === "reminder"
+          ? "reminder"
+          : parsed.data.messageType === "thank_you"
+          ? "payment"
+          : "";
+      if (relatedType) {
+        await logQueuedWhatsAppMessage({
+          agencyId: plot.agencyId,
+          to: recipientPhone,
+          body: parsed.data.body,
+          relatedType,
+          relatedId: created.id,
+          templateName: parsed.data.messageType,
+        }).catch(() => undefined);
+      }
+
+      await writeAuditLog({
+        agencyId: plot.agencyId,
+        actor,
+        action: "tenant_message_logged",
+        entityType: "tenant_message",
+        entityId: created.id,
+        summary: `${parsed.data.messageType} ${parsed.data.channel} message for ${tenant.fullName} (${plot.name} Unit ${tenant.unitNumber}).`,
+        after: {
+          messageType: parsed.data.messageType,
+          channel: parsed.data.channel,
+          recipientPhone,
+          billingPeriod: parsed.data.billingPeriod,
+        },
+      });
 
       return { message: created, status: 201 as const };
     });

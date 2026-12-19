@@ -107,3 +107,75 @@ the concepts instead of renaming anything:
 `A017460595Z`, FY end `12-31`) and printed by `src/components/ComplianceFooter.tsx`
 on eviction notices, rent receipts and landlord statements.
 
+## Bootstrap transaction safety (2026-12 Render incident)
+
+`runSchemaMigrations()` runs every DDL statement inside a **single**
+`BEGIN … COMMIT`. That is fast and atomic, but it has one sharp edge: in
+PostgreSQL a failed statement aborts the entire transaction. A JavaScript
+`try { await client.query(...) } catch {}` does **not** undo that, so every
+later statement then fails with:
+
+```
+25P02  current transaction is aborted, commands ignored until end of transaction block
+```
+
+That is what took the live site down: `ALTER TABLE eviction_notices ADD
+CONSTRAINT chk_eviction_notice_days …` raised `42710 constraint already exists`
+on the second deploy, the error was swallowed, and the app sat on
+"Bootstrapping PostgreSQL tables & loading workspace…" forever.
+
+Rules now enforced in `src/db/bootstrap.ts`:
+
+1. **Optional statements use `runOptionalStatement()`** — it wraps the statement
+   in `SAVEPOINT ambua_optional_N`, and on failure runs
+   `ROLLBACK TO SAVEPOINT` + `RELEASE SAVEPOINT` before logging a warning.
+   The transaction stays usable, so one inapplicable step can never take the
+   deployment down. `runOptionalSelect()` does the same for optional reads.
+2. **The constraint is idempotent**, not just guarded:
+
+   ```sql
+   DO $$
+   BEGIN
+     IF NOT EXISTS (
+       SELECT 1 FROM pg_constraint
+       WHERE conname = 'chk_eviction_notice_days'
+         AND conrelid = 'eviction_notices'::regclass
+     ) THEN
+       ALTER TABLE eviction_notices
+         ADD CONSTRAINT chk_eviction_notice_days
+         CHECK (notice_days BETWEEN 0 AND 365);
+     END IF;
+   END
+   $$;
+   ```
+
+3. **Indexes are best-effort.** Each `CREATE INDEX` / `CREATE UNIQUE INDEX` is
+   savepointed: on a legacy database with duplicate values (e.g. two agencies
+   sharing a slug) the index is skipped with a warning and application-level
+   checks keep working, instead of aborting the boot.
+4. **Immutability triggers are savepointed too** (they are dropped and recreated
+   in the same transaction); a failure is logged loudly but does not block boot.
+5. **One retry for transient connection errors** (`ECONNREFUSED`, `57P03`
+   "starting up", `57P01` shutdown …) in `ensureDatabaseReady()`, so a Render
+   restart/failover becomes a normal cold start.
+6. The dashboard no longer hangs on the splash screen: a failed
+   `/api/workspace` renders the reason, a **Retry now** button and a link to
+   `/api/health`.
+
+### Verifying the fix without touching production
+
+Run bootstrap **twice** against a scratch database — the second run is what a
+Render redeploy does:
+
+```bash
+DATABASE_URL=postgres://… npx tsx --eval '
+  import { ensureDatabaseReady } from "./src/db/bootstrap";
+  await ensureDatabaseReady(true);   // first deploy
+  await ensureDatabaseReady(true);   // redeploy: must NOT raise 25P02
+  console.log("bootstrap is idempotent");
+'
+```
+
+A healthy run ends with `bootstrap is idempotent` and either no warnings or
+explicit `Skipped optional step (…)` lines — never `25P02`.
+

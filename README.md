@@ -282,3 +282,19 @@ Existing data keeps working, and existing deployments simply gain login capabili
 ## Verification
 
 See `SECURITY.md` for the full matrix (`curl` commands included).
+
+## Startup / bootstrap troubleshooting
+
+The schema is created by `src/db/bootstrap.ts` on the first request after a
+deploy. If the dashboard ever shows **"Bootstrapping PostgreSQL tables & loading
+workspace…"**, it now also shows the failure reason with a **Retry now** button,
+and `/api/health` reports the database state.
+
+- Every optional DDL step runs inside a PostgreSQL `SAVEPOINT`, so a statement
+  that cannot apply to an existing database is skipped with a
+  `[Ambua Nest Bootstrap] Skipped optional step (…)` warning instead of aborting
+  the transaction (`25P02 current transaction is aborted`).
+- Check-constraints are added with `IF NOT EXISTS`-style `DO $$` guards.
+- Transient connection failures get one automatic retry.
+- Details and a no-production verification recipe: `drizzle/README.md →
+  "Bootstrap transaction safety"`.

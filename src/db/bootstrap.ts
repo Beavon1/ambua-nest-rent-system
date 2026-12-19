@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import type { PoolClient } from "pg";
 import { pool } from "./index";
 
 export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
@@ -119,6 +120,101 @@ async function ensureAdminAccessCode(client: {
   );
 }
 
+/**
+ * Counter for savepoint names inside the one bootstrap transaction.
+ * PostgreSQL savepoint names are identifiers, so a simple counter is enough.
+ */
+let savepointSeq = 0;
+
+function describeStatement(statement: string): string {
+  const flat = statement.replace(/\s+/g, " ").trim();
+  return flat.length > 110 ? `${flat.slice(0, 110)}…` : flat;
+}
+
+/**
+ * Runs a statement that is *optional* — safe to skip — inside its own
+ * SAVEPOINT.
+ *
+ * Why this exists: in PostgreSQL a failed statement aborts the whole enclosing
+ * transaction. `try { await client.query(...) } catch {}` in JavaScript does NOT
+ * un-abort it, so every later statement failed with `25P02 current transaction
+ * is aborted, commands ignored until end of transaction block` and the app sat
+ * forever on "Bootstrapping PostgreSQL tables…". Rolling back to a savepoint
+ * restores the transaction so bootstrap can carry on (2026-12 Render incident,
+ * caused by re-adding an existing `chk_eviction_notice_days` constraint).
+ *
+ * Use it for DDL that is allowed to be a no-op on an existing database;
+ * never for core table creation (those must fail loudly).
+ */
+async function runOptionalStatement(
+  client: PoolClient,
+  label: string,
+  statement: string,
+  params?: unknown[]
+): Promise<boolean> {
+  const savepoint = `ambua_optional_${(savepointSeq += 1)}`;
+  try {
+    await client.query(`SAVEPOINT ${savepoint}`);
+  } catch (error) {
+    // If we cannot even open a savepoint the transaction is already unusable —
+    // surface it instead of pretending the statement was skipped.
+    throw error;
+  }
+
+  try {
+    await client.query(statement, params as never[] | undefined);
+    await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+    return true;
+  } catch (error) {
+    await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`).catch(() => undefined);
+    await client.query(`RELEASE SAVEPOINT ${savepoint}`).catch(() => undefined);
+    console.warn(
+      `[Ambua Nest Bootstrap] Skipped optional step (${label}); transaction kept alive:`,
+      `${describeStatement(statement)} →`,
+      error instanceof Error ? error.message : error
+    );
+    return false;
+  }
+}
+
+/**
+ * Same savepoint protection, for an optional read (e.g. a pre-flight duplicate
+ * scan). Returns null when the query could not run, so the caller can pick a
+ * safe branch without ever leaving the transaction aborted.
+ */
+async function runOptionalSelect<T extends Record<string, unknown>>(
+  client: PoolClient,
+  label: string,
+  statement: string
+): Promise<T[] | null> {
+  const savepoint = `ambua_optional_${(savepointSeq += 1)}`;
+  await client.query(`SAVEPOINT ${savepoint}`);
+  try {
+    const result = await client.query(statement);
+    await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+    return result.rows as T[];
+  } catch (error) {
+    await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`).catch(() => undefined);
+    await client.query(`RELEASE SAVEPOINT ${savepoint}`).catch(() => undefined);
+    console.warn(
+      `[Ambua Nest Bootstrap] Optional check failed (${label}); transaction kept alive:`,
+      error instanceof Error ? error.message : error
+    );
+    return null;
+  }
+}
+
+/**
+ * The whole schema lives in ONE transaction.
+ *
+ * RULE: every statement that is allowed to be a no-op on an already-migrated
+ * database must go through `runOptionalStatement()` / `runOptionalSelect()`.
+ * A raw `try { client.query(...) } catch {}` is a bug here: PostgreSQL aborts
+ * the transaction on the failed statement, so the catch leaves the connection
+ * in `25P02 current transaction is aborted` and every later statement fails,
+ * leaving the app on the "Bootstrapping PostgreSQL tables…" screen.
+ * Core `CREATE TABLE` statements stay direct so a genuine failure is loud.
+ */
 async function runSchemaMigrations(): Promise<void> {
   const client = await pool.connect();
   try {
@@ -745,21 +841,38 @@ async function runSchemaMigrations(): Promise<void> {
 
     // Admission control: the application validates dates, but a legacy row
     // must never be able to store a vacate date before its issue date.
-    try {
-      await client.query(`
-        ALTER TABLE eviction_notices
-        DROP CONSTRAINT IF EXISTS chk_eviction_notice_window
-      `);
-      await client.query(`
-        ALTER TABLE eviction_notices
-        ADD CONSTRAINT chk_eviction_notice_days CHECK (notice_days BETWEEN 0 AND 365)
-      `);
-    } catch (err) {
-      console.warn(
-        "[Ambua Nest Bootstrap] Could not add eviction notice check constraint:",
-        err instanceof Error ? err.message : err
-      );
-    }
+    //
+    // Both statements are idempotent:
+    //   • DROP … IF EXISTS is already a no-op when the legacy constraint is gone
+    //   • the ADD is guarded by pg_constraint, so re-running bootstrap on a
+    //     database that already has chk_eviction_notice_days cannot raise 42710
+    // Each also runs inside a savepoint (runOptionalStatement) so even a
+    // genuinely unexpected failure cannot abort the bootstrap transaction.
+    await runOptionalStatement(
+      client,
+      "drop legacy eviction window constraint",
+      `ALTER TABLE eviction_notices DROP CONSTRAINT IF EXISTS chk_eviction_notice_window`
+    );
+
+    await runOptionalStatement(
+      client,
+      "eviction notice days check constraint",
+      `
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conname = 'chk_eviction_notice_days'
+              AND conrelid = 'eviction_notices'::regclass
+          ) THEN
+            ALTER TABLE eviction_notices
+              ADD CONSTRAINT chk_eviction_notice_days
+              CHECK (notice_days BETWEEN 0 AND 365);
+          END IF;
+        END
+        $$;
+      `
+    );
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS whatsapp_messages (
@@ -1022,8 +1135,20 @@ async function runSchemaMigrations(): Promise<void> {
       `CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at)`,
     ];
 
+    // Indexes are performance (and, for the unique ones, extra safety) — they
+    // are never worth taking the deployment down for. Each runs in its own
+    // savepoint: a duplicate-key/unsupported-index error is logged and skipped
+    // instead of poisoning the transaction (25P02) and blocking every table.
+    let skippedIndexes = 0;
     for (const idx of indexStatements) {
-      await client.query(idx);
+      const ok = await runOptionalStatement(client, "index", idx);
+      if (!ok) skippedIndexes += 1;
+    }
+    if (skippedIndexes > 0) {
+      console.warn(
+        `[Ambua Nest Bootstrap] ${skippedIndexes} index statement(s) were skipped; ` +
+          "queries still work, duplicate protection stays at application level."
+      );
     }
 
     /**
@@ -1034,32 +1159,34 @@ async function runSchemaMigrations(): Promise<void> {
      * when the existing rows allow it. Nothing is deleted: if duplicates are
      * found we log them and leave the application-level dedup in charge.
      */
-    try {
-      const dupes = await client.query(`
+    const dupes = await runOptionalSelect<{ n: number; mpesa_code: string }>(
+      client,
+      "payments duplicate M-Pesa scan",
+      `
         SELECT agency_id, mpesa_code, COUNT(*)::int AS n
         FROM payments
         WHERE mpesa_code <> ''
         GROUP BY agency_id, mpesa_code
         HAVING COUNT(*) > 1
         LIMIT 5
-      `);
-      if (dupes.rowCount && dupes.rowCount > 0) {
-        console.warn(
-          "[Ambua Nest Bootstrap] Existing duplicate M-Pesa codes found in payments; " +
-            "unique ledger index skipped (application-level dedup stays active):",
-          dupes.rows
-        );
-      } else {
-        await client.query(`
+      `
+    );
+
+    if (dupes && dupes.length > 0) {
+      console.warn(
+        "[Ambua Nest Bootstrap] Existing duplicate M-Pesa codes found in payments; " +
+          "unique ledger index skipped (application-level dedup stays active):",
+        dupes
+      );
+    } else {
+      await runOptionalStatement(
+        client,
+        "payments mpesa_code unique index",
+        `
           CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_agency_mpesa_code
           ON payments(agency_id, mpesa_code)
           WHERE mpesa_code <> ''
-        `);
-      }
-    } catch (err) {
-      console.warn(
-        "[Ambua Nest Bootstrap] Could not create payments mpesa_code unique index:",
-        err instanceof Error ? err.message : err
+        `
       );
     }
 
@@ -1689,11 +1816,15 @@ async function runSchemaMigrations(): Promise<void> {
       $$ LANGUAGE plpgsql;
     `);
 
-    await client.query(`
+    await runOptionalStatement(
+      client,
+      "trg_agreements_immutable",
+      `
       CREATE TRIGGER trg_agreements_immutable
       BEFORE UPDATE OR DELETE ON agreements
       FOR EACH ROW EXECUTE FUNCTION ambua_enforce_agreement_immutability();
-    `);
+    `
+    );
 
     await client.query(`
       CREATE OR REPLACE FUNCTION ambua_enforce_inspection_photo_immutability()
@@ -1715,11 +1846,15 @@ async function runSchemaMigrations(): Promise<void> {
       $$ LANGUAGE plpgsql;
     `);
 
-    await client.query(`
+    await runOptionalStatement(
+      client,
+      "trg_inspection_photos_immutable",
+      `
       CREATE TRIGGER trg_inspection_photos_immutable
       BEFORE UPDATE OR DELETE ON inspection_photos
       FOR EACH ROW EXECUTE FUNCTION ambua_enforce_inspection_photo_immutability();
-    `);
+    `
+    );
 
     await client.query(`
       CREATE OR REPLACE FUNCTION ambua_enforce_house_inspection_immutability()
@@ -1756,11 +1891,15 @@ async function runSchemaMigrations(): Promise<void> {
       $$ LANGUAGE plpgsql;
     `);
 
-    await client.query(`
+    await runOptionalStatement(
+      client,
+      "trg_house_inspections_immutable",
+      `
       CREATE TRIGGER trg_house_inspections_immutable
       BEFORE UPDATE OR DELETE ON house_inspections
       FOR EACH ROW EXECUTE FUNCTION ambua_enforce_house_inspection_immutability();
-    `);
+    `
+    );
 
     await client.query("COMMIT");
     globalForBootstrap.__ambuaNestDbReady = true;
@@ -1782,14 +1921,48 @@ export async function ensureDatabaseReady(force = false): Promise<void> {
     return globalForBootstrap.__ambuaNestDbReadyPromise;
   }
 
-  const promise = runSchemaMigrations().catch((err) => {
-    globalForBootstrap.__ambuaNestDbReadyPromise = undefined;
-    globalForBootstrap.__ambuaNestDbReady = false;
-    throw err;
-  });
+  const promise = runSchemaMigrations()
+    .catch(async (err: unknown) => {
+      // Render restarts and failovers can drop the very first connection. One
+      // short retry turns that into a normal cold start instead of a stuck
+      // "Bootstrapping…" screen.
+      if (isTransientDatabaseError(err)) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        await runSchemaMigrations();
+        return;
+      }
+      throw err;
+    })
+    .catch((err) => {
+      globalForBootstrap.__ambuaNestDbReadyPromise = undefined;
+      globalForBootstrap.__ambuaNestDbReady = false;
+      throw err;
+    });
 
   globalForBootstrap.__ambuaNestDbReadyPromise = promise;
   return promise;
+}
+
+/**
+ * Connection-level failures worth retrying once (Render restarts, failovers,
+ * "the database system is starting up"). DDL/logic errors are never retried.
+ */
+function isTransientDatabaseError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const errObj = error as { code?: string; cause?: { code?: string } };
+  const code = errObj.code ?? errObj.cause?.code ?? "";
+  return (
+    code === "ECONNREFUSED" ||
+    code === "ETIMEDOUT" ||
+    code === "ENOTFOUND" ||
+    code === "ECONNRESET" ||
+    code === "57P01" || // admin shutdown
+    code === "57P02" || // crash shutdown
+    code === "57P03" || // cannot connect now (starting up)
+    code === "08000" ||
+    code === "08003" ||
+    code === "08006"
+  );
 }
 
 function isSchemaMissingError(error: unknown): boolean {

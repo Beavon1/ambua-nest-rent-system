@@ -152,7 +152,12 @@ export async function PATCH(
           fullName: parsed.data.fullName ?? target.fullName,
           phone: parsed.data.phone ?? target.phone,
           ...(parsed.data.password
-            ? { passwordHash: hashPassword(parsed.data.password) }
+            ? {
+                passwordHash: hashPassword(parsed.data.password),
+                // A CEO-issued password is always temporary: the staff member
+                // replaces it at /settings/account after signing in.
+                mustChangePassword: true,
+              }
             : {}),
           updatedAt: new Date(),
         })

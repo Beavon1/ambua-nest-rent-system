@@ -72,6 +72,8 @@ export interface Agency {
   agentSignatureTitle: string;
   agentSignatureUrl: string;
   whatsappAutoSend: boolean;
+  /** Print `Approved by <reviewer>` on A4 / 80mm receipts (default false). */
+  showApprovalStampOnReceipts: boolean;
   // Multi-Tenant SaaS / White-Label fields
   planTier: string;
   subscriptionStatus: string;
@@ -101,6 +103,8 @@ export interface AgencyStaffItem {
   role: StaffRole;
   roleLabel: string;
   status: "active" | "suspended";
+  /** TRUE while the account still uses the temporary password the CEO issued. */
+  mustChangePassword: boolean;
   createdByName: string;
   createdAt: string;
   lastLoginAt: string;
@@ -689,6 +693,8 @@ export interface WorkspacePayload {
   staffRoleLabel: string;
   staffUserId: string;
   staffName: string;
+  /** TRUE when this staff login still needs to replace its temporary password. */
+  staffMustChangePassword: boolean;
   /** Team directory (CEO + managers see the roster; agents see themselves). */
   staffUsers: AgencyStaffItem[];
   /** Maker-Checker queue, newest first. */

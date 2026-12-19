@@ -57,5 +57,10 @@ export async function loadPortalWorkspace(
     caretakerName: session.caretakerName,
     tenantId: session.tenantId,
     actorName: session.actorName,
+    // Staff identity must survive into the server-rendered payload: without it
+    // the first paint treats every staff login as the agency owner (owner-only
+    // UI, full roster, unrestricted plots) until the client refetches.
+    staffUserId: session.userId,
+    staffRole: session.staffRole,
   });
 }

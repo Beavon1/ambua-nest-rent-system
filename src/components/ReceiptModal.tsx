@@ -162,6 +162,14 @@ function ReceiptModalInner({
       ? totalPaidInPeriod - expectedForPeriod
       : 0;
 
+  /**
+   * Configurable approval stamp (Agency Settings). Default off so tenant slips
+   * stay clean; when on, both the A4 sheet and the 80mm roll print the reviewer
+   * who approved the Maker-Checker submission.
+   */
+  const showApprovalStamp = agency.showApprovalStampOnReceipts === true;
+  const reviewerName = (payment.approvedByName || "").trim();
+
   const brandName = agency.displayName
     ? `${agency.name} (${agency.displayName})`
     : agency.name;
@@ -365,6 +373,11 @@ ${agency.receiptThankYouNote}
       </div>
 
       <div class="note">${agency.receiptThankYouNote}</div>
+      ${
+        showApprovalStamp && reviewerName
+          ? `<div style="margin-top:12px;border:1px solid #a7f3d0;background:#ecfdf5;border-radius:10px;padding:8px 12px;display:flex;justify-content:space-between;gap:12px;font-size:12px;"><span style="font-weight:900;color:#065f46;text-transform:uppercase;letter-spacing:1.4px;">Approved by</span><strong>${reviewerName}</strong></div>`
+          : ""
+      }
 
       <div class="footer">
         <div>
@@ -773,6 +786,16 @@ ${agency.receiptThankYouNote}
                 Appreciation Note
               </p>
               <p className="mt-0.5 font-medium">{agency.receiptThankYouNote}</p>
+            </div>
+          )}
+
+          {/* Configurable approval stamp — A4 sheet and 80mm roll alike */}
+          {showApprovalStamp && reviewerName && (
+            <div className="relative z-20 mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300/80 bg-emerald-50/70 px-4 py-2">
+              <p className="text-[10px] font-extrabold tracking-wider text-emerald-900 uppercase">
+                Approved by
+              </p>
+              <p className="text-xs font-extrabold text-slate-900">{reviewerName}</p>
             </div>
           )}
 

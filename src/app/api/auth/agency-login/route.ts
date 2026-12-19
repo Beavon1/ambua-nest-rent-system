@@ -195,6 +195,11 @@ export async function POST(request: NextRequest) {
             staffRole,
             staffRoleLabel: STAFF_ROLE_LABELS[staffRole],
             staffName: staffUser.fullName,
+            /**
+             * Temporary-password hand-off: the member goes straight to
+             * /settings/account to set a private password before the console.
+             */
+            mustChangePassword: Boolean(staffUser.mustChangePassword),
             agency: {
               id: staffAgency.id,
               name: staffAgency.name,
@@ -209,7 +214,9 @@ export async function POST(request: NextRequest) {
               writeAllowed: staffEvaluation.writeAllowed,
               message: staffEvaluation.message,
             },
-            redirectTo: "/dashboard",
+            redirectTo: staffUser.mustChangePassword
+              ? "/settings/account"
+              : "/dashboard",
           },
           { headers: { "Cache-Control": "no-store" } }
         ),

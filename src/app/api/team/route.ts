@@ -33,6 +33,12 @@ const createStaffSchema = z.object({
   phone: z.string().trim().max(40).optional().default(""),
   role: z.enum(["agency_owner", "office_manager", "field_agent"]),
   password: z.string().max(200),
+  /**
+   * TRUE (default) issues a temporary password: the staff member must replace
+   * it at /settings/account before doing anything else. The CEO can opt out for
+   * hand-delivered credentials.
+   */
+  mustChangePassword: z.boolean().optional().default(true),
 });
 
 function toStaffItem(
@@ -49,6 +55,7 @@ function toStaffItem(
     role,
     roleLabel: STAFF_ROLE_LABELS[role],
     status: row.status === "suspended" ? "suspended" : "active",
+    mustChangePassword: Boolean(row.mustChangePassword),
     createdByName: row.createdByName || "",
     createdAt: row.createdAt.toISOString(),
     lastLoginAt: row.lastLoginAt ? row.lastLoginAt.toISOString() : "",
@@ -187,6 +194,7 @@ export async function POST(request: NextRequest) {
           role: staffRole,
           passwordHash: hashPassword(parsed.data.password),
           status: "active",
+          mustChangePassword: parsed.data.mustChangePassword,
           createdByUserId: actor.userId || "",
           createdByName: actor.actorName || "Agency owner",
           createdAt: now,
@@ -201,7 +209,12 @@ export async function POST(request: NextRequest) {
         entityType: "agency_user",
         entityId: created.id,
         summary: `${actor.actorName || "Agency owner"} created a ${STAFF_ROLE_LABELS[staffRole]} login for ${created.fullName} (${created.email}).`,
-        after: { role: staffRole, email: created.email, status: "active" },
+        after: {
+          role: staffRole,
+          email: created.email,
+          status: "active",
+          mustChangePassword: parsed.data.mustChangePassword,
+        },
       });
 
       return { staff: toStaffItem(created, actor.userId) };

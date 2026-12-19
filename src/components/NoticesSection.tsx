@@ -30,6 +30,7 @@ import {
 } from "@/lib/format";
 import { BrandLogo } from "./BrandLogo";
 import { OfficialStamp } from "./OfficialStamp";
+import { ComplianceFooter } from "./ComplianceFooter";
 
 interface NoticesSectionProps {
   agency: Agency;
@@ -562,6 +563,9 @@ export function NoticesSection({
                     <p className="text-[11px] text-slate-500">
                       {agency.address} · {agency.phone}
                     </p>
+                    <p className="text-[11px] text-slate-500">
+                      {agency.email || "eldorethousefinder.helpdesk@gmail.com"}
+                    </p>
                   </div>
                 </div>
                 <div className="text-left sm:text-right">
@@ -574,6 +578,13 @@ export function NoticesSection({
                   <p className="text-xs text-slate-500">
                     Effective Vacate:{" "}
                     <strong>{formatShortDate(viewingNotice.vacateDate)}</strong>
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Notice Date:{" "}
+                    <strong>{formatShortDate(viewingNotice.noticeDate)}</strong>
+                  </p>
+                  <p className="num text-[11px] text-slate-500">
+                    Ref: NTV-{(viewingNotice.plotName || "PLOT").toString().replace(/[^A-Za-z0-9]/g, "").slice(0, 8).toUpperCase()}-{viewingNotice.unitNumber.replace(/[^A-Za-z0-9]/g, "")}
                   </p>
                 </div>
               </div>
@@ -625,6 +636,8 @@ export function NoticesSection({
                   compact
                 />
               </div>
+
+              <ComplianceFooter agency={agency} />
             </div>
           </div>
         </div>

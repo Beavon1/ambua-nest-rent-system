@@ -279,6 +279,62 @@ Schema files live in `drizzle/` (baseline + idempotent sprint delta); see
 Nothing existing was altered: no column renames, no drops, no destructive resets.
 Existing data keeps working, and existing deployments simply gain login capability.
 
+## Design system, portals & print
+
+All presentation tokens live in `src/app/globals.css` (`@theme`), so components
+use named utilities instead of hard-coded hex values.
+
+| Token | Value | Used for |
+| --- | --- | --- |
+| `forest` | `#143628` | sidebar, primary CTA, statement headers |
+| `accent` | `#1E6B4B` | active nav pill, hover state of the primary CTA |
+| `canvas` | `#F7F6F2` | page background |
+| `card` | `#FFFFFF` | cards and sheets |
+| `group` | `#F1EFEA` | group/table headers, inert chips |
+| `hairline` / `hairline-strong` | `#E5E2DC` / `#D6D2C9` | borders and rules |
+| `collected` | `#047857` | paid / collected amounts |
+| `arrears` | `#B45309` | arrears, partial payments, "unpaid" states |
+| `gold` | `#9A6B1E` | management commission, collection-rate rail |
+
+Utilities: `.num` (tabular figures for KES amounts, percentages, unit counts,
+phone numbers and M-Pesa codes), `.tap-target` (44px minimum hit area on the
+mobile portals), `.nav-section-label` (sidebar group captions),
+`.ledger-group-row` (sticky ledger group tint), `.no-print`, `.printable-sheet`,
+`.thermal-receipt`.
+
+**Plot names are display-only title-cased.** `formatPlotName()` /
+`toDisplayTitleCase()` in `src/lib/format.ts` turn `BENOM CHINESE`,
+`Benom kokwas` and `Benom langas kisumu ndogo` into `Benom Chinese`,
+`Benom Kokwas` and `Benom Langas Kisumu Ndogo` in headers, filter cards,
+ledger groups, portals, receipts and statements. The raw database value is
+never modified — it still drives ids, search, M-Pesa matching and exports.
+
+### Console layout
+
+- One primary CTA in the top bar — **+ Record Payment**. Plot, tenant, vacant
+  unit and M-Pesa paste live in the compact **+ Quick Add** menu.
+- Admin / Caretaker / Landlord / Tenant are a single segmented pill switcher.
+- Sidebar navigation is grouped: *Operations*, *Payments & Arrears*,
+  *Notices & Field*, *Agency & System*.
+- KPI cards carry a 4px semantic top border; plot filter cards carry a 4px
+  collection rail along the bottom edge.
+- Ledger rows: tinted plot group headers, taller rows, `+ Add phone` inline
+  trigger for missing numbers, and `Pay` only on unpaid/partial units — paid
+  units offer a secondary `Receipt` action instead.
+
+### Printing
+
+| Document | Layout |
+| --- | --- |
+| `ReceiptModal` | toggle **A4** (full branded receipt) or **80mm thermal**; thermal is monochrome, fill-free, dashed rules, no watermark |
+| `LandlordStatementModal` | A4: letterhead, totals, **Commission vs. Net Landlord Payout** box, itemised unit table with M-Pesa refs, signature + stamp |
+| `NoticesSection`, `ManagementLetterSection`, `AgreementPrintModal` | A4: letterhead, document title, date, reference, signature/stamp, `ComplianceFooter` |
+
+Every printed document carries **AMBUA NEST REALTY** (`Eldoret House Finder`),
+Reg `BN-P7SEBWY7`, KRA PIN `A017460595Z`, `eldorethousefinder.helpdesk@gmail.com`,
+`+254 722 712 935`, the financial year end and the BRS SMS note, via
+`ComplianceFooter`. "AMA" is never printed.
+
 ## Verification
 
 See `SECURITY.md` for the full matrix (`curl` commands included).

@@ -118,6 +118,12 @@ function ReceiptModalInner({
   );
   const [sendingWa, setSendingWa] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
+  /**
+   * Print format. `a4` is the full branded receipt; `thermal` is the 80mm
+   * counter-roll layout (monochrome, no fills, dashed rules) for the receipt
+   * printer next to the till.
+   */
+  const [printFormat, setPrintFormat] = useState<"a4" | "thermal">("a4");
 
   useEffect(() => {
     const cleanup = () => document.body.classList.remove("printing-document");
@@ -416,6 +422,35 @@ ${agency.receiptThankYouNote}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Receipt format: full A4 document or 80mm thermal roll */}
+            <div
+              className="inline-flex items-center rounded-full border border-hairline bg-group p-0.5 text-[11px] font-bold"
+              role="tablist"
+              aria-label="Receipt print format"
+            >
+              {(
+                [
+                  { id: "a4" as const, label: "A4" },
+                  { id: "thermal" as const, label: "80mm thermal" },
+                ] as const
+              ).map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={printFormat === option.id}
+                  onClick={() => setPrintFormat(option.id)}
+                  className={`rounded-full px-2.5 py-1 transition ${
+                    printFormat === option.id
+                      ? "bg-forest text-white shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+
             {tenant && onOpenThankYou && (
               <button
                 type="button"
@@ -440,7 +475,7 @@ ${agency.receiptThankYouNote}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#047857]"
             >
               <Printer className="h-3.5 w-3.5" />
-              Print / PDF
+              {printFormat === "thermal" ? "Print 80mm" : "Print / PDF"}
             </button>
             <button
               type="button"
@@ -513,11 +548,15 @@ ${agency.receiptThankYouNote}
         </div>
 
         {/* Printable Receipt Body */}
-        <div className="printable-sheet relative overflow-hidden bg-white p-6 sm:p-8">
+        <div
+          className={`printable-sheet relative overflow-hidden bg-white p-6 sm:p-8 ${
+            printFormat === "thermal" ? "thermal-receipt" : ""
+          }`}
+        >
           {/* Centered Subtle Background Agency Logo Watermark (8% opacity, print-safe) */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center select-none"
+            className="thermal-hide pointer-events-none absolute inset-0 z-0 flex items-center justify-center select-none"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -528,7 +567,7 @@ ${agency.receiptThankYouNote}
           </div>
 
           {stampPos === "center-watermark" && (
-            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center opacity-35">
+            <div className="thermal-hide pointer-events-none absolute inset-0 z-10 flex items-center justify-center opacity-35">
               <OfficialStamp
                 config={agency}
                 dateText={formatShortDate(payment.paymentDate)}
@@ -539,7 +578,9 @@ ${agency.receiptThankYouNote}
           {/* Header */}
           <div className="relative z-20 flex flex-col justify-between gap-4 border-b-2 border-[#064E3B] pb-5 sm:flex-row sm:items-start">
             <div className="flex items-center gap-3.5">
-              <BrandLogo agency={agency} baseSizePx={52} />
+              <span className="thermal-hide">
+                <BrandLogo agency={agency} baseSizePx={52} />
+              </span>
               <div>
                 <h3 className="text-xl font-extrabold tracking-tight text-[#064E3B]">
                   {agency.name}

@@ -51,8 +51,8 @@ export function PortalShell({
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC]">
-      <header className="no-print sticky top-0 z-30 border-b border-emerald-900/20 bg-[#064E3B] text-white">
+    <div className="min-h-screen bg-canvas">
+      <header className="no-print sticky top-0 z-30 border-b border-forest-deep/40 bg-forest text-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/20">
@@ -77,9 +77,9 @@ export function PortalShell({
                   <Link
                     key={link.href}
                     href={link.href}
-                    className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition ${
+                    className={`flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-bold transition ${
                       isActive
-                        ? "bg-white text-[#064E3B]"
+                        ? "bg-white text-forest"
                         : "text-emerald-100/90 hover:bg-white/10 hover:text-white"
                     }`}
                   >
@@ -111,7 +111,7 @@ export function PortalShell({
             type="button"
             aria-label="Toggle portal menu"
             onClick={() => setMenuOpen((prev) => !prev)}
-            className="rounded-lg p-2 text-emerald-100 hover:bg-white/10 md:hidden"
+            className="tap-target rounded-lg p-2 text-emerald-100 hover:bg-white/10 md:hidden"
           >
             {menuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>
@@ -128,7 +128,7 @@ export function PortalShell({
                       key={link.href}
                       href={link.href}
                       onClick={() => setMenuOpen(false)}
-                      className="flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-2 text-[11px] font-bold text-white"
+                      className="tap-target flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-2 text-[11px] font-bold text-white"
                     >
                       <Icon className="h-3.5 w-3.5" />
                       {link.label}
@@ -138,7 +138,7 @@ export function PortalShell({
               {isAdmin && (
                 <Link
                   href="/"
-                  className="flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-2 text-[11px] font-bold text-[#064E3B]"
+                  className="flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-2 text-[11px] font-bold text-forest"
                 >
                   Console
                 </Link>
@@ -146,7 +146,7 @@ export function PortalShell({
               <button
                 type="button"
                 onClick={() => void signOut()}
-                className="flex items-center gap-1.5 rounded-lg bg-rose-500/20 px-2.5 py-2 text-[11px] font-bold text-white"
+                className="tap-target flex items-center gap-1.5 rounded-lg bg-rose-500/20 px-2.5 py-2 text-[11px] font-bold text-white"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 Sign out

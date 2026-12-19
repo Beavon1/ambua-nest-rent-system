@@ -30,6 +30,7 @@ import {
   formatKES,
   formatKESDecimal,
   formatPeriodLabel,
+  formatPlotName,
   formatShortDate,
 } from "@/lib/format";
 import { OfficialStamp } from "./OfficialStamp";
@@ -254,10 +255,10 @@ export function LandlordPortalView({
               key={item.id}
               type="button"
               onClick={() => setSubTab(item.id)}
-              className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
+              className={`tap-target inline-flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
                 active
-                  ? "border-[#064E3B] bg-[#064E3B] text-white shadow-xs"
-                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  ? "border-forest bg-forest text-white shadow-xs"
+                  : "border-hairline bg-card text-slate-700 hover:bg-group"
               }`}
             >
               <Icon className="h-3.5 w-3.5" />
@@ -282,69 +283,117 @@ export function LandlordPortalView({
       {subTab === "portfolio" && (
         <>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <div className="rounded-2xl border border-hairline border-t-4 border-t-forest bg-card p-5 shadow-card">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-bold text-slate-500 uppercase">
-                  Expected Rent
+                  Gross Expected
                 </p>
-                <Wallet className="h-4 w-4 text-slate-400" />
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-forest/8 text-forest">
+                  <Wallet className="h-4 w-4" />
+                </span>
               </div>
-              <p className="font-numeric mt-2 text-2xl font-extrabold text-slate-900">
+              <p className="num mt-2 text-2xl font-extrabold text-slate-900">
                 {formatKES(summary.expected, workspace.agency.currency)}
               </p>
-              <p className="mt-2 text-xs text-slate-500">
+              <p className="num mt-2 text-xs text-slate-500">
                 {visibleTenants.filter((t) => t.status !== "vacated").length}{" "}
                 active units
               </p>
             </div>
 
-            <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-xs">
+            <div className="rounded-2xl border border-hairline border-t-4 border-t-collected bg-card p-5 shadow-card">
               <div className="flex items-center justify-between">
-                <p className="text-xs font-bold text-emerald-700 uppercase">
-                  Gross Collected
+                <p className="text-xs font-bold text-collected uppercase">
+                  Total Collected
                 </p>
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-collected-soft text-collected">
+                  <CheckCircle2 className="h-4 w-4" />
+                </span>
               </div>
-              <p className="font-numeric mt-2 text-2xl font-extrabold text-emerald-900">
+              <p className="num mt-2 text-2xl font-extrabold text-forest">
                 {formatKES(summary.collected, workspace.agency.currency)}
               </p>
-              <p className="font-numeric mt-2 text-xs font-bold text-emerald-700">
+              <p className="num mt-2 text-xs font-bold text-slate-600">
                 {summary.rate}% collected · Arrears:{" "}
-                {formatKES(summary.arrears, workspace.agency.currency)}
+                <span className="text-arrears">
+                  {formatKES(summary.arrears, workspace.agency.currency)}
+                </span>
               </p>
             </div>
 
-            <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-5 shadow-xs">
+            <div className="rounded-2xl border border-hairline border-t-4 border-t-gold bg-card p-5 shadow-card">
               <div className="flex items-center justify-between">
-                <p className="text-xs font-bold text-amber-800 uppercase">
+                <p className="text-xs font-bold text-gold uppercase">
                   Management Commission
                 </p>
-                <Percent className="h-4 w-4 text-amber-700" />
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gold-soft text-gold">
+                  <Percent className="h-4 w-4" />
+                </span>
               </div>
-              <p className="font-numeric mt-2 text-2xl font-extrabold text-amber-900">
+              <p className="num mt-2 text-2xl font-extrabold text-gold">
                 {formatKESDecimal(
                   summary.commission,
                   workspace.agency.currency
                 )}
               </p>
-              <p className="mt-2 text-xs text-amber-800/80">
-                Managed by {workspace.agency.name}
+              <p className="mt-2 text-xs text-slate-500">
+                {(selectedLandlord || "Portfolio") +
+                  " · " +
+                  (workspace.agency.defaultCommissionRate ?? 5)}
+                % fee · managed by {workspace.agency.name}
               </p>
             </div>
 
-            <div className="rounded-2xl border-2 border-[#064E3B] bg-[#064E3B] p-5 text-white shadow-xs">
+            <div className="rounded-2xl border border-forest border-t-4 border-t-gold bg-forest p-5 text-white shadow-card">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-bold text-emerald-200 uppercase">
-                  Net Landlord Payout
+                  Net Remittance to Landlord
                 </p>
-                <ArrowUpRight className="h-4 w-4 text-amber-300" />
+                <ArrowUpRight className="h-4 w-4 text-gold" />
               </div>
-              <p className="font-numeric mt-2 text-2xl font-extrabold">
+              <p className="num mt-2 text-2xl font-extrabold">
                 {formatKESDecimal(summary.netPayout, workspace.agency.currency)}
               </p>
               <p className="mt-2 text-xs text-emerald-200">
                 Payable for {formatPeriodLabel(billingPeriod)}
               </p>
+            </div>
+          </div>
+
+          {/* Commission vs net payout — the owner's bottom line, in one bar */}
+          <div className="rounded-2xl border border-hairline bg-card p-4 shadow-card">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <p className="font-bold text-slate-700">
+                Collected {formatKES(summary.collected, workspace.agency.currency)}
+              </p>
+              <div className="flex items-center gap-3 text-[11px] font-semibold">
+                <span className="inline-flex items-center gap-1 text-gold">
+                  <span className="h-2 w-2 rounded-full bg-gold" />
+                  Commission{" "}
+                  {formatKESDecimal(summary.commission, workspace.agency.currency)}
+                </span>
+                <span className="inline-flex items-center gap-1 text-forest">
+                  <span className="h-2 w-2 rounded-full bg-forest" />
+                  Net{" "}
+                  {formatKESDecimal(summary.netPayout, workspace.agency.currency)}
+                </span>
+              </div>
+            </div>
+            <div className="mt-2 flex h-2.5 w-full overflow-hidden rounded-full bg-hairline">
+              <span
+                className="h-full bg-gold"
+                style={{
+                  width: `${
+                    summary.collected > 0
+                      ? Math.min(
+                          100,
+                          (summary.commission / summary.collected) * 100
+                        )
+                      : 0
+                  }%`,
+                }}
+              />
+              <span className="h-full flex-1 bg-forest" />
             </div>
           </div>
 
@@ -363,7 +412,7 @@ export function LandlordPortalView({
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <h3 className="text-base font-extrabold text-slate-900">
-                          {plot.name}
+                          {formatPlotName(plot.name)}
                         </h3>
                         <p className="text-xs text-slate-500">
                           {plot.location}
@@ -429,13 +478,65 @@ export function LandlordPortalView({
                     </div>
                   </div>
 
+                  {/* Itemised units with M-Pesa references */}
+                  <div className="mt-3 overflow-hidden rounded-xl border border-hairline">
+                    <div className="flex items-center justify-between bg-group px-3 py-1.5 text-[10px] font-bold tracking-wider text-slate-500 uppercase">
+                      <span>Unit · Tenant</span>
+                      <span>Paid · M-Pesa ref</span>
+                    </div>
+                    <div className="divide-y divide-hairline">
+                      {visibleTenants.filter((t) => t.plotId === plot.id)
+                        .length === 0 ? (
+                        <p className="px-3 py-2.5 text-[11px] text-slate-400">
+                          No units recorded for this plot.
+                        </p>
+                      ) : (
+                        visibleTenants
+                          .filter((t) => t.plotId === plot.id)
+                          .map((t) => (
+                            <div
+                              key={t.id}
+                              className="flex items-center justify-between gap-2 px-3 py-2 text-[11px]"
+                            >
+                              <span className="min-w-0 truncate">
+                                <span className="num font-bold text-forest">
+                                  {t.unitNumber}
+                                </span>
+                                <span className="text-slate-500">
+                                  {" "}
+                                  · {t.fullName}
+                                </span>
+                              </span>
+                              <span className="num shrink-0 text-right">
+                                <span
+                                  className={
+                                    t.balanceForPeriod > 0
+                                      ? "font-bold text-arrears"
+                                      : "font-bold text-collected"
+                                  }
+                                >
+                                  {formatKES(
+                                    t.paidForPeriod,
+                                    workspace.agency.currency
+                                  )}
+                                </span>
+                                <span className="ml-1 text-[10px] text-slate-400">
+                                  {t.lastMpesaCode || "—"}
+                                </span>
+                              </span>
+                            </div>
+                          ))
+                      )}
+                    </div>
+                  </div>
+
                   <button
                     type="button"
                     onClick={() => onOpenStatement(plot)}
-                    className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-[#047857]"
+                    className="tap-target mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-xs font-bold text-white transition hover:bg-accent"
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    View Stamped Statement
+                    Print / Save Statement
                   </button>
                 </div>
               );
@@ -464,7 +565,7 @@ export function LandlordPortalView({
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="rounded-md bg-emerald-100 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-900">
-                          {rem.plotName}
+                          {formatPlotName(rem.plotName)}
                         </span>
                         <span className="text-xs font-bold text-slate-700">
                           {formatPeriodLabel(rem.billingPeriod)}
@@ -549,7 +650,7 @@ export function LandlordPortalView({
                             {t.unitNumber}
                           </span>
                           <p className="mt-0.5 text-[11px] text-slate-500">
-                            {t.plotName}
+                            {formatPlotName(t.plotName)}
                           </p>
                         </td>
                         <td className="px-4 py-3">
@@ -701,7 +802,7 @@ export function LandlordPortalView({
                       <span className="font-bold text-slate-900">
                         {agr.tenantName}
                       </span>
-                      <span className="text-emerald-800">· {agr.plotName}</span>
+                      <span className="text-emerald-800">· {formatPlotName(agr.plotName)}</span>
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
                           readyForLandlord

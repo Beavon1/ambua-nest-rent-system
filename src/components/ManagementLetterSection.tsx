@@ -28,6 +28,7 @@ import {
 } from "@/lib/format";
 import { BrandLogo } from "./BrandLogo";
 import { OfficialStamp } from "./OfficialStamp";
+import { ComplianceFooter } from "./ComplianceFooter";
 import { AgentSignature } from "./AgentSignature";
 
 interface ManagementLetterSectionProps {
@@ -609,11 +610,14 @@ export function ManagementLetterSection({
                     <p className="text-[11px] text-slate-500">
                       {agency.address}
                     </p>
-                    <p className="font-numeric text-[11px] text-slate-600">
+                    <p className="num text-[11px] text-slate-600">
                       {agency.phone}
                       {agency.secondaryPhone
                         ? ` · ${agency.secondaryPhone}`
                         : ""}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {agency.email || "eldorethousefinder.helpdesk@gmail.com"}
                     </p>
                   </div>
                 </div>
@@ -624,8 +628,20 @@ export function ManagementLetterSection({
                   <p className="mt-1.5 text-xs font-bold text-slate-800">
                     {propertyName || "Property Mandate"}
                   </p>
-                  <p className="font-numeric text-[11px] text-emerald-800">
+                  <p className="num text-[11px] text-emerald-800">
                     Proposed Fee: {commissionRate || 5}% · {unitCount || 0} units
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Date: {formatShortDate(getTodayISO())}
+                  </p>
+                  <p className="num text-[11px] text-slate-500">
+                    Ref: MGT-
+                    {(propertyName || "PROPERTY")
+                      .toString()
+                      .replace(/[^A-Za-z0-9]/g, "")
+                      .slice(0, 8)
+                      .toUpperCase()}
+                    -{getTodayISO().replace(/-/g, "").slice(2)}
                   </p>
                 </div>
               </div>
@@ -649,11 +665,10 @@ export function ManagementLetterSection({
                 />
               </div>
 
-              {agency.showPoweredBy && (
-                <p className="pt-2 text-center text-[10px] font-semibold text-slate-400">
-                  Powered by Ambua Nest Realty
-                </p>
-              )}
+              <ComplianceFooter
+                agency={agency}
+                showPoweredBy={Boolean(agency.showPoweredBy)}
+              />
             </div>
           </div>
         </div>

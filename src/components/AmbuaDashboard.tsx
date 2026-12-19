@@ -44,6 +44,8 @@ import {
   Bot,
   ShieldAlert,
   History,
+  Gavel,
+  Droplets,
 } from "lucide-react";
 import type {
   Agency,
@@ -97,6 +99,13 @@ import { MpesaPasteCard } from "./MpesaPasteCard";
 import { BankMessagesSection } from "./BankMessagesSection";
 import { WorkspaceSaasModal } from "./WorkspaceSaasModal";
 import { BrandLogo } from "./BrandLogo";
+import { EvictionNoticesTab } from "./EvictionNoticesTab";
+import {
+  BulkWaterRemindersPanel,
+  WaterBillButton,
+  WaterBillingModal,
+  type WaterTenantSummary,
+} from "./WaterBillingQuickActions";
 import { OfficialStamp } from "./OfficialStamp";
 
 type ActiveTab =
@@ -107,6 +116,8 @@ type ActiveTab =
   | "agreements"
   | "inspections"
   | "notices"
+  | "evictions"
+  | "water"
   | "reminders"
   | "bank"
   | "letters"
@@ -196,6 +207,7 @@ export function AmbuaDashboard({
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
 
   // Tenant Messaging & Reminders Drawer
+  const [waterTarget, setWaterTarget] = useState<WaterTenantSummary | null>(null);
   const [messagingTarget, setMessagingTarget] = useState<{
     tenant: TenantLedgerItem;
     mode: "reminder" | "thank_you" | "custom";
@@ -1055,6 +1067,23 @@ export function AmbuaDashboard({
     workspace?.mpesaSubmissions.filter((s) => s.status === "pending_approval")
       .length ?? 0;
 
+  /** Tenants shaped for the water module (row badges, drawer, bulk panel). */
+  const waterTenants = useMemo<WaterTenantSummary[]>(
+    () =>
+      (workspace?.tenants ?? []).map((t) => ({
+        id: t.id,
+        fullName: t.fullName,
+        unitNumber: t.unitNumber,
+        plotId: t.plotId,
+        plotName: t.plotName,
+        phone: t.phone,
+        status: t.status,
+        currentWaterBill: t.currentWaterBill,
+        waterArrears: t.waterArrears,
+      })),
+    [workspace?.tenants]
+  );
+
   const navItems: {
     id: ActiveTab;
     label: string;
@@ -1121,6 +1150,20 @@ export function AmbuaDashboard({
       shortLabel: "Notices",
       icon: FileSignature,
       badge: workspace?.notices.length || undefined,
+    },
+    {
+      id: "evictions",
+      label: "Eviction / Notice to Vacate",
+      shortLabel: "Evictions",
+      icon: Gavel,
+    },
+    {
+      id: "water",
+      label: "Water Bills & Arrears",
+      shortLabel: "Water",
+      icon: Droplets,
+      badge: waterTenants.filter((t) => t.waterArrears + t.currentWaterBill > 0)
+        .length || undefined,
     },
     {
       id: "reminders",
@@ -3035,6 +3078,20 @@ export function AmbuaDashboard({
                                   </td>
                                   <td className="px-5 py-3 text-right">
                                     <div className="inline-flex items-center gap-1.5">
+                                      <WaterBillButton
+                                        tenant={{
+                                          id: t.id,
+                                          fullName: t.fullName,
+                                          unitNumber: t.unitNumber,
+                                          plotId: t.plotId,
+                                          plotName: t.plotName,
+                                          phone: t.phone,
+                                          status: t.status,
+                                          currentWaterBill: t.currentWaterBill,
+                                          waterArrears: t.waterArrears,
+                                        }}
+                                        onOpen={setWaterTarget}
+                                      />
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -3319,6 +3376,119 @@ export function AmbuaDashboard({
                   />
                 )}
 
+                {/* ---------- TAB 6b: EVICTION / NOTICE TO VACATE ---------- */}
+                {activeTab === "evictions" && (
+                  <EvictionNoticesTab
+                    tenants={workspace.tenants.map((t) => ({
+                      id: t.id,
+                      fullName: t.fullName,
+                      unitNumber: t.unitNumber,
+                      plotId: t.plotId,
+                      plotName: t.plotName,
+                      phone: t.phone,
+                      status: t.status,
+                      monthlyRent: t.monthlyRent,
+                      arrearsBroughtForward: t.arrearsBroughtForward,
+                      balanceForPeriod: t.balanceForPeriod,
+                      waterArrears: t.waterArrears,
+                    }))}
+                    agency={{
+                      name: workspace.agency.name,
+                      displayName: workspace.agency.displayName,
+                      phone: workspace.agency.phone,
+                      paybillNumber: workspace.agency.paybillNumber,
+                    }}
+                    onToast={pushToast}
+                    onChanged={async () => {
+                      await fetchWorkspace(billingPeriod);
+                    }}
+                  />
+                )}
+
+                {/* ---------- TAB 6c: WATER BILLS & ARREARS ---------- */}
+                {activeTab === "water" && (
+                  <div className="space-y-5">
+                    <BulkWaterRemindersPanel
+                      tenants={waterTenants}
+                      plots={workspace.plots.map((plot) => ({
+                        id: plot.id,
+                        name: plot.name,
+                      }))}
+                      agency={{
+                        name: workspace.agency.name,
+                        displayName: workspace.agency.displayName,
+                        phone: workspace.agency.phone,
+                        paybillNumber: workspace.agency.paybillNumber,
+                      }}
+                      onToast={pushToast}
+                      onChanged={async () => {
+                        await fetchWorkspace(billingPeriod);
+                      }}
+                    />
+                    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+                      <div className="border-b border-slate-200 px-5 py-3">
+                        <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                          <Droplets className="h-4 w-4 text-sky-600" />
+                          Water accounts — every tenant, own meter
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          Update a bill or send a reminder per unit from the tenant
+                          list; arrears badges appear automatically.
+                        </p>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold tracking-wide text-slate-500 uppercase">
+                            <tr>
+                              <th className="px-5 py-2.5">Unit</th>
+                              <th className="px-4 py-2.5">Tenant</th>
+                              <th className="px-4 py-2.5">Property</th>
+                              <th className="px-4 py-2.5 text-right">Current bill</th>
+                              <th className="px-4 py-2.5 text-right">Arrears</th>
+                              <th className="px-4 py-2.5 text-right">Total due</th>
+                              <th className="px-5 py-2.5 text-right">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {waterTenants.map((tenant) => (
+                              <tr key={tenant.id} className="hover:bg-slate-50/70">
+                                <td className="font-numeric px-5 py-2.5 font-bold text-slate-900">
+                                  {tenant.unitNumber}
+                                </td>
+                                <td className="px-4 py-2.5 font-semibold text-slate-800">
+                                  {tenant.fullName}
+                                </td>
+                                <td className="px-4 py-2.5 text-slate-600">
+                                  {tenant.plotName}
+                                </td>
+                                <td className="font-numeric px-4 py-2.5 text-right text-slate-700">
+                                  {formatKES(tenant.currentWaterBill)}
+                                </td>
+                                <td className="font-numeric px-4 py-2.5 text-right font-bold text-amber-700">
+                                  {tenant.waterArrears > 0
+                                    ? formatKES(tenant.waterArrears)
+                                    : "—"}
+                                </td>
+                                <td className="font-numeric px-4 py-2.5 text-right font-extrabold text-slate-900">
+                                  {formatKES(
+                                    tenant.currentWaterBill + tenant.waterArrears
+                                  )}
+                                </td>
+                                <td className="px-5 py-2.5 text-right">
+                                  <WaterBillButton
+                                    tenant={tenant}
+                                    onOpen={setWaterTarget}
+                                  />
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* ---------- TAB 7: AUTOMATED RENT REMINDERS ---------- */}
                 {activeTab === "reminders" && (
                   <RemindersSection
@@ -3565,6 +3735,24 @@ export function AmbuaDashboard({
           viewRole === "admin" ? handleRecordRemittance : undefined
         }
       />
+
+      {waterTarget && (
+        <WaterBillingModal
+          key={waterTarget.id}
+          tenant={waterTarget}
+          agency={{
+            name: workspace.agency.name,
+            displayName: workspace.agency.displayName,
+            phone: workspace.agency.phone,
+            paybillNumber: workspace.agency.paybillNumber,
+          }}
+          onClose={() => setWaterTarget(null)}
+          onSaved={async () => {
+            await fetchWorkspace(billingPeriod);
+          }}
+          onToast={pushToast}
+        />
+      )}
 
       <TenantMessagingModal
         open={Boolean(messagingTarget)}

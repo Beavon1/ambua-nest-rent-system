@@ -133,6 +133,38 @@ production when unset). `POST` verifies `X-Hub-Signature-256` with
 the AI runs, so retries are ignored; status callbacks are applied only when they
 move a message forward (`delivered` cannot become `sent`).
 
+## 4c. Notices, water bills and the 24-hour window
+
+**Who may do what.** Creating or re-serving a notice to vacate is an
+admin/landlord action, plot-scoped by `assertPlotScope`; a caretaker or tenant
+session gets 403. Water balances may be edited by admin/caretaker for their own
+plots; tenants can only read their own reminders. Every route resolves identity
+from the session cookie only.
+
+**Documents are evidence.** `notice_ref` is unique per workspace
+(`(agency_id, notice_ref)`), the unit label and arrears snapshot are frozen at
+issue time, and status transitions are one-way per the table in
+`src/lib/evictions.ts` — a `remedied` or `vacated` notice cannot be flipped back
+to `sent`, so the register cannot be rewritten to hide that a breach was cured.
+
+**No unlawful threats in generated text.** The notice body deliberately
+disclaims disconnection of water/electricity, changing locks and any other
+self-help measure, and states that possession is recovered in accordance with
+the law. The logic suite asserts the absence of threat phrasing, so a future edit
+cannot quietly reintroduce it.
+
+**Meta 24-hour policy.** Free-form text is only sent when the tenant messaged in
+the last 24 hours (read from `whatsapp_messages`); otherwise the approved Utility
+template is used, and a `131047` rejection triggers one automatic template
+retry. Template parameters are single-line, length-capped, and the rendered text
+is stored in the delivery log so the log stays readable.
+
+**Water reminders** are recorded in `water_reminders` (including hand-delivered
+copies, `delivery_channel = 'copied'`), mirrored into `whatsapp_messages`, and
+audited as `water_reminder_sent` / `water_reminders_bulk_sent`. Clearing an
+account marks every outstanding reminder `settled`, so an arrears list cannot go
+stale after payment.
+
 ## 5. Known limitations (tracked, not fixed here)
 
 1. **Money is `DOUBLE PRECISION`.** Float arithmetic can drift by cents; a move to
@@ -156,6 +188,14 @@ move a message forward (`delivered` cannot become `sent`).
    unique index is skipped (with a log line) when such rows exist rather than
    deleting money records. Clean them up in a planned window if you see the
    warning in the boot logs.
+9. **Notices are not electronically acknowledged.** There is no tenant
+   read-receipt beyond Meta's `delivered`/`read` status; a printed copy still
+   needs a hand-written signature, and the register records only that a copy was
+   produced (`delivery_channel = 'printed'`).
+10. **Water is entered, not metered.** `current_water_bill` is typed in by the
+    plot office; the system does not read meters or reconcile water against a
+    county bill. Total water due is a straightforward sum, kept out of the rent
+    ledger so it cannot affect the 5% commission base.
 
 ## 6. Verification
 
@@ -231,6 +271,35 @@ curl -s -b /tmp/cj -o /dev/null -w '%{http_code}\n' "$BASE/api/audit-logs?format
 # 13. Portals cannot reach the review queue or audit trail (expect 403)
 curl -s -b /tmp/ck -o /dev/null -w '%{http_code}\n' $BASE/api/mpesa/review
 curl -s -b /tmp/ck -o /dev/null -w '%{http_code}\n' $BASE/api/audit-logs
+
+# 14. Notices and water reminders are admin/landlord only (expect 403 for caretaker)
+curl -s -b /tmp/ck -o /dev/null -w '%{http_code}\n' $BASE/api/evictions
+curl -s -b /tmp/ck -X POST -H 'Content-Type: application/json' \
+  -d '{"tenantId":"x"}' -o /dev/null -w '%{http_code}\n' $BASE/api/evictions
+curl -s -b /tmp/ck -X POST -H 'Content-Type: application/json' \
+  -d '{"mode":"bulk","plotId":"x"}' -o /dev/null -w '%{http_code}\n' $BASE/api/water-reminders
+
+# 15. A notice is issued with a computed vacate date and appears in the register
+curl -s -b /tmp/cj -X POST -H 'Content-Type: application/json' \
+  -d '{"tenantId":"<TENANT_ID>","breachCategory":"non_payment","noticeDays":30,"deliveryChannel":"copied","sendWhatsApp":false}' \
+  "$BASE/api/evictions" | head -c 400
+curl -s -b /tmp/cj "$BASE/api/evictions?status=sent" | head -c 300
+
+# 16. Remedying a notice is one-way (second PATCH must be 409)
+curl -s -b /tmp/cj -X PATCH -H 'Content-Type: application/json' \
+  -d '{"status":"remedied"}' "$BASE/api/evictions/<NOTICE_ID>"
+curl -s -b /tmp/cj -X PATCH -H 'Content-Type: application/json' \
+  -d '{"resend":true}' -o /dev/null -w '%{http_code}\n' "$BASE/api/evictions/<NOTICE_ID>"
+
+# 17. Water balance + reminder (24h window decides text vs template)
+curl -s -b /tmp/cj -X PATCH -H 'Content-Type: application/json' \
+  -d '{"currentWaterBill":1200,"waterArrears":250,"billingMonth":"2026-01"}' \
+  "$BASE/api/tenants/<TENANT_ID>/water-balance"
+curl -s -b /tmp/cj "$BASE/api/whatsapp/window?tenantId=<TENANT_ID>"
+curl -s -b /tmp/cj -X POST -H 'Content-Type: application/json' \
+  -d '{"mode":"single","reminderType":"unsettled_arrears","tenantId":"<TENANT_ID>","deliveryChannel":"copied"}' \
+  "$BASE/api/water-reminders" | head -c 400
+curl -s -b /tmp/cj "$BASE/api/water-reminders?limit=5" | head -c 300
 ```
 
 ### UI checks

@@ -68,6 +68,11 @@ auto-submit the code.
 | `ADMIN_ACCESS_CODE` | recommended | Pins the admin access code (rotate by changing it) |
 | `WHATSAPP_VERIFY_TOKEN` | for webhook | Meta `hub.verify_token`. **In production the webhook refuses to verify when this is unset (503).** |
 | `WHATSAPP_APP_SECRET` | recommended | Enables `X-Hub-Signature-256` HMAC verification of inbound WhatsApp payloads |
+| `WHATSAPP_CLOUD_ACCESS_TOKEN` / `WHATSAPP_TOKEN` | for outbound sends | Cloud API bearer token. Either name works — the first one set wins. |
+| `WHATSAPP_PHONE_NUMBER_ID` | for outbound sends | Sender phone number id from Meta. |
+| `WHATSAPP_API_VERSION` | optional | Graph API version, default `v21.0`. |
+| `WHATSAPP_TEMPLATE_BREACH_NOTICE` | optional | Utility template name for eviction notices, default `tenancy_breach_notice`. |
+| `WHATSAPP_TEMPLATE_WATER_REMINDER` | optional | Utility template name for water reminders, default `water_bill_reminder`. |
 | `MPESA_CALLBACK_TOKEN` | recommended | Shared secret for the Daraja callback (`?token=` or `x-ambua-callback-token`). Unset = callbacks accepted unsigned (Safaricom does not sign C2B). |
 | `WHATSAPP_AI_API_KEY` etc. | optional | Outbound WhatsApp AI provider settings (unchanged) |
 | `DATABASE_SSL_CA` | optional | PEM CA bundle; enables certificate verification |
@@ -117,6 +122,52 @@ Endpoints:
 | POST | `/api/mpesa/review/[id]` | `{action:"assign", tenantId}` or `{action:"dismiss"}` (admin) |
 | GET | `/api/audit-logs` | Audit trail, `format=csv` for export (admin) |
 | GET | `/api/export/[tenants\|payments\|mpesa-ingestion\|statement]` | Scoped CSV exports |
+
+## Eviction / notice to vacate
+
+`eviction_notices` is the legal register. Notices are created as
+`ANR/NTV/<year>-###` (unique per workspace), the vacate date is computed as
+`issue_date + notice_days` and stored — never recomputed — because a served
+notice is evidence. Ten breach reasons ship with formal Kenyan tenancy wording,
+a 30-day residential period is enforced as a **warning**, not a block, and the
+document never threatens water/power disconnection or a lockout: possession is
+only ever described as being recovered in accordance with the law.
+
+| Method | Route | Notes |
+| --- | --- | --- |
+| GET | `/api/evictions` | Register, scoped (tenants only see their own) |
+| POST | `/api/evictions` | `{tenantId, breachCategory, noticeDays, deliveryChannel, sendWhatsApp}` — admin/landlord only |
+| PATCH | `/api/evictions/[id]` | `{status:"remedied"\|"vacated"\|"escalated"}` or `{resend:true}` |
+
+## Water bills & arrears
+
+Multi-unit plots (BENOM CHINESE, Benom Kokwas, Benom Langas/Kisumu Ndogo) meter
+each tenant separately, so `tenants` carries `current_water_bill`,
+`water_arrears` and `water_billing_month`. Total water due is always the sum of
+both, and every reminder states them separately so a tenant can never claim the
+figures were ambiguous.
+
+| Method | Route | Notes |
+| --- | --- | --- |
+| POST | `/api/water-reminders` | `{mode:"single"\|"bulk", reminderType:"new_bill"\|"unsettled_arrears", tenantId?/plotId?/propertyName?, deliveryChannel}` |
+| GET | `/api/water-reminders` | Reminder history for the actor's scope |
+| PATCH | `/api/tenants/[id]/water-balance` | Enter the month's bill and carried-forward arrears (admin/caretaker) |
+| GET | `/api/whatsapp/window?tenantId=` | Which channel the next message will use |
+
+## WhatsApp 24-hour window
+
+Meta accepts free-form text only for 24 hours after the tenant's last inbound
+message. `src/lib/whatsapp-delivery.ts` decides the channel from
+`whatsapp_messages` before every send:
+
+* inside the window → free-form text;
+* outside it → the approved Utility template
+  (`tenancy_breach_notice` / `water_bill_reminder`, language `en`);
+* a text attempt rejected with Meta error **131047** → automatically retried once
+  as the template.
+
+The UI preview shows which path will be taken, using the same pure function the
+sender uses, so what the agent reads is what the tenant receives.
 
 ## WhatsApp delivery log
 

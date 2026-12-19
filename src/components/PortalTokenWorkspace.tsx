@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { formatKES, formatPeriodLabel, formatShortDate } from "@/lib/format";
 import { ComplianceFooter } from "./ComplianceFooter";
+import { CaretakerSubmissionsPanel } from "./CaretakerSubmissionsPanel";
+import { LandlordApprovalsPanel } from "./LandlordApprovalsPanel";
 
 interface RosterEntry {
   tenantId: string;
@@ -411,6 +413,24 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
           tone={payload.totals.waterDue > 0 ? "amber" : "emerald"}
         />
       </section>
+
+      {/* Landlord approval queue (3-stage chain: caretaker → admin → landlord) */}
+      {isLandlord && <LandlordApprovalsPanel token={token} />}
+
+      {/* Caretaker submission hub: M-Pesa, repairs, vacate, meter, checklist */}
+      {!isLandlord && (
+        <CaretakerSubmissionsPanel
+          token={token}
+          defaultMonth={payload.billingPeriod}
+          canUseMaintenance={canMaintenance}
+          canUseWater={canWater}
+          units={roster.map((entry) => ({
+            tenantId: entry.tenantId,
+            unitNumber: entry.unitNumber,
+            fullName: entry.fullName,
+          }))}
+        />
+      )}
 
       {/* Plot cards */}
       {payload.plots.map((plot) => (

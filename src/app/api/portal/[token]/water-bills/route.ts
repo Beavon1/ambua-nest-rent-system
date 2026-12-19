@@ -2,9 +2,16 @@ import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
-import { tenants } from "@/db/schema";
+import crypto from "crypto";
+import { tenants, waterReminders } from "@/db/schema";
 import { resolvePortalLink, currentBillingMonth } from "@/lib/portal-link-server";
 import { writeAuditLog } from "@/lib/audit";
+import {
+  encodeMeta,
+  toAmount,
+  validatePhotos,
+  type SubmissionMeta,
+} from "@/lib/submission-meta";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +25,11 @@ const billSchema = z.object({
     .number()
     .min(0, "Water bill cannot be negative")
     .max(1_000_000, "Water bill is unrealistically high"),
+  /** Optional meter snapshot attached to the water submission. */
+  meterReading: z.number().min(0).max(1_000_000).optional(),
+  meterKind: z.enum(["m3", "kwh"]).optional(),
+  meterPhoto: z.unknown().optional(),
+  notes: z.string().trim().max(400).optional().default(""),
 });
 
 /**
@@ -28,6 +40,10 @@ const billSchema = z.object({
  *   • bill for an earlier month   → carried into `water_arrears` (never lost)
  *   • bill for a future month     → rejected
  *   • a bill already recorded for that unit+month is replaced, not duplicated
+ *
+ * A caretaker may also attach a meter snapshot (reading + optional photo). That
+ * is stored as its own `water_reminders` row with status `meter_snapshot`, which
+ * the reminders list excludes, so reminders and money totals are unaffected.
  */
 export async function POST(
   request: Request,
@@ -170,9 +186,68 @@ export async function POST(
       userAgent: request.headers.get("user-agent") ?? "",
     });
 
+    // Optional meter snapshot — never touches tenant water amounts.
+    let meterSaved: { reading: number; unit: string; photo: boolean } | null = null;
+    if (parsed.data.meterReading !== undefined) {
+      const photoCheck = validatePhotos(
+        parsed.data.meterPhoto ? [parsed.data.meterPhoto] : []
+      );
+      if (!photoCheck.ok) {
+        return Response.json(
+          { error: photoCheck.error, code: "PHOTO_LIMIT" },
+          { status: 400, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      const reading = toAmount(parsed.data.meterReading);
+      const meterMeta: SubmissionMeta = {
+        kind: "meter",
+        workflow: "caretaker_submitted",
+        meter: {
+          reading,
+          unit: parsed.data.meterKind ?? "m3",
+          readingDate: new Date().toISOString().slice(0, 10),
+          photo: photoCheck.photos[0]?.dataUrl,
+        },
+        submittedByToken: link.id,
+        submittedByRole: role,
+        submittedByName: link.recipientName || role,
+        submittedAt: new Date().toISOString(),
+      };
+      await db.insert(waterReminders).values({
+        id: `wrm-${crypto.randomUUID().slice(0, 12)}`,
+        agencyId: link.agencyId,
+        tenantId: tenant.id,
+        plotId: tenant.plotId,
+        unitNumber: tenant.unitNumber,
+        reminderType: "meter_snapshot",
+        billingMonth: parsed.data.billingMonth,
+        currentBillAmount: 0,
+        arrearsAmount: 0,
+        totalWaterDue: 0,
+        deliveryChannel: "portal",
+        whatsappMessageId: "",
+        messageBody: encodeMeta(
+          `Meter reading ${reading} ${parsed.data.meterKind ?? "m3"} for ${tenant.unitNumber} (${parsed.data.billingMonth})${
+            parsed.data.notes ? ` — ${parsed.data.notes}` : ""
+          }`,
+          meterMeta
+        ),
+        status: "meter_snapshot",
+        createdBy: link.recipientName || role,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      meterSaved = {
+        reading,
+        unit: parsed.data.meterKind ?? "m3",
+        photo: photoCheck.photos.length > 0,
+      };
+    }
+
     return Response.json(
       {
         ok: true,
+        meter: meterSaved,
         tenant: {
           id: updated.id,
           unitNumber: updated.unitNumber,

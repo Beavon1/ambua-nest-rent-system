@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { db } from "@/db";
 import { plots, tenants, waterReminders } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import crypto from "crypto";
 import { z } from "zod";
 import {
@@ -85,7 +85,10 @@ export async function GET(request: NextRequest) {
         .where(
           and(
             eq(waterReminders.agencyId, actor.agencyId),
-            inArray(waterReminders.plotId, Array.from(plotMap.keys()))
+            inArray(waterReminders.plotId, Array.from(plotMap.keys())),
+            // Meter snapshots filed from portal links are submissions, not
+            // reminders — they surface in the caretaker submissions view.
+            ne(waterReminders.status, "meter_snapshot")
           )
         )
         .orderBy(desc(waterReminders.createdAt))

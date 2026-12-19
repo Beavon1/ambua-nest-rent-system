@@ -28,6 +28,10 @@ export type WhatsAppRelatedType =
   | "reminder"
   | "notice"
   | "chat"
+  | "remittance"
+  | "commission"
+  | "agreement"
+  | "receipt"
   | "";
 
 const STATUS_RANK: Record<WhatsAppStatus, number> = {

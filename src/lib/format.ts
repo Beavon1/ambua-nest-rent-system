@@ -101,7 +101,11 @@ export function formatDateTimeKE(isoDateTime: string): string {
     isoDateTime.length === 10 ? `${isoDateTime}T00:00:00` : isoDateTime
   );
   if (Number.isNaN(d.getTime())) return isoDateTime;
+  // Always render in Africa/Nairobi (EAT). The Render server clock is UTC, so
+  // without an explicit timeZone every receipt, statement and audit line would
+  // be three hours early (and "the 11th" would start on the 10th).
   return new Intl.DateTimeFormat("en-KE", {
+    timeZone: "Africa/Nairobi",
     day: "2-digit",
     month: "short",
     year: "numeric",

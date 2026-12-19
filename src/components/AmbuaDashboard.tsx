@@ -50,6 +50,7 @@ import {
   ChevronDown,
   DoorOpen,
   ClipboardCheck,
+  BadgeCheck,
 } from "lucide-react";
 import type {
   Agency,
@@ -106,6 +107,7 @@ import { BankMessagesSection } from "./BankMessagesSection";
 import { WorkspaceSaasModal } from "./WorkspaceSaasModal";
 import { PortalLinksManager } from "./PortalLinksManager";
 import { CaretakerSubmissionsSection } from "./CaretakerSubmissionsSection";
+import { Phase2OpsSection } from "./Phase2OpsSection";
 import { TrialStatusBanner } from "./TrialStatusBanner";
 import { BrandLogo } from "./BrandLogo";
 import { EvictionNoticesTab } from "./EvictionNoticesTab";
@@ -142,6 +144,7 @@ type ActiveTab =
   | "backup"
   | "portallinks"
   | "submissions"
+  | "phase2"
   | "settings";
 
 const CACHE_KEY_PREFIX = "ambua-nest-v3-workspace-";
@@ -1261,6 +1264,12 @@ export function AmbuaDashboard({
       icon: ClipboardCheck,
     },
     {
+      id: "phase2",
+      label: "Commissions, Agreements & Health",
+      shortLabel: "Phase 2",
+      icon: BadgeCheck,
+    },
+    {
       id: "settings",
       label: "Settings & Stamp",
       shortLabel: "Settings",
@@ -1274,7 +1283,7 @@ export function AmbuaDashboard({
    */
   const navSections: { label: string; ids: ActiveTab[] }[] = [
     { label: "Operations", ids: ["overview", "plots", "tenants", "agreements", "inspections"] },
-    { label: "Payments & Arrears", ids: ["payments", "review", "water", "reminders", "bank"] },
+    { label: "Payments & Arrears", ids: ["payments", "review", "water", "reminders", "bank", "phase2"] },
     { label: "Notices & Field", ids: ["notices", "evictions", "letters", "submissions"] },
     { label: "Agency & System", ids: ["ai", "audit", "backup", "portallinks", "settings"] },
   ];
@@ -1433,7 +1442,7 @@ export function AmbuaDashboard({
                   {workspace.agency.name}
                 </h1>
                 <p className="truncate text-[11px] font-medium text-amber-200/95">
-                  {workspace.agency.displayName || "Eldoret House Finder"}
+                  {workspace.agency.displayName || "Ambua Nest Realty"}
                 </p>
               </div>
             </button>
@@ -3859,6 +3868,24 @@ export function AmbuaDashboard({
                 {/* ---------- TAB 9b: CARETAKER & LANDLORD PORTAL LINKS ---------- */}
                 {activeTab === "submissions" && (
                   <CaretakerSubmissionsSection onToast={pushToast} />
+                )}
+
+                {/* ---------- TAB 8f: PHASE 2 — COMMISSIONS, AGREEMENTS, HEALTH ---------- */}
+                {activeTab === "phase2" && (
+                  <Phase2OpsSection
+                    onToast={pushToast}
+                    plots={workspace.plots.map((plot) => ({
+                      id: plot.id,
+                      name: plot.name,
+                      code: plot.code,
+                    }))}
+                    tenants={workspace.tenants.map((tenant) => ({
+                      id: tenant.id,
+                      fullName: tenant.fullName,
+                      unitNumber: tenant.unitNumber,
+                      plotName: tenant.plotName,
+                    }))}
+                  />
                 )}
 
                 {/* ---------- TAB 9c: CARETAKER SUBMISSIONS REVIEW ---------- */}

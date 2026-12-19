@@ -166,7 +166,7 @@ export async function POST(request: NextRequest) {
           : "pending_agent";
         const draftTerms = buildTenancyAgreementDraft({
           agencyName: agency?.name || "Ambua Nest Realty",
-          agencyDisplayName: agency?.displayName || "Eldoret House Finder",
+          agencyDisplayName: agency?.displayName || "Ambua Nest Realty",
           agencyPhone: agency?.phone || "",
           agencyAddress: agency?.address || "",
           paybillNumber: agency?.paybillNumber || "522533",

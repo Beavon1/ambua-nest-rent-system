@@ -524,7 +524,7 @@ export function createSampleAmbuaBackupV3(): AmbuaBackupV3 {
     agency: {
       id: "ambua-nest-agency",
       name: "Ambua Nest Realty",
-      displayName: "Eldoret House Finder",
+      displayName: "Ambua Nest Realty",
       defaultCommissionRate: 5,
       currency: "KES",
       phone: "+254 718 442 910",

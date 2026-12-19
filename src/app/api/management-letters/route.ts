@@ -88,7 +88,7 @@ export async function POST(request: NextRequest) {
 
       const generated = buildManagementRequestLetter({
         agencyName: agencyRow?.name || "Ambua Nest Realty",
-        agencyDisplayName: agencyRow?.displayName || "Eldoret House Finder",
+        agencyDisplayName: agencyRow?.displayName || "Ambua Nest Realty",
         agencyPhone: agencyRow?.phone || "",
         agencySecondaryPhone: agencyRow?.secondaryPhone || "",
         agencyEmail: agencyRow?.email || "",

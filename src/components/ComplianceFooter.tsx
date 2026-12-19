@@ -10,7 +10,8 @@
 
 export const PLATFORM_COMPLIANCE = {
   legalName: "AMBUA NEST REALTY",
-  tradingName: "Eldoret House Finder",
+  /** Sole official name — no trading name is used anywhere. */
+  tradingName: "",
   businessRegNo: "BN-P7SEBWY7",
   kraPin: "A017460595Z",
   contactEmail: "eldorethousefinder.helpdesk@gmail.com",

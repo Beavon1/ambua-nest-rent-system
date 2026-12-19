@@ -76,6 +76,27 @@ export const agencies = pgTable("agencies", {
   showPoweredBy: boolean("show_powered_by").notNull().default(true),
   isPrimary: boolean("is_primary").notNull().default(false),
   ownerName: text("owner_name").notNull().default("Ambua Nest Admin"),
+  // ---- Multi-tenant SaaS: owner identity & plan control --------------------
+  ownerPhone: text("owner_phone").notNull().default(""),
+  ownerEmail: text("owner_email").notNull().default(""),
+  /** scrypt hash — empty means "access code only" (the pre-SaaS accounts). */
+  passwordHash: text("password_hash").notNull().default(""),
+  /** TRUE for Ambua Nest Realty only: unlocks /super-admin. */
+  isPlatformOwner: boolean("is_platform_owner").notNull().default(false),
+  subscriptionEndsAt: timestamp("subscription_ends_at", { withTimezone: true }),
+  maxUnitsLimit: integer("max_units_limit").notNull().default(100),
+  defaultPaybillBusinessNo: text("default_paybill_business_no")
+    .notNull()
+    .default(""),
+  defaultPaybillAccountNo: text("default_paybill_account_no").notNull().default(""),
+  /** shared_platform | custom_waba */
+  whatsappMode: text("whatsapp_mode").notNull().default("shared_platform"),
+  // ---- Kenyan compliance details (printed on every document) --------------
+  businessRegNo: text("business_reg_no").notNull().default(""),
+  kraPin: text("kra_pin").notNull().default(""),
+  contactEmail: text("contact_email").notNull().default(""),
+  registeredAddress: text("registered_address").notNull().default(""),
+  accountingYearEnd: text("accounting_year_end").notNull().default("12-31"),
   createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
@@ -1111,9 +1132,127 @@ export const waterReminders = pgTable(
   ]
 );
 
+/**
+ * Shareable 30-day trial invite (super admin → prospective agency).
+ *
+ * Only the hash of the token is useless here because the invite link has to be
+ * shown/copied by the super admin after creation, so the plaintext token is
+ * stored — it is single-use, expiring, and revocable by deleting the row.
+ */
+export const agencyInvites = pgTable(
+  "agency_invites",
+  {
+    id: text("id").primaryKey(),
+    inviteToken: text("invite_token").notNull(),
+    invitedAgencyName: text("invited_agency_name").notNull().default(""),
+    invitedPhone: text("invited_phone").notNull().default(""),
+    invitedEmail: text("invited_email").notNull().default(""),
+    trialDays: integer("trial_days").notNull().default(30),
+    usedByAgencyId: text("used_by_agency_id").notNull().default(""),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    createdBy: text("created_by").notNull().default(""),
+    revokedAt: text("revoked_at").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_agency_invites_token").on(table.inviteToken),
+    index("idx_agency_invites_created").on(table.createdAt),
+  ]
+);
+
+/**
+ * Tokenized, plot-scoped portal links for caretakers and landlords.
+ *
+ * Unlike `portal_access_codes` (a typed 8-character code bound to a role name),
+ * these are long tokens embedded in a URL that an agency admin can send over
+ * WhatsApp and revoke at will. `tokenHash` is what is stored; the plaintext is
+ * returned once at creation time.
+ */
+export const portalAccessLinks = pgTable(
+  "portal_access_links",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull(),
+    /**
+     * Plaintext token, kept only so the agency admin can re-copy an existing
+     * link from the "Caretaker & Landlord Links" manager. It is a scoped,
+     * revocable, read-mostly credential — never a session token.
+     */
+    token: text("token").notNull().default(""),
+    /** caretaker | landlord */
+    role: text("role").notNull().default("caretaker"),
+    recipientName: text("recipient_name").notNull().default(""),
+    recipientPhone: text("recipient_phone").notNull().default(""),
+    /** Required for caretaker links (single plot). */
+    plotId: text("plot_id").notNull().default(""),
+    /** JSON array of plot ids for landlord links. */
+    plotIdsJson: text("plot_ids_json").notNull().default("[]"),
+    /** JSON object of booleans, e.g. {"water_bills":true,"maintenance":true}. */
+    permissionsJson: text("permissions_json").notNull().default("{}"),
+    isActive: boolean("is_active").notNull().default(true),
+    lastAccessedAt: timestamp("last_accessed_at", { withTimezone: true }),
+    accessCount: integer("access_count").notNull().default(0),
+    createdBy: text("created_by").notNull().default(""),
+    revokedAt: text("revoked_at").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_portal_links_token").on(table.tokenHash),
+    index("idx_portal_links_agency").on(table.agencyId),
+    index("idx_portal_links_plot").on(table.plotId),
+    index("idx_portal_links_role").on(table.role),
+  ]
+);
+
+/** Maintenance ticket raised from a caretaker portal link (or the admin UI). */
+export const maintenanceRequests = pgTable(
+  "maintenance_requests",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    plotId: text("plot_id").notNull().default(""),
+    tenantId: text("tenant_id").notNull().default(""),
+    unitNumber: text("unit_number").notNull().default(""),
+    reportedByLinkId: text("reported_by_link_id").notNull().default(""),
+    reportedByName: text("reported_by_name").notNull().default(""),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    /** low | medium | high */
+    priority: text("priority").notNull().default("medium"),
+    /** open | in_progress | resolved */
+    status: text("status").notNull().default("open"),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_maintenance_agency").on(table.agencyId),
+    index("idx_maintenance_plot").on(table.plotId),
+    index("idx_maintenance_status").on(table.status),
+    index("idx_maintenance_created").on(table.createdAt),
+  ]
+);
+
 export type MpesaIngestionEventRow = typeof mpesaIngestionEvents.$inferSelect;
 export type WhatsAppMessageRow = typeof whatsappMessages.$inferSelect;
 export type EvictionNoticeRow = typeof evictionNotices.$inferSelect;
+export type AgencyInviteRow = typeof agencyInvites.$inferSelect;
+export type PortalAccessLinkRow = typeof portalAccessLinks.$inferSelect;
+export type MaintenanceRequestRow = typeof maintenanceRequests.$inferSelect;
 export type WaterReminderRow = typeof waterReminders.$inferSelect;
 
 export type MpesaSubmissionRow = typeof mpesaSubmissions.$inferSelect;

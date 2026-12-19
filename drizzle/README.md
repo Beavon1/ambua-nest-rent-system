@@ -9,6 +9,7 @@ How schema changes reach a database in this project:
 | `drizzle/0001_sprint2_reconciliation.sql` | Applying sprint 2 to an **existing** database manually (DBA/CI). Fully idempotent, non-destructive. |
 | `drizzle/0002_sprint3_evictions_water.sql` | Applying sprint 3 (eviction notices + water billing) to an **existing** database manually. Fully idempotent, non-destructive. |
 | `drizzle/0003_water_paybill_settings.sql` | Water Paybill business/account numbers on plots and the per-unit account override. Additive, idempotent. |
+| `drizzle/0004_multi_tenant_saas.sql` | Sprint 5: partner agencies (plans/trials/passwords), `agency_invites`, `portal_access_links`, `maintenance_requests`, compliance columns + platform-owner seed. Additive, idempotent. |
 
 ## Rules
 
@@ -61,3 +62,48 @@ account number for a unit with its own meter. Resolution order (see
 | --- | --- |
 | Paybill business number | plot value → agency `paybill_number` → none |
 | Account number | tenant `water_account_no` → plot default → unit number |
+
+## Sprint 5 schema mapping (multi-tenant SaaS)
+
+The SaaS specification is also written in `properties` / `units` / `agencies(id
+SERIAL)` terms. This database keeps its own (already-deployed) shapes and maps
+the concepts instead of renaming anything:
+
+| Spec | Actual | Why |
+| --- | --- | --- |
+| `agencies.id SERIAL` | `agencies.id TEXT` (`'ambua-nest-agency'`, `'ag-<slug>-<rand>'`) | The table predates the SaaS sprint and every foreign key points at the text id. The spec's "id = 1 platform owner" is the single row with `is_platform_owner = TRUE`. |
+| `properties.agency_id` | `plots.agency_id` | A plot is the property. |
+| `units.agency_id` | `tenants.agency_id` (+ `tenants.unit_number`) | Units are tenancy records keyed by unit label. |
+| `trials.trial_ends_at TIMESTAMPTZ` | `agencies.trial_ends_at TEXT` | Existing column; parsed by `parseAgencyDate()` which accepts `YYYY-MM-DD` and full ISO and treats a date-only value as end-of-day UTC. `agencies.subscription_ends_at` **is** `TIMESTAMPTZ`. |
+| `portal_access_links.token` | `token_hash` **and** `token` | Lookup is by SHA-256 hash; the plaintext is retained so the admin "Copy link" button keeps working after a reload. A link is a scoped, revocable, read-mostly credential — not a session. |
+
+### Subscription enforcement
+
+* `src/lib/tenant-guard.ts → evaluateSubscription()` is the single decision
+  function used by the API guard, the banner and the tests.
+* A lapsed trial persists `subscription_status = 'expired'` the first time it is
+  seen; writes then return **HTTP 402** `{ code: "TRIAL_EXPIRED" }`, reads and
+  exports stay open. A suspended workspace is blocked for reads and writes.
+* Guarded write routes (all call `requireWriteAccess(actor)` after their role
+  check): tenants (create/update/delete/water balance), plots (create/update/
+  delete), payments (create/update/delete/send receipt), M-Pesa paste, messages,
+  water reminders, reminders run, evictions (create/update), agreements, portal
+  links, workspace creation.
+
+### Portal links
+
+* Caretaker → exactly one plot: roster, occupancy, water bill capture and
+  maintenance tickets. Rent figures are stripped server-side, so a caretaker
+  link can never leak money data even if its `permissions_json` is tampered with.
+* Landlord → one or more plots: rent collected vs arrears, water arrears, active
+  notices, maintenance and a printable monthly statement.
+* Revoking sets `is_active = FALSE` **and** `revoked_at`; the token then returns
+  HTTP 410.
+
+### Compliance identity
+
+`agencies.business_reg_no`, `kra_pin`, `contact_email`, `registered_address` and
+`accounting_year_end` are seeded for the platform owner (`BN-P7SEBWY7`,
+`A017460595Z`, FY end `12-31`) and printed by `src/components/ComplianceFooter.tsx`
+on eviction notices, rent receipts and landlord statements.
+

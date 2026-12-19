@@ -10,6 +10,7 @@ import {
   requireRoles,
   resolveActorContext,
 } from "@/lib/rbac";
+import { requireWriteAccess } from "@/lib/tenant-guard";
 import { writeAuditLog } from "@/lib/audit";
 import {
   EVICTION_STATUSES,
@@ -55,6 +56,10 @@ export async function PATCH(
       "update an eviction notice"
     );
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const parsed = patchSchema.safeParse(body);
     if (!parsed.success) {

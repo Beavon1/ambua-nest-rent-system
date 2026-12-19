@@ -46,6 +46,7 @@ import {
   History,
   Gavel,
   Droplets,
+  Link2,
 } from "lucide-react";
 import type {
   Agency,
@@ -98,6 +99,8 @@ import { RemindersSection } from "./RemindersSection";
 import { MpesaPasteCard } from "./MpesaPasteCard";
 import { BankMessagesSection } from "./BankMessagesSection";
 import { WorkspaceSaasModal } from "./WorkspaceSaasModal";
+import { PortalLinksManager } from "./PortalLinksManager";
+import { TrialStatusBanner } from "./TrialStatusBanner";
 import { BrandLogo } from "./BrandLogo";
 import { EvictionNoticesTab } from "./EvictionNoticesTab";
 import {
@@ -131,6 +134,7 @@ type ActiveTab =
   | "review"
   | "audit"
   | "backup"
+  | "portallinks"
   | "settings";
 
 const CACHE_KEY_PREFIX = "ambua-nest-v3-workspace-";
@@ -1218,6 +1222,12 @@ export function AmbuaDashboard({
       icon: DatabaseBackup,
     },
     {
+      id: "portallinks",
+      label: "Caretaker & Landlord Links",
+      shortLabel: "Links",
+      icon: Link2,
+    },
+    {
       id: "settings",
       label: "Settings & Stamp",
       shortLabel: "Settings",
@@ -1454,6 +1464,13 @@ export function AmbuaDashboard({
                 <Sparkles className="h-3 w-3" />
                 New Agency (30-Day Free)
               </button>
+              <a
+                href="/super-admin"
+                className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
+              >
+                <ShieldCheck className="h-3 w-3" />
+                Partner Agencies &amp; Trials
+              </a>
             </div>
           </div>
         </aside>
@@ -1756,6 +1773,8 @@ export function AmbuaDashboard({
             {/* ==================== ROLE VIEW: ADMIN ==================== */}
             {viewRole === "admin" && (
               <>
+                <TrialStatusBanner variant="compact" className="mb-3" />
+
                 {/* ---------- TAB 1: OVERVIEW & LEDGER ---------- */}
                 {activeTab === "overview" && (
                   <>
@@ -3616,6 +3635,11 @@ export function AmbuaDashboard({
                       await fetchWorkspace(billingPeriod);
                     }}
                   />
+                )}
+
+                {/* ---------- TAB 9b: CARETAKER & LANDLORD PORTAL LINKS ---------- */}
+                {activeTab === "portallinks" && (
+                  <PortalLinksManager onToast={pushToast} />
                 )}
 
                 {/* ---------- TAB 10: SETTINGS, STAMP & SAAS PLAN ---------- */}

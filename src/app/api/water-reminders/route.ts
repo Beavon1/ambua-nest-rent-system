@@ -12,6 +12,7 @@ import {
   requireActorScope,
   resolveActorContext,
 } from "@/lib/rbac";
+import { requireWriteAccess } from "@/lib/tenant-guard";
 import { writeAuditLog } from "@/lib/audit";
 import { getCurrentPeriod } from "@/lib/format";
 import {
@@ -178,6 +179,10 @@ export async function POST(request: NextRequest) {
       "send water bill reminders"
     );
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const parsed = postSchema.safeParse(body);
     if (!parsed.success) {

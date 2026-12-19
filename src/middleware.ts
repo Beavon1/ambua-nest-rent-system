@@ -11,7 +11,22 @@ import { NextResponse, type NextRequest } from "next/server";
 
 const SESSION_COOKIE = "ambua_session";
 
+/**
+ * Tokenized caretaker / landlord links (`/portal/caretaker/<token>` and
+ * `/portal/landlord/<token>`). The token in the URL *is* the credential, so
+ * these paths must stay reachable without a session cookie — but they are never
+ * indexable and never cached.
+ */
+const PUBLIC_TOKEN_PORTAL = /^\/portal\/(caretaker|landlord)\/[A-Za-z0-9_-]{16,200}\/?$/;
+
 export function middleware(request: NextRequest) {
+  if (PUBLIC_TOKEN_PORTAL.test(request.nextUrl.pathname)) {
+    const response = NextResponse.next();
+    response.headers.set("Cache-Control", "no-store");
+    response.headers.set("X-Robots-Tag", "noindex, nofollow");
+    return response;
+  }
+
   const token = request.cookies.get(SESSION_COOKIE)?.value;
 
   if (!token) {

@@ -10,6 +10,7 @@ import {
   requireRoles,
   resolveActorContext,
 } from "@/lib/rbac";
+import { requireWriteAccess } from "@/lib/tenant-guard";
 import { writeAuditLog } from "@/lib/audit";
 import { loadTenantAndPlot } from "@/lib/evictions-server";
 import { normalizePaybillValue, waterTotalDue } from "@/lib/water-billing";
@@ -65,6 +66,10 @@ export async function PATCH(
       "update a tenant's water bill or arrears"
     );
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const parsed = patchSchema.safeParse(body);
     if (!parsed.success) {

@@ -15,6 +15,7 @@ import {
   resolveActorContext,
   requireActorScope,
 } from "@/lib/rbac";
+import { requireWriteAccess } from "@/lib/tenant-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -73,6 +74,10 @@ export async function POST(request: NextRequest) {
       "send or log tenant messages"
     );
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const parsed = createMessageSchema.safeParse(body);
     if (!parsed.success) {

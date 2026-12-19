@@ -84,6 +84,8 @@ export function WhatsAppStatusBadge({
   );
 }
 
+import { complianceFooterHtml } from "./ComplianceFooter";
+
 export function ReceiptModal(props: ReceiptModalProps) {
   if (!props.open || !props.payment) return null;
   return (
@@ -367,6 +369,7 @@ ${agency.receiptThankYouNote}
         </div>
         <div>${stampHtml}</div>
       </div>
+      ${complianceFooterHtml(agency)}
     </div>
   </div>
 </body>

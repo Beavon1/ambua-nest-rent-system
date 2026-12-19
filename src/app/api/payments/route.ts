@@ -16,6 +16,7 @@ import {
   resolveActorContext,
   requireActorScope,
 } from "@/lib/rbac";
+import { requireWriteAccess } from "@/lib/tenant-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -81,6 +82,10 @@ export async function POST(request: NextRequest) {
       "post payments directly to the rent ledger (Caretakers must submit via M-Pesa Paste for Admin approval)"
     );
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const parsed = createPaymentSchema.safeParse(body);
     if (!parsed.success) {

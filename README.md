@@ -78,6 +78,8 @@ auto-submit the code.
 | `DATABASE_SSL_CA` | optional | PEM CA bundle; enables certificate verification |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | optional | `true` / `false`, overrides the TLS policy |
 | `DATABASE_SSL` | optional | `false` disables TLS entirely (local only) |
+| `NEXT_PUBLIC_APP_URL` | recommended | Canonical public URL (e.g. `https://rent.ambuanest.co.ke`). Used to build **absolute** invite links (`/onboarding/<token>`) and caretaker/landlord portal links (`/portal/…/<token>`) that are copied or sent over WhatsApp. Falls back to the request's `x-forwarded-host`/`host`. |
+| `AGENCY_SESSION_SECRET` | not used | Reserved: agency sessions reuse the existing HTTP-only `ambua_session` cookie (opaque server-side token, 12 h admin TTL). No new secret is required. |
 
 ## Portals
 
@@ -94,7 +96,52 @@ payload, then the existing `LandlordPortalView` / `CaretakerPortalView` /
 /portal/caretaker   caretaker workspace
 /portal/tenant      tenant workspace
 /sign/...           public signing links (unchanged, token-based)
+
+/onboarding                 self-service 30-day free trial signup
+/onboarding/<invite_token>  invite-only signup (single use, 14-day link life)
+/agency-login               agency owner email + password sign-in
+/super-admin                platform owner: partner agencies, plans, trials
+/portal/caretaker/<token>   tokenized caretaker link (no session needed)
+/portal/landlord/<token>    tokenized landlord link (no session needed)
 ```
+
+## Multi-tenant SaaS (agencies, trials, portal links)
+
+```
+POST   /api/onboarding/agency            open or invited signup → 30-day trial
+GET    /api/onboarding/agency?invite_token=…  invite preview (public)
+POST   /api/auth/agency-login            email + password → admin session
+GET    /api/subscription                 state/plan/trial days for the banner
+GET    /api/super-admin/agencies         platform owner: all agencies + usage
+PATCH  /api/super-admin/agencies/<id>    extend_trial | activate_plan | suspend | reactivate
+GET    /api/super-admin/invites          invite links + status
+POST   /api/super-admin/invites          mint a 30-day invite (returns url + WhatsApp text)
+GET    /api/admin/portal-links           agency links + plot list
+POST   /api/admin/portal-links           create caretaker/landlord link
+PATCH  /api/admin/portal-links/<id>      rename / re-activate
+DELETE /api/admin/portal-links/<id>      revoke
+GET    /api/portal/<token>               portal payload (roster / finances / tickets)
+POST   /api/portal/<token>/water-bills   caretaker captures a monthly water bill
+POST   /api/portal/<token>/maintenance   caretaker/landlord raises a ticket
+```
+
+**Trial enforcement.** A workspace on an expired trial keeps full read/export
+access; every mutating request returns `402` with
+`{ "code": "TRIAL_EXPIRED", "message": "Your 30-day free trial has ended. Contact
+Ambua Nest Realty (+254 722 712 935) to activate your plan." }`. A suspended
+workspace is blocked for reads and writes (`403 SUBSCRIPTION_SUSPENDED`). The
+platform owner row (`agencies.is_platform_owner = TRUE`) is always exempt.
+
+**Plans.** `trial` (30 days) → `starter` (100 units) → `pro` (500 units) →
+`unlimited`. Activation sets `subscription_ends_at`; the +14/+30-day trial
+extensions move `trial_ends_at` forward from the later of now and the current
+end date.
+
+**Portal links.** Long random tokens (SHA-256 hashed at rest, plaintext kept for
+the "Copy" button), pinned to one plot (caretaker) or several (landlord).
+Caretaker links never receive rent, collection or statement data — the server
+strips it, not the UI. Revoking sets `is_active = FALSE` and the token returns
+`410 Gone`.
 
 ## M-Pesa reconciliation
 

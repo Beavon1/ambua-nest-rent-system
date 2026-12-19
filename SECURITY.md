@@ -328,6 +328,64 @@ curl -s -b /tmp/cj -X POST -H 'Content-Type: application/json' \
 # 20. Clearing the override falls back to the plot default
 curl -s -b /tmp/cj -X PATCH -H 'Content-Type: application/json' \
   -d '{"waterAccountNo":""}' "$BASE/api/tenants/<TENANT_ID>/water-balance" | head -c 300
+
+# 21. Platform owner only: agency/trial dashboard
+curl -s -b /tmp/cj "$BASE/api/super-admin/agencies" | head -c 400     # 200 for owner
+curl -s -b /tmp/ck "$BASE/api/super-admin/agencies" -o /dev/null -w '%{http_code}\n'  # 403
+curl -s -b /tmp/cj "$BASE/api/super-admin/invites" | head -c 300
+
+# 22. Mint a 30-day trial invite and sign up through it
+curl -s -b /tmp/cj -X POST -H 'Content-Type: application/json' \
+  -d '{"invitedAgencyName":"Hodari Homes","invitedPhone":"0712000111"}' \
+  "$BASE/api/super-admin/invites"        # copy invite.url + invite.whatsappMessage
+curl -s "$BASE/api/onboarding/agency?invite_token=<INVITE_TOKEN>"     # public preview
+curl -s -c /tmp/cn -H 'Content-Type: application/json' \
+  -d '{"agencyName":"Hodari Homes","ownerName":"Hodari Owner","ownerPhone":"0712000111","ownerEmail":"owner@hodari.co.ke","password":"Trial-Pass-2026","inviteToken":"<INVITE_TOKEN>"}' \
+  "$BASE/api/onboarding/agency"          # 201 + HTTP-only session cookie + trial end
+curl -s -b /tmp/cn "$BASE/api/subscription"     # state trialing, ~30 days left
+curl -s "$BASE/api/onboarding/agency?invite_token=<INVITE_TOKEN>"     # now "used" / 410
+
+# 23. Agency email/password sign-in
+curl -s -c /tmp/cn -H 'Content-Type: application/json' \
+  -d '{"email":"owner@hodari.co.ke","password":"Trial-Pass-2026"}' \
+  "$BASE/api/auth/agency-login" | head -c 300
+curl -s -H 'Content-Type: application/json' \
+  -d '{"email":"owner@hodari.co.ke","password":"wrong"}' \
+  -o /dev/null -w '%{http_code}\n' "$BASE/api/auth/agency-login"   # 401
+
+# 24. Trial lapse → writes 402, reads still open
+curl -s -b /tmp/cj -X PATCH -H 'Content-Type: application/json' \
+  -d '{"action":"suspend"}' "$BASE/api/super-admin/agencies/<HODARI_ID>"
+curl -s -b /tmp/cn "$BASE/api/subscription" -o /dev/null -w '%{http_code}\n'  # 403 suspended
+curl -s -b /tmp/cj -X PATCH -H 'Content-Type: application/json' \
+  -d '{"action":"reactivate"}' "$BASE/api/super-admin/agencies/<HODARI_ID>"
+curl -s -b /tmp/cj -X PATCH -H 'Content-Type: application/json' \
+  -d '{"action":"activate_plan","planTier":"pro","months":3}' \
+  "$BASE/api/super-admin/agencies/<HODARI_ID>" | head -c 300
+curl -s -b /tmp/cn -X POST -H 'Content-Type: application/json' \
+  -d '{"name":"Trial Plot"}' "$BASE/api/plots" -o /dev/null -w '%{http_code}\n'
+# after a lapsed trial: 402 {"code":"TRIAL_EXPIRED"}; GET /api/workspace stays 200
+
+# 25. Caretaker/landlord portal links: scoped, copyable, revocable
+curl -s -b /tmp/cj "$BASE/api/admin/portal-links" | head -c 300      # plots list
+curl -s -b /tmp/cj -X POST -H 'Content-Type: application/json' \
+  -d '{"role":"caretaker","recipientName":"Mary Wanjiku","recipientPhone":"0722000111","plotId":"<PLOT_ID>"}' \
+  "$BASE/api/admin/portal-links"        # returns link.url + whatsappMessage
+curl -s "$BASE/api/portal/<LINK_TOKEN>" | head -c 400                 # no cookie needed
+# caretaker payload has NO "financials" key on any plot; landlord payload does
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"tenantId":"<TENANT_ID>","billingMonth":"2026-12","amount":1350}' \
+  "$BASE/api/portal/<LINK_TOKEN>/water-bills" | head -c 300
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"title":"Burst pipe in unit 4","priority":"high"}' \
+  "$BASE/api/portal/<LINK_TOKEN>/maintenance" | head -c 300
+curl -s -b /tmp/cj -X DELETE "$BASE/api/admin/portal-links/<LINK_ID>"
+curl -s "$BASE/api/portal/<LINK_TOKEN>" -o /dev/null -w '%{http_code}\n'   # 410
+# a plot id from another agency → 400 PLOT_SCOPE; a foreign tenantId → 403
+
+# 26. Compliance identity on documents
+curl -s -b /tmp/cj "$BASE/api/super-admin/agencies" | grep -o 'BN-P7SEBWY7' | head -2
+psql "$DATABASE_URL" -c "SELECT business_reg_no, kra_pin, accounting_year_end FROM agencies WHERE is_platform_owner;"
 ```
 
 ### UI checks
@@ -343,3 +401,28 @@ curl -s -b /tmp/cj -X PATCH -H 'Content-Type: application/json' \
    message, not the caretaker data.
 6. Revoke a code in `/portal` → the link stops working and any live session for that
    scope is signed out on the next request.
+
+### Sprint 5 UI checks (SaaS, trials, token portals)
+
+1. `/onboarding` → complete the form → lands on the dashboard with a trial banner
+   showing the days left; `/super-admin` lists the new agency as `trial`.
+2. `/super-admin` → *Generate 30-Day Trial Invite Link* → the link is copied and
+   opens the onboarding form pre-filled with the invited agency name.
+3. Same invite opened twice → second attempt says the invite was already used.
+4. `/super-admin` table → `+14d` / `+30d` moves the badge; `Activate` with a tier
+   and months switches the plan to active; `Suspend` → the agency sees the red
+   suspended banner and all writes/LIST requests are refused.
+5. Dashboard → *Caretaker & Landlord Links* → generate a caretaker link, open it
+   in a private window (no cookie): roster, occupancy, water bill form and
+   maintenance tickets only — no rent figures anywhere.
+6. Generate a landlord link for the same plot: collections vs arrears, water
+   arrears, active notices and a printable statement with the compliance footer.
+7. Revoke a link → the URL returns "revoked" immediately; `access_count`
+   incremented while it was live.
+8. Print a receipt, a landlord statement and a notice to vacate → each carries
+   "AMBUA NEST REALTY • Reg: BN-P7SEBWY7 • KRA PIN: A017460595Z • Floor 001, Room
+   001, Langas Road, P.O. Box 30100-30100, Eldoret •
+   eldorethousefinder.helpdesk@gmail.com • Tel: +254 722 712 935".
+9. Mobile widths (360 px): token portals stack correctly, tables scroll inside
+   their card, and the copy/WhatsApp/revoke buttons stay tappable.
+

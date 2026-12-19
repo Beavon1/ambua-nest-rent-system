@@ -1,0 +1,497 @@
+/**
+ * Server-side resolution of tokenized caretaker / landlord portal links.
+ *
+ * Everything here is scoped by the link itself: the agency comes from the link
+ * row, the plots come from the link, and the payload is built with those ids
+ * only. A token can never widen its own scope.
+ */
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { db } from "@/db";
+import {
+  agencies,
+  evictionNotices,
+  maintenanceRequests,
+  payments,
+  plots,
+  portalAccessLinks,
+  tenants,
+} from "@/db/schema";
+import {
+  hashPortalToken,
+  parsePermissions,
+  parsePlotIds,
+  type PortalPermissions,
+  type PortalRole,
+} from "./portal-links";
+
+export const PORTAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{20,200}$/;
+
+export interface ResolvedPortalLink {
+  link: typeof portalAccessLinks.$inferSelect;
+  agency: typeof agencies.$inferSelect;
+  role: PortalRole;
+  plotIds: string[];
+  permissions: PortalPermissions;
+}
+
+export type PortalResolution =
+  | { ok: true; value: ResolvedPortalLink }
+  | { ok: false; status: number; code: string; error: string };
+
+/** Looks the link up by token hash and validates it is still usable. */
+export async function resolvePortalLink(
+  token: string
+): Promise<PortalResolution> {
+  const clean = (token ?? "").trim();
+  if (!PORTAL_TOKEN_PATTERN.test(clean)) {
+    return { ok: false, status: 400, code: "INVALID_TOKEN", error: "This portal link is not valid." };
+  }
+
+  const [link] = await db
+    .select()
+    .from(portalAccessLinks)
+    .where(eq(portalAccessLinks.tokenHash, hashPortalToken(clean)))
+    .limit(1);
+
+  if (!link) {
+    return { ok: false, status: 404, code: "LINK_NOT_FOUND", error: "This portal link was not found. Ask the agency for a new one." };
+  }
+  if (!link.isActive || link.revokedAt) {
+    return { ok: false, status: 410, code: "LINK_REVOKED", error: "This portal link has been revoked. Ask the agency for a new one." };
+  }
+
+  const [agency] = await db
+    .select()
+    .from(agencies)
+    .where(eq(agencies.id, link.agencyId))
+    .limit(1);
+  if (!agency) {
+    return { ok: false, status: 404, code: "AGENCY_NOT_FOUND", error: "The agency for this link no longer exists." };
+  }
+
+  const role: PortalRole = link.role === "landlord" ? "landlord" : "caretaker";
+  const plotIds = role === "caretaker"
+    ? [link.plotId].filter(Boolean)
+    : parsePlotIds(link.plotIdsJson);
+
+  return {
+    ok: true,
+    value: {
+      link,
+      agency,
+      role,
+      plotIds,
+      permissions: parsePermissions(link.permissionsJson, role),
+    },
+  };
+}
+
+/** Marks a use of the link (best effort — never blocks the payload). */
+export async function touchPortalLink(linkId: string): Promise<void> {
+  try {
+    await db
+      .update(portalAccessLinks)
+      .set({
+        accessCount: sql`${portalAccessLinks.accessCount} + 1`,
+        lastAccessedAt: new Date(),
+      })
+      .where(eq(portalAccessLinks.id, linkId));
+  } catch (error) {
+    console.error(
+      "[portal] failed to record access:",
+      error instanceof Error ? error.message : error
+    );
+  }
+}
+
+/** `YYYY-MM` for the Kenyan (UTC+3) calendar — the billing month label. */
+export function currentBillingMonth(now: Date = new Date()): string {
+  const kenya = new Date(now.getTime() + 3 * 60 * 60 * 1000);
+  return `${kenya.getUTCFullYear()}-${String(kenya.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+export interface PortalRosterEntry {
+  tenantId: string;
+  unitNumber: string;
+  fullName: string;
+  phone: string;
+  status: string;
+  moveInDate: string;
+  waterBillingMonth: string;
+  currentWaterBill: number;
+  waterArrears: number;
+  waterDue: number;
+  /** Only present for landlord links. */
+  monthlyRent?: number;
+  arrearsBroughtForward?: number;
+}
+
+export interface PortalPaymentEntry {
+  id: string;
+  tenantName: string;
+  unitNumber: string;
+  amount: number;
+  paymentDate: string;
+  billingPeriod: string;
+  paymentMethod: string;
+  mpesaCode: string;
+}
+
+export interface PortalPlotSummary {
+  plotId: string;
+  name: string;
+  code: string;
+  location: string;
+  landlordName: string;
+  caretakerName: string;
+  caretakerPhone: string;
+  totalUnits: number;
+  occupiedUnits: number;
+  vacantUnits: number;
+  occupancyRate: number;
+  roster: PortalRosterEntry[];
+  /** Landlord-only financial block. */
+  financials?: {
+    billingPeriod: string;
+    rentDue: number;
+    rentCollected: number;
+    rentArrears: number;
+    waterDue: number;
+    payments: PortalPaymentEntry[];
+  };
+}
+
+export interface PortalEvictionEntry {
+  noticeRef: string;
+  tenantName: string;
+  unitNumber: string;
+  breachCategory: string;
+  issueDate: string;
+  vacateDate: string;
+  status: string;
+  arrearsSnapshot: number;
+}
+
+export interface PortalMaintenanceEntry {
+  id: string;
+  title: string;
+  description: string;
+  priority: string;
+  status: string;
+  unitNumber: string;
+  reportedByName: string;
+  createdAt: string;
+  resolvedAt: string;
+}
+
+export interface PortalPayload {
+  role: PortalRole;
+  permissions: PortalPermissions;
+  recipient: { name: string; phone: string };
+  agency: {
+    id: string;
+    name: string;
+    displayName: string;
+    phone: string;
+    email: string;
+    address: string;
+    paybillNumber: string;
+    businessRegNo: string;
+    kraPin: string;
+    contactEmail: string;
+    registeredAddress: string;
+    accountingYearEnd: string;
+    showPoweredBy: boolean;
+  };
+  billingPeriod: string;
+  generatedAt: string;
+  accessCount: number;
+  lastAccessedAt: string;
+  plots: PortalPlotSummary[];
+  totals: {
+    totalUnits: number;
+    occupiedUnits: number;
+    vacantUnits: number;
+    occupancyRate: number;
+    rentDue: number;
+    rentCollected: number;
+    rentArrears: number;
+    waterDue: number;
+  };
+  activeEvictions: PortalEvictionEntry[];
+  openMaintenance: PortalMaintenanceEntry[];
+  maintenance: PortalMaintenanceEntry[];
+}
+
+function toNumber(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Builds the full portal payload for a resolved link, honouring the link's
+ * permissions (a caretaker link never receives rent figures).
+ */
+export async function buildPortalPayload(
+  resolved: ResolvedPortalLink
+): Promise<PortalPayload> {
+  const { link, agency, role, plotIds, permissions } = resolved;
+  const month = currentBillingMonth();
+
+  const plotRows = plotIds.length
+    ? await db
+        .select()
+        .from(plots)
+        .where(and(eq(plots.agencyId, link.agencyId), inArray(plots.id, plotIds)))
+        .orderBy(plots.name)
+    : [];
+
+  const tenantRows = plotIds.length
+    ? await db
+        .select()
+        .from(tenants)
+        .where(
+          and(eq(tenants.agencyId, link.agencyId), inArray(tenants.plotId, plotIds))
+        )
+        .orderBy(tenants.plotId, tenants.unitNumber)
+    : [];
+
+  const includeFinancials = role === "landlord" && permissions.financials;
+
+  const paymentRows = includeFinancials && plotIds.length
+    ? await db
+        .select()
+        .from(payments)
+        .where(
+          and(
+            eq(payments.agencyId, link.agencyId),
+            inArray(payments.plotId, plotIds),
+            eq(payments.billingPeriod, month)
+          )
+        )
+        .orderBy(desc(payments.paymentDate))
+        .limit(300)
+    : [];
+
+  const evictionRows =
+    role === "landlord" && permissions.evictions && plotIds.length
+      ? await db
+          .select()
+          .from(evictionNotices)
+          .where(
+            and(
+              eq(evictionNotices.agencyId, link.agencyId),
+              inArray(evictionNotices.plotId, plotIds),
+              inArray(evictionNotices.status, ["draft", "sent", "escalated"])
+            )
+          )
+          .orderBy(desc(evictionNotices.issueDate))
+          .limit(50)
+      : [];
+
+  const maintenanceScope = role === "caretaker" && link.plotId
+    ? and(
+        eq(maintenanceRequests.agencyId, link.agencyId),
+        eq(maintenanceRequests.plotId, link.plotId)
+      )
+    : plotIds.length
+      ? and(
+          eq(maintenanceRequests.agencyId, link.agencyId),
+          inArray(maintenanceRequests.plotId, plotIds)
+        )
+      : undefined;
+
+  const maintenanceRows = maintenanceScope
+    ? await db
+        .select()
+        .from(maintenanceRequests)
+        .where(maintenanceScope)
+        .orderBy(desc(maintenanceRequests.createdAt))
+        .limit(60)
+    : [];
+
+  const tenantNameById = new Map(tenantRows.map((row) => [row.id, row.fullName]));
+  const tenantUnitById = new Map(tenantRows.map((row) => [row.id, row.unitNumber]));
+
+  const tenantByPlot = new Map<string, typeof tenantRows>();
+  for (const tenant of tenantRows) {
+    const bucket = tenantByPlot.get(tenant.plotId) ?? [];
+    bucket.push(tenant);
+    tenantByPlot.set(tenant.plotId, bucket);
+  }
+
+  const paymentsByPlot = new Map<string, typeof paymentRows>();
+  for (const payment of paymentRows) {
+    const bucket = paymentsByPlot.get(payment.plotId) ?? [];
+    bucket.push(payment);
+    paymentsByPlot.set(payment.plotId, bucket);
+  }
+
+  const portalPlots: PortalPlotSummary[] = plotRows.map((plot) => {
+    const plotTenants = tenantByPlot.get(plot.id) ?? [];
+    const activeTenants = plotTenants.filter((tenant) => tenant.status === "active");
+    const totalUnits = Math.max(
+      toNumber(plot.totalUnits),
+      activeTenants.length
+    );
+    const occupiedUnits = activeTenants.length;
+
+    const roster: PortalRosterEntry[] = plotTenants.map((tenant) => {
+      const currentBill = toNumber(tenant.currentWaterBill);
+      const arrears = toNumber(tenant.waterArrears);
+      const entry: PortalRosterEntry = {
+        tenantId: tenant.id,
+        unitNumber: tenant.unitNumber,
+        fullName: tenant.fullName,
+        phone: tenant.phone,
+        status: tenant.status,
+        moveInDate: tenant.moveInDate,
+        waterBillingMonth: tenant.waterBillingMonth,
+        currentWaterBill: currentBill,
+        waterArrears: arrears,
+        waterDue: currentBill + arrears,
+      };
+      if (includeFinancials) {
+        entry.monthlyRent = toNumber(tenant.monthlyRent);
+        entry.arrearsBroughtForward = toNumber(tenant.arrearsBroughtForward);
+      }
+      return entry;
+    });
+
+    const summary: PortalPlotSummary = {
+      plotId: plot.id,
+      name: plot.name,
+      code: plot.code,
+      location: plot.location,
+      landlordName: plot.landlordName,
+      caretakerName: plot.caretakerName,
+      caretakerPhone: plot.caretakerPhone,
+      totalUnits,
+      occupiedUnits,
+      vacantUnits: Math.max(0, totalUnits - occupiedUnits),
+      occupancyRate:
+        totalUnits > 0 ? Math.round((occupiedUnits / totalUnits) * 100) : 0,
+      roster,
+    };
+
+    if (includeFinancials) {
+      const plotPayments = paymentsByPlot.get(plot.id) ?? [];
+      const rentDue =
+        activeTenants.reduce(
+          (sum, tenant) =>
+            sum + toNumber(tenant.monthlyRent) + toNumber(tenant.arrearsBroughtForward),
+          0
+        );
+      const rentCollected = plotPayments.reduce(
+        (sum, payment) => sum + toNumber(payment.amount),
+        0
+      );
+
+      summary.financials = {
+        billingPeriod: month,
+        rentDue,
+        rentCollected,
+        rentArrears: Math.max(0, rentDue - rentCollected),
+        waterDue: activeTenants.reduce(
+          (sum, tenant) =>
+            sum + toNumber(tenant.currentWaterBill) + toNumber(tenant.waterArrears),
+          0
+        ),
+        payments: plotPayments.map((payment) => ({
+          id: payment.id,
+          tenantName: tenantNameById.get(payment.tenantId) ?? "Tenant",
+          unitNumber: tenantUnitById.get(payment.tenantId) ?? "",
+          amount: toNumber(payment.amount),
+          paymentDate: payment.paymentDate,
+          billingPeriod: payment.billingPeriod,
+          paymentMethod: payment.paymentMethod,
+          mpesaCode: payment.mpesaCode,
+        })),
+      };
+    }
+
+    return summary;
+  });
+
+  const allRoster = portalPlots.flatMap((plot) => plot.roster);
+  const totalUnits = portalPlots.reduce((sum, plot) => sum + plot.totalUnits, 0);
+  const occupiedUnits = portalPlots.reduce((sum, plot) => sum + plot.occupiedUnits, 0);
+
+  const totals = {
+    totalUnits,
+    occupiedUnits,
+    vacantUnits: Math.max(0, totalUnits - occupiedUnits),
+    occupancyRate: totalUnits > 0 ? Math.round((occupiedUnits / totalUnits) * 100) : 0,
+    rentDue: portalPlots.reduce((sum, plot) => sum + (plot.financials?.rentDue ?? 0), 0),
+    rentCollected: portalPlots.reduce(
+      (sum, plot) => sum + (plot.financials?.rentCollected ?? 0),
+      0
+    ),
+    rentArrears: portalPlots.reduce(
+      (sum, plot) => sum + (plot.financials?.rentArrears ?? 0),
+      0
+    ),
+    waterDue: allRoster.reduce((sum, entry) => sum + entry.waterDue, 0),
+  };
+
+  return {
+    role,
+    permissions,
+    recipient: { name: link.recipientName, phone: link.recipientPhone },
+    agency: {
+      id: agency.id,
+      name: agency.name,
+      displayName: agency.displayName,
+      phone: agency.phone,
+      email: agency.email,
+      address: agency.address,
+      paybillNumber: agency.paybillNumber,
+      businessRegNo: agency.businessRegNo,
+      kraPin: agency.kraPin,
+      contactEmail: agency.contactEmail,
+      registeredAddress: agency.registeredAddress,
+      accountingYearEnd: agency.accountingYearEnd,
+      showPoweredBy: agency.showPoweredBy,
+    },
+    billingPeriod: month,
+    generatedAt: new Date().toISOString(),
+    accessCount: link.accessCount,
+    lastAccessedAt: link.lastAccessedAt ? link.lastAccessedAt.toISOString() : "",
+    plots: portalPlots,
+    totals,
+    activeEvictions: evictionRows.map((notice) => ({
+      noticeRef: notice.noticeRef,
+      tenantName: tenantNameById.get(notice.tenantId) ?? "Tenant",
+      unitNumber: notice.unitNumber,
+      breachCategory: notice.breachCategory,
+      issueDate: notice.issueDate,
+      vacateDate: notice.vacateDate,
+      status: notice.status,
+      arrearsSnapshot: toNumber(notice.arrearsSnapshot),
+    })),
+    openMaintenance: maintenanceRows
+      .filter((row) => row.status !== "resolved")
+      .map((row) => ({
+        id: row.id,
+        title: row.title,
+        description: row.description,
+        priority: row.priority,
+        status: row.status,
+        unitNumber: row.unitNumber,
+        reportedByName: row.reportedByName,
+        createdAt: row.createdAt.toISOString(),
+        resolvedAt: row.resolvedAt ? row.resolvedAt.toISOString() : "",
+      })),
+    maintenance: maintenanceRows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      description: row.description,
+      priority: row.priority,
+      status: row.status,
+      unitNumber: row.unitNumber,
+      reportedByName: row.reportedByName,
+      createdAt: row.createdAt.toISOString(),
+      resolvedAt: row.resolvedAt ? row.resolvedAt.toISOString() : "",
+    })),
+  };
+}

@@ -11,6 +11,7 @@ import {
   resolveActorContext,
   requireActorScope,
 } from "@/lib/rbac";
+import { requireWriteAccess } from "@/lib/tenant-guard";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 import { phoneForStorage } from "@/lib/phone";
 
@@ -86,6 +87,10 @@ export async function POST(request: NextRequest) {
       "create rental plots (Landlords and Caretakers cannot create or edit plots)"
     );
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const parsed = createPlotSchema.safeParse(body);
     if (!parsed.success) {

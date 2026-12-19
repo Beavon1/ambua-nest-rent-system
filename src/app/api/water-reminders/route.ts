@@ -17,6 +17,8 @@ import { getCurrentPeriod } from "@/lib/format";
 import {
   buildWaterReminderMessage,
   buildWaterTemplateParameters,
+  paybillForReminder,
+  type WaterPaybillDetails,
   defaultWaterDueDate,
   matchesPlotFilter,
   selectWaterReminderCandidates,
@@ -158,6 +160,8 @@ interface ReminderResult {
   error: string;
   message: string;
   totalWaterDue: number;
+  /** Paybill the tenant was told to pay into, and where it came from. */
+  paybill: WaterPaybillDetails;
 }
 
 /** POST /api/water-reminders — send one reminder, or a whole property in bulk. */
@@ -310,7 +314,10 @@ export async function POST(request: NextRequest) {
           getCurrentPeriod();
         const dueDate = input.dueDate || defaultWaterDueDate(billingMonth);
 
-        const message = buildWaterReminderMessage({
+        // One payload feeds the message text, the template variables and the
+        // response, so the paybill a tenant is told about is always the one the
+        // UI showed before sending.
+        const reminderPayload = {
           reminderType,
           tenantName: tenant.fullName,
           unitNumber: tenant.unitNumber,
@@ -319,10 +326,15 @@ export async function POST(request: NextRequest) {
           currentBill,
           arrears,
           dueDate,
+          paybillBusinessNo: plot.waterPaybillBusinessNo,
+          paybillAccountNo: plot.waterPaybillAccountNo,
+          tenantAccountNo: tenant.waterAccountNo,
           paybillNumber: letterhead.paybillNumber,
           agencyName: letterhead.agencyName,
           agencyPhone: letterhead.agentPhone,
-        });
+        };
+        const paybill = paybillForReminder(reminderPayload);
+        const message = buildWaterReminderMessage(reminderPayload);
 
         let delivery: "sent" | "queued" | "failed" = "queued";
         let waMessageId = "";
@@ -358,16 +370,7 @@ export async function POST(request: NextRequest) {
             template: {
               name: waterTemplateName(),
               language: "en",
-              parameters: buildWaterTemplateParameters({
-                reminderType,
-                tenantName: tenant.fullName,
-                unitNumber: tenant.unitNumber,
-                plotName: plot.name,
-                billingMonth,
-                currentBill,
-                arrears,
-                dueDate,
-              }),
+              parameters: buildWaterTemplateParameters(reminderPayload),
             },
             relatedType: "reminder",
             relatedId: tenant.id,
@@ -420,6 +423,7 @@ export async function POST(request: NextRequest) {
           error,
           message,
           totalWaterDue: waterTotalDue(currentBill, arrears),
+          paybill,
         });
       }
 
@@ -452,6 +456,7 @@ export async function POST(request: NextRequest) {
           billingMonth: input.billingMonth || undefined,
           totalDue,
           summary,
+          paybill: results[0]?.paybill,
         },
         metadata: {
           mode: input.mode,

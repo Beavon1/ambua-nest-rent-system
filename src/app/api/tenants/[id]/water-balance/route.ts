@@ -12,7 +12,7 @@ import {
 } from "@/lib/rbac";
 import { writeAuditLog } from "@/lib/audit";
 import { loadTenantAndPlot } from "@/lib/evictions-server";
-import { waterTotalDue } from "@/lib/water-billing";
+import { normalizePaybillValue, waterTotalDue } from "@/lib/water-billing";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +29,11 @@ const patchSchema = z.object({
     .default(""),
   settleOpenReminders: z.boolean().optional().default(false),
   note: z.string().trim().max(300).optional().default(""),
+  /**
+   * Optional unit-level water account (own meter / own water-company account).
+   * Send an empty string to clear it and fall back to the plot default.
+   */
+  waterAccountNo: z.string().trim().max(100).optional(),
 });
 
 function round2(value: number): number {
@@ -73,13 +78,14 @@ export async function PATCH(
     if (
       input.currentWaterBill === undefined &&
       input.waterArrears === undefined &&
+      input.waterAccountNo === undefined &&
       !input.billingMonth &&
       !input.settleOpenReminders
     ) {
       return Response.json(
         {
           error:
-            "Provide currentWaterBill, waterArrears, billingMonth or settleOpenReminders.",
+            "Provide currentWaterBill, waterArrears, waterAccountNo, billingMonth or settleOpenReminders.",
         },
         { status: 400 }
       );
@@ -101,6 +107,7 @@ export async function PATCH(
         currentWaterBill: Number(tenant.currentWaterBill) || 0,
         waterArrears: Number(tenant.waterArrears) || 0,
         waterBillingMonth: tenant.waterBillingMonth,
+        waterAccountNo: tenant.waterAccountNo,
       };
 
       const nextCurrent = round2(
@@ -112,6 +119,10 @@ export async function PATCH(
         input.waterArrears !== undefined ? input.waterArrears : before.waterArrears
       );
       const nextMonth = input.billingMonth || before.waterBillingMonth;
+      const nextAccountNo =
+        input.waterAccountNo !== undefined
+          ? normalizePaybillValue(input.waterAccountNo, 100)
+          : before.waterAccountNo;
 
       const [updated] = await db
         .update(tenants)
@@ -119,6 +130,7 @@ export async function PATCH(
           currentWaterBill: nextCurrent,
           waterArrears: nextArrears,
           waterBillingMonth: nextMonth,
+          waterAccountNo: nextAccountNo,
           updatedAt: new Date(),
         })
         .where(and(eq(tenants.id, tenant.id), eq(tenants.agencyId, actor.agencyId)))
@@ -147,12 +159,13 @@ export async function PATCH(
         action: "tenant_water_balance_updated",
         entityType: "tenant",
         entityId: tenant.id,
-        summary: `Water account for ${tenant.fullName} (Unit ${tenant.unitNumber}, ${plot.name}): bill ${before.currentWaterBill} → ${nextCurrent}, arrears ${before.waterArrears} → ${nextArrears}`.slice(0, 400),
+        summary: `Water account for ${tenant.fullName} (Unit ${tenant.unitNumber}, ${plot.name}): bill ${before.currentWaterBill} → ${nextCurrent}, arrears ${before.waterArrears} → ${nextArrears}, account ${before.waterAccountNo || "plot default"} → ${nextAccountNo || "plot default"}`.slice(0, 400),
         before,
         after: {
           currentWaterBill: nextCurrent,
           waterArrears: nextArrears,
           waterBillingMonth: nextMonth,
+          waterAccountNo: nextAccountNo,
           totalWaterDue: total,
         },
         metadata: {
@@ -168,6 +181,7 @@ export async function PATCH(
           currentWaterBill: nextCurrent,
           waterArrears: nextArrears,
           waterBillingMonth: nextMonth,
+          waterAccountNo: nextAccountNo,
           totalWaterDue: total,
         },
         settledReminders: settled,

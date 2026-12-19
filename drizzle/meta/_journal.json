@@ -22,6 +22,13 @@
       "when": 1766100002000,
       "tag": "0002_sprint3_evictions_water",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1766100003000,
+      "tag": "0003_water_paybill_settings",
+      "breakpoints": true
     }
   ]
 }

@@ -100,6 +100,20 @@ export const plots = pgTable(
     caretakerPhone: text("caretaker_phone").notNull().default(""),
     commissionRate: doublePrecision("commission_rate").notNull().default(5),
     totalUnits: integer("total_units").notNull().default(0),
+    /**
+     * Water Paybill details for this property.
+     *
+     * Water is billed separately from rent and, on these plots, is usually paid
+     * to the water company's own Paybill (e.g. ELDOWAS) rather than the rent
+     * Paybill. Blank means "fall back to the agency Paybill".
+     */
+    waterPaybillBusinessNo: text("water_paybill_business_no")
+      .notNull()
+      .default(""),
+    /** Default water account for the plot; tenants may override per meter. */
+    waterPaybillAccountNo: text("water_paybill_account_no")
+      .notNull()
+      .default(""),
     notes: text("notes").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -153,6 +167,11 @@ export const tenants = pgTable(
       .default(0),
     /** `YYYY-MM` of the bill held in `currentWaterBill`. */
     waterBillingMonth: text("water_billing_month").notNull().default(""),
+    /**
+     * Optional per-unit water account (own meter / own ELDOWAS account). Empty
+     * means "use the plot's default water account".
+     */
+    waterAccountNo: text("water_account_no").notNull().default(""),
     status: text("status").notNull().default("active"),
     lockoutActive: boolean("lockout_active").notNull().default(false),
     lockoutPenaltyDue: doublePrecision("lockout_penalty_due")

@@ -106,6 +106,12 @@ import {
   WaterBillingModal,
   type WaterTenantSummary,
 } from "./WaterBillingQuickActions";
+import {
+  WaterPaybillModal,
+  WaterPaybillSettingsStrip,
+  WaterPaybillSummary,
+  type WaterPaybillPlot,
+} from "./WaterPaybillSettings";
 import { OfficialStamp } from "./OfficialStamp";
 
 type ActiveTab =
@@ -208,6 +214,7 @@ export function AmbuaDashboard({
 
   // Tenant Messaging & Reminders Drawer
   const [waterTarget, setWaterTarget] = useState<WaterTenantSummary | null>(null);
+  const [paybillPlot, setPaybillPlot] = useState<WaterPaybillPlot | null>(null);
   const [messagingTarget, setMessagingTarget] = useState<{
     tenant: TenantLedgerItem;
     mode: "reminder" | "thank_you" | "custom";
@@ -1080,6 +1087,9 @@ export function AmbuaDashboard({
         status: t.status,
         currentWaterBill: t.currentWaterBill,
         waterArrears: t.waterArrears,
+        waterAccountNo: t.waterAccountNo,
+        plotWaterPaybillBusinessNo: t.plotWaterPaybillBusinessNo,
+        plotWaterPaybillAccountNo: t.plotWaterPaybillAccountNo,
       })),
     [workspace?.tenants]
   );
@@ -2657,7 +2667,19 @@ export function AmbuaDashboard({
                               </div>
                             </div>
 
-                            <div className="mt-5 flex items-center gap-2 border-t border-slate-100 pt-4">
+                            <WaterPaybillSummary
+                              plot={{
+                                id: plot.id,
+                                name: plot.name,
+                                waterPaybillBusinessNo: plot.waterPaybillBusinessNo,
+                                waterPaybillAccountNo: plot.waterPaybillAccountNo,
+                              }}
+                              agencyPaybillNumber={workspace.agency.paybillNumber}
+                              onEdit={setPaybillPlot}
+                              readOnly={viewRole !== "admin"}
+                            />
+
+                            <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-4">
                               <button
                                 type="button"
                                 onClick={() => setStatementPlot(plot)}
@@ -3089,6 +3111,11 @@ export function AmbuaDashboard({
                                           status: t.status,
                                           currentWaterBill: t.currentWaterBill,
                                           waterArrears: t.waterArrears,
+                                          waterAccountNo: t.waterAccountNo,
+                                          plotWaterPaybillBusinessNo:
+                                            t.plotWaterPaybillBusinessNo,
+                                          plotWaterPaybillAccountNo:
+                                            t.plotWaterPaybillAccountNo,
                                         }}
                                         onOpen={setWaterTarget}
                                       />
@@ -3408,11 +3435,27 @@ export function AmbuaDashboard({
                 {/* ---------- TAB 6c: WATER BILLS & ARREARS ---------- */}
                 {activeTab === "water" && (
                   <div className="space-y-5">
+                    <WaterPaybillSettingsStrip
+                      plots={workspace.plots.map((plot) => ({
+                        id: plot.id,
+                        name: plot.name,
+                        waterPaybillBusinessNo: plot.waterPaybillBusinessNo,
+                        waterPaybillAccountNo: plot.waterPaybillAccountNo,
+                      }))}
+                      agencyPaybillNumber={workspace.agency.paybillNumber}
+                      onToast={pushToast}
+                      readOnly={viewRole !== "admin"}
+                      onChanged={async () => {
+                        await fetchWorkspace(billingPeriod);
+                      }}
+                    />
                     <BulkWaterRemindersPanel
                       tenants={waterTenants}
                       plots={workspace.plots.map((plot) => ({
                         id: plot.id,
                         name: plot.name,
+                        waterPaybillBusinessNo: plot.waterPaybillBusinessNo,
+                        waterPaybillAccountNo: plot.waterPaybillAccountNo,
                       }))}
                       agency={{
                         name: workspace.agency.name,
@@ -3736,6 +3779,19 @@ export function AmbuaDashboard({
         }
       />
 
+      {paybillPlot && (
+        <WaterPaybillModal
+          plot={paybillPlot}
+          agencyPaybillNumber={workspace.agency.paybillNumber}
+          readOnly={viewRole !== "admin"}
+          onClose={() => setPaybillPlot(null)}
+          onSaved={async () => {
+            await fetchWorkspace(billingPeriod);
+          }}
+          onToast={pushToast}
+        />
+      )}
+
       {waterTarget && (
         <WaterBillingModal
           key={waterTarget.id}
@@ -3751,6 +3807,7 @@ export function AmbuaDashboard({
             await fetchWorkspace(billingPeriod);
           }}
           onToast={pushToast}
+          canEditPlotPaybill={viewRole === "admin"}
         />
       )}
 

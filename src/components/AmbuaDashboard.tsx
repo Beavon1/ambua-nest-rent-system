@@ -49,6 +49,7 @@ import {
   Link2,
   ChevronDown,
   DoorOpen,
+  ClipboardCheck,
 } from "lucide-react";
 import type {
   Agency,
@@ -104,6 +105,7 @@ import { MpesaPasteCard } from "./MpesaPasteCard";
 import { BankMessagesSection } from "./BankMessagesSection";
 import { WorkspaceSaasModal } from "./WorkspaceSaasModal";
 import { PortalLinksManager } from "./PortalLinksManager";
+import { CaretakerSubmissionsSection } from "./CaretakerSubmissionsSection";
 import { TrialStatusBanner } from "./TrialStatusBanner";
 import { BrandLogo } from "./BrandLogo";
 import { EvictionNoticesTab } from "./EvictionNoticesTab";
@@ -139,6 +141,7 @@ type ActiveTab =
   | "audit"
   | "backup"
   | "portallinks"
+  | "submissions"
   | "settings";
 
 const CACHE_KEY_PREFIX = "ambua-nest-v3-workspace-";
@@ -1252,6 +1255,12 @@ export function AmbuaDashboard({
       icon: Link2,
     },
     {
+      id: "submissions",
+      label: "Caretaker Submissions",
+      shortLabel: "Field",
+      icon: ClipboardCheck,
+    },
+    {
       id: "settings",
       label: "Settings & Stamp",
       shortLabel: "Settings",
@@ -1266,7 +1275,7 @@ export function AmbuaDashboard({
   const navSections: { label: string; ids: ActiveTab[] }[] = [
     { label: "Operations", ids: ["overview", "plots", "tenants", "agreements", "inspections"] },
     { label: "Payments & Arrears", ids: ["payments", "review", "water", "reminders", "bank"] },
-    { label: "Notices & Field", ids: ["notices", "evictions", "letters"] },
+    { label: "Notices & Field", ids: ["notices", "evictions", "letters", "submissions"] },
     { label: "Agency & System", ids: ["ai", "audit", "backup", "portallinks", "settings"] },
   ];
 
@@ -3848,6 +3857,11 @@ export function AmbuaDashboard({
                 )}
 
                 {/* ---------- TAB 9b: CARETAKER & LANDLORD PORTAL LINKS ---------- */}
+                {activeTab === "submissions" && (
+                  <CaretakerSubmissionsSection onToast={pushToast} />
+                )}
+
+                {/* ---------- TAB 9c: CARETAKER SUBMISSIONS REVIEW ---------- */}
                 {activeTab === "portallinks" && (
                   <PortalLinksManager
                     onToast={pushToast}

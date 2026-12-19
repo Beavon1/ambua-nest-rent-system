@@ -6,6 +6,13 @@ import { db } from "@/db";
 import { maintenanceRequests, tenants } from "@/db/schema";
 import { resolvePortalLink } from "@/lib/portal-link-server";
 import { writeAuditLog } from "@/lib/audit";
+import {
+  encodeMeta,
+  normalizeRepairCategory,
+  normalizeRepairScope,
+  validatePhotos,
+  type SubmissionMeta,
+} from "@/lib/submission-meta";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +21,9 @@ const ticketSchema = z.object({
   description: z.string().trim().max(1500).optional().default(""),
   priority: z.enum(["low", "medium", "high"]).optional().default("medium"),
   tenantId: z.string().trim().max(80).optional().default(""),
+  scope: z.string().trim().max(20).optional().default("unit"),
+  category: z.string().trim().max(30).optional().default("other"),
+  photos: z.array(z.unknown()).max(6).optional().default([]),
 });
 
 /**
@@ -22,6 +32,12 @@ const ticketSchema = z.object({
  * Available to caretaker links (their plot) and landlord links (their plots).
  * The ticket is stamped with the link that reported it so the agency can see
  * who raised it and can deactivate that link if it is abused.
+ *
+ * Caretaker tickets also carry scope (unit | compound), a repair category and
+ * up to three compressed photos. Those travel in the ticket description as a
+ * metadata envelope (`submission-meta.ts`) so the schema stays untouched, and
+ * the workflow badge starts at `caretaker_submitted` for the admin → landlord
+ * approval chain.
  */
 export async function POST(
   request: Request,
@@ -80,7 +96,40 @@ export async function POST(
       }
     }
 
+    const photoCheck = validatePhotos(parsed.data.photos);
+    if (!photoCheck.ok) {
+      return Response.json(
+        { error: photoCheck.error, code: "PHOTO_LIMIT" },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
     const now = new Date();
+    const reporterName =
+      link.recipientName || (role === "landlord" ? "Landlord" : "Caretaker");
+    const meta: SubmissionMeta = {
+      kind: "repair",
+      // A landlord reporting on their own property is already past the
+      // caretaker step; a caretaker report starts the chain.
+      workflow: role === "landlord" ? "admin_reviewed" : "caretaker_submitted",
+      scope: normalizeRepairScope(parsed.data.scope),
+      category: normalizeRepairCategory(parsed.data.category),
+      photos: photoCheck.photos,
+      submittedByToken: link.id,
+      submittedByRole: role,
+      submittedByName: reporterName,
+      submittedAt: now.toISOString(),
+      history: [
+        {
+          stage: role === "landlord" ? "admin_reviewed" : "caretaker_submitted",
+          at: now.toISOString(),
+          by: reporterName,
+          role,
+          note: "Repair reported from portal link",
+        },
+      ],
+    };
+
     const [ticket] = await db
       .insert(maintenanceRequests)
       .values({
@@ -92,7 +141,7 @@ export async function POST(
         reportedByLinkId: link.id,
         reportedByName: link.recipientName || (role === "landlord" ? "Landlord" : "Caretaker"),
         title: parsed.data.title,
-        description: parsed.data.description,
+        description: encodeMeta(parsed.data.description, meta),
         priority: parsed.data.priority,
         status: "open",
         createdAt: now,
@@ -116,6 +165,10 @@ export async function POST(
         plotId,
         unitNumber,
         reportedByLinkId: link.id,
+        scope: meta.scope,
+        category: meta.category,
+        photos: meta.photos?.length ?? 0,
+        workflow: meta.workflow,
       },
       ip: request.headers.get("x-forwarded-for") ?? "",
       userAgent: request.headers.get("user-agent") ?? "",
@@ -132,6 +185,10 @@ export async function POST(
           status: ticket.status,
           unitNumber: ticket.unitNumber,
           reportedByName: ticket.reportedByName,
+          scope: meta.scope,
+          category: meta.category,
+          photos: meta.photos?.length ?? 0,
+          workflow: meta.workflow,
           createdAt: ticket.createdAt.toISOString(),
           resolvedAt: "",
         },

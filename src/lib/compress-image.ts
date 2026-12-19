@@ -1,0 +1,81 @@
+/**
+ * Client-side photo compression for portal submissions.
+ *
+ * Caretakers are on phones with limited data, and the database stores images in
+ * text columns, so a raw phone photo (3–6 MB) can never be uploaded. Every photo
+ * is down-scaled to a sane long edge, re-encoded as JPEG and checked against the
+ * server's limits before it is sent.
+ */
+import { MAX_PHOTOS, MAX_PHOTO_CHARS } from "./submission-meta";
+
+export interface CompressedPhoto {
+  id: string;
+  dataUrl: string;
+  name: string;
+  kb: number;
+}
+
+const MAX_EDGE = 1000;
+const QUALITY = 0.62;
+
+function approxKb(dataUrl: string): number {
+  return Math.round((dataUrl.length * 3) / 4 / 1024);
+}
+
+/** Compresses one File/Blob to a JPEG data URL under the server limit. */
+export async function compressPhoto(file: File): Promise<CompressedPhoto> {
+  const bitmap = await createImageBitmap(file).catch(async () => {
+    // Safari fallback: decode through an <img> element.
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      return img;
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 5_000);
+    }
+  });
+
+  const sourceWidth = "width" in bitmap ? bitmap.width : 0;
+  const sourceHeight = "height" in bitmap ? bitmap.height : 0;
+  const scale = Math.min(1, MAX_EDGE / Math.max(sourceWidth || 1, sourceHeight || 1));
+  const width = Math.max(1, Math.round((sourceWidth || MAX_EDGE) * scale));
+  const height = Math.max(1, Math.round((sourceHeight || MAX_EDGE) * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("This browser cannot compress photos.");
+  context.drawImage(bitmap as CanvasImageSource, 0, 0, width, height);
+
+  let quality = QUALITY;
+  let dataUrl = canvas.toDataURL("image/jpeg", quality);
+  // Step the quality down until the payload comfortably fits.
+  while (dataUrl.length > MAX_PHOTO_CHARS * 0.9 && quality > 0.3) {
+    quality -= 0.12;
+    dataUrl = canvas.toDataURL("image/jpeg", quality);
+  }
+  if (dataUrl.length > MAX_PHOTO_CHARS) {
+    throw new Error("That photo is still too large after compression — try another.");
+  }
+
+  return {
+    id: `photo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    dataUrl,
+    name: file.name.slice(0, 60),
+    kb: approxKb(dataUrl),
+  };
+}
+
+/** Compresses a selection of files, enforcing the per-submission limit. */
+export async function compressPhotos(files: File[]): Promise<CompressedPhoto[]> {
+  const chosen = files.slice(0, MAX_PHOTOS);
+  const out: CompressedPhoto[] = [];
+  for (const file of chosen) {
+    if (!file.type.startsWith("image/")) continue;
+    out.push(await compressPhoto(file));
+  }
+  return out;
+}

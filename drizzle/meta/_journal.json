@@ -15,6 +15,13 @@
       "when": 1766100001000,
       "tag": "0001_sprint2_reconciliation",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1766100002000,
+      "tag": "0002_sprint3_evictions_water",
+      "breakpoints": true
     }
   ]
 }

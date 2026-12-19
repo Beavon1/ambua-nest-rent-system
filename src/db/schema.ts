@@ -6,6 +6,8 @@ import {
   integer,
   boolean,
   timestamp,
+  date,
+  numeric,
   index,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
@@ -129,6 +131,28 @@ export const tenants = pgTable(
     arrearsBroughtForward: doublePrecision("arrears_brought_forward")
       .notNull()
       .default(0),
+    /**
+     * Water account for multi-unit plots (e.g. Chinese Plot) where each tenant
+     * is metered separately. `currentWaterBill` is the bill for the active
+     * billing month; `waterArrears` is everything carried forward from earlier
+     * months that has not been settled yet. Total water due = both added.
+     */
+    waterArrears: numeric("water_arrears", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    currentWaterBill: numeric("current_water_bill", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    /** `YYYY-MM` of the bill held in `currentWaterBill`. */
+    waterBillingMonth: text("water_billing_month").notNull().default(""),
     status: text("status").notNull().default("active"),
     lockoutActive: boolean("lockout_active").notNull().default(false),
     lockoutPenaltyDue: doublePrecision("lockout_penalty_due")
@@ -921,8 +945,157 @@ export const whatsappMessages = pgTable(
   ]
 );
 
+/**
+ * Formal notices to vacate / breach notices served on a tenant.
+ *
+ * `notice_ref` is human-quotable (ANR/NTV/2026-001) and unique per workspace so
+ * an agent, tenant and caretaker can all refer to the same document. Date maths
+ * (`vacate_date = issue_date + notice_days`) is stored, not recomputed, because
+ * a notice is a legal document: later edits to the tenant must not move it.
+ */
+export const evictionNotices = pgTable(
+  "eviction_notices",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .default("ambua-nest-agency")
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    noticeRef: text("notice_ref").notNull(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    /** The "property" in Kenyan tenancy language — this system's `plots`. */
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    /** Snapshot of the unit label at issue time (units are strings here). */
+    unitNumber: text("unit_number").notNull().default(""),
+    /** non_payment | chronic_late_payment | utility_arrears | subletting | … */
+    breachCategory: text("breach_category").notNull().default("non_payment"),
+    breachDetails: text("breach_details").notNull().default(""),
+    noticeDays: integer("notice_days").notNull().default(30),
+    issueDate: date("issue_date", { mode: "string" }).notNull(),
+    vacateDate: date("vacate_date", { mode: "string" }).notNull(),
+    /** Rent arrears at the moment the notice was served (evidence snapshot). */
+    arrearsSnapshot: numeric("arrears_snapshot", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    waterArrearsSnapshot: numeric("water_arrears_snapshot", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    /** whatsapp | copied | printed */
+    deliveryChannel: text("delivery_channel").notNull().default("whatsapp"),
+    whatsappMessageId: text("whatsapp_message_id").notNull().default(""),
+    /** draft | sent | remedied | vacated | escalated */
+    status: text("status").notNull().default("draft"),
+    noticeBody: text("notice_body").notNull().default(""),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    remediedAt: timestamp("remedied_at", { withTimezone: true }),
+    createdBy: text("created_by").notNull().default("system"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_eviction_notices_agency_ref").on(
+      table.agencyId,
+      table.noticeRef
+    ),
+    index("idx_eviction_notices_tenant").on(table.tenantId),
+    index("idx_eviction_notices_status").on(table.status),
+    index("idx_eviction_notices_agency").on(table.agencyId),
+    index("idx_eviction_notices_plot").on(table.plotId),
+    index("idx_eviction_notices_created").on(table.createdAt),
+  ]
+);
+
+/**
+ * Water bill / arrears reminder log.
+ *
+ * Every reminder is written here — including the ones delivered by hand
+ * (`delivery_channel = 'copied'`) — so a plot office can prove a tenant was
+ * told about a balance and when.
+ */
+export const waterReminders = pgTable(
+  "water_reminders",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .default("ambua-nest-agency")
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    unitNumber: text("unit_number").notNull().default(""),
+    /** new_bill | unsettled_arrears */
+    reminderType: text("reminder_type").notNull().default("new_bill"),
+    billingMonth: text("billing_month").notNull().default(""),
+    currentBillAmount: numeric("current_bill_amount", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    arrearsAmount: numeric("arrears_amount", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    totalWaterDue: numeric("total_water_due", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    /** whatsapp | copied */
+    deliveryChannel: text("delivery_channel").notNull().default("whatsapp"),
+    whatsappMessageId: text("whatsapp_message_id").notNull().default(""),
+    messageBody: text("message_body").notNull().default(""),
+    /** sent | settled */
+    status: text("status").notNull().default("sent"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+    createdBy: text("created_by").notNull().default("system"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_water_reminders_tenant").on(table.tenantId),
+    index("idx_water_reminders_agency").on(table.agencyId),
+    index("idx_water_reminders_plot").on(table.plotId),
+    index("idx_water_reminders_status").on(table.status),
+    index("idx_water_reminders_created").on(table.createdAt),
+  ]
+);
+
 export type MpesaIngestionEventRow = typeof mpesaIngestionEvents.$inferSelect;
 export type WhatsAppMessageRow = typeof whatsappMessages.$inferSelect;
+export type EvictionNoticeRow = typeof evictionNotices.$inferSelect;
+export type WaterReminderRow = typeof waterReminders.$inferSelect;
 
 export type MpesaSubmissionRow = typeof mpesaSubmissions.$inferSelect;
 export type BankMessageRow = typeof bankMessages.$inferSelect;

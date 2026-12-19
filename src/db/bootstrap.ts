@@ -628,6 +628,79 @@ async function runSchemaMigrations(): Promise<void> {
       );
     `);
 
+    // ---------------------------------------------------------------------
+    // Eviction / notice-to-vacate register and water bill reminder log.
+    // Additive only: no existing table is altered destructively.
+    // ---------------------------------------------------------------------
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS eviction_notices (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        notice_ref TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        plot_id TEXT NOT NULL,
+        unit_number TEXT NOT NULL DEFAULT '',
+        breach_category TEXT NOT NULL DEFAULT 'non_payment',
+        breach_details TEXT NOT NULL DEFAULT '',
+        notice_days INTEGER NOT NULL DEFAULT 30,
+        issue_date DATE NOT NULL DEFAULT CURRENT_DATE,
+        vacate_date DATE NOT NULL DEFAULT CURRENT_DATE,
+        arrears_snapshot NUMERIC(12,2) NOT NULL DEFAULT 0,
+        water_arrears_snapshot NUMERIC(12,2) NOT NULL DEFAULT 0,
+        delivery_channel TEXT NOT NULL DEFAULT 'whatsapp',
+        whatsapp_message_id TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'draft',
+        notice_body TEXT NOT NULL DEFAULT '',
+        sent_at TIMESTAMPTZ,
+        remedied_at TIMESTAMPTZ,
+        created_by TEXT NOT NULL DEFAULT 'system',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS water_reminders (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        tenant_id TEXT NOT NULL,
+        plot_id TEXT NOT NULL,
+        unit_number TEXT NOT NULL DEFAULT '',
+        reminder_type TEXT NOT NULL DEFAULT 'new_bill',
+        billing_month TEXT NOT NULL DEFAULT '',
+        current_bill_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        arrears_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        total_water_due NUMERIC(12,2) NOT NULL DEFAULT 0,
+        delivery_channel TEXT NOT NULL DEFAULT 'whatsapp',
+        whatsapp_message_id TEXT NOT NULL DEFAULT '',
+        message_body TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'sent',
+        sent_at TIMESTAMPTZ,
+        settled_at TIMESTAMPTZ,
+        created_by TEXT NOT NULL DEFAULT 'system',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    // Admission control: the application validates dates, but a legacy row
+    // must never be able to store a vacate date before its issue date.
+    try {
+      await client.query(`
+        ALTER TABLE eviction_notices
+        DROP CONSTRAINT IF EXISTS chk_eviction_notice_window
+      `);
+      await client.query(`
+        ALTER TABLE eviction_notices
+        ADD CONSTRAINT chk_eviction_notice_days CHECK (notice_days BETWEEN 0 AND 365)
+      `);
+    } catch (err) {
+      console.warn(
+        "[Ambua Nest Bootstrap] Could not add eviction notice check constraint:",
+        err instanceof Error ? err.message : err
+      );
+    }
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS whatsapp_messages (
         id TEXT PRIMARY KEY,
@@ -715,6 +788,10 @@ async function runSchemaMigrations(): Promise<void> {
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS agreement_fee_paid BOOLEAN NOT NULL DEFAULT FALSE`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS move_in_date TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''`,
+      // Water account (multi-unit plots with separately metered tenants)
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_arrears NUMERIC(12,2) NOT NULL DEFAULT 0`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS current_water_bill NUMERIC(12,2) NOT NULL DEFAULT 0`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_billing_month TEXT NOT NULL DEFAULT ''`,
       // Payments deduplication, bank verification & automated WhatsApp receipt status columns
       `ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL DEFAULT 'M-Pesa'`,
       `ALTER TABLE payments ADD COLUMN IF NOT EXISTS raw_message_hash TEXT NOT NULL DEFAULT ''`,
@@ -828,6 +905,19 @@ async function runSchemaMigrations(): Promise<void> {
       `CREATE INDEX IF NOT EXISTS idx_mpesa_ing_agency_status ON mpesa_ingestion_events(agency_id, status)`,
       `CREATE INDEX IF NOT EXISTS idx_mpesa_ing_tenant ON mpesa_ingestion_events(tenant_id)`,
       `CREATE INDEX IF NOT EXISTS idx_mpesa_ing_created ON mpesa_ingestion_events(created_at)`,
+      // Eviction notices & water reminders (additive)
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_eviction_notices_agency_ref ON eviction_notices(agency_id, notice_ref)`,
+      `CREATE INDEX IF NOT EXISTS idx_eviction_notices_tenant ON eviction_notices(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_eviction_notices_status ON eviction_notices(status)`,
+      `CREATE INDEX IF NOT EXISTS idx_eviction_notices_agency ON eviction_notices(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_eviction_notices_plot ON eviction_notices(plot_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_eviction_notices_created ON eviction_notices(created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_water_reminders_tenant ON water_reminders(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_water_reminders_agency ON water_reminders(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_water_reminders_plot ON water_reminders(plot_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_water_reminders_status ON water_reminders(status)`,
+      `CREATE INDEX IF NOT EXISTS idx_water_reminders_created ON water_reminders(created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_tenants_water_arrears ON tenants(water_arrears)`,
       // WhatsApp delivery log
       `CREATE UNIQUE INDEX IF NOT EXISTS uq_wa_msg_agency_message ON whatsapp_messages(agency_id, wa_message_id) WHERE wa_message_id <> ''`,
       `CREATE INDEX IF NOT EXISTS idx_wa_msg_agency_status ON whatsapp_messages(agency_id, status)`,

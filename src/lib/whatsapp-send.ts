@@ -1,12 +1,18 @@
 /**
  * Outbound WhatsApp sending (Cloud API) with delivery-log bookkeeping.
  *
- * Two paths:
- *  - `sendWhatsAppText()` actually calls Meta when the Cloud API env vars are
- *    set, and records the message id so status callbacks can advance it.
+ * Three paths:
+ *  - `sendWhatsAppText()` sends a free-form text message. Meta only accepts
+ *    these inside the 24-hour customer-service window.
+ *  - `sendWhatsAppTemplate()` sends a pre-approved Utility template, which is
+ *    the only thing Meta accepts once that window has expired.
  *  - `logQueuedWhatsAppMessage()` records a message that will be sent by hand
  *    (wa.me deep link) so reminders and notices still appear in the delivery
  *    log with a `queued` status.
+ *
+ * Every path writes a `whatsapp_messages` row first, so a crash after the HTTP
+ * call still leaves an audit trail, and Meta's status callbacks can advance the
+ * row from `queued` → `sent` → `delivered` → `read`.
  */
 import crypto from "crypto";
 import { eq } from "drizzle-orm";
@@ -18,6 +24,9 @@ import {
   type WhatsAppRelatedType,
 } from "./whatsapp-log";
 
+/** Meta error code for "re-engagement required" (24h window closed). */
+export const REENGAGEMENT_ERROR_CODE = 131047;
+
 export interface WhatsAppCloudConfig {
   accessToken: string;
   phoneNumberId: string;
@@ -25,10 +34,26 @@ export interface WhatsAppCloudConfig {
   configured: boolean;
 }
 
+/**
+ * Reads the Cloud API credentials.
+ *
+ * `WHATSAPP_CLOUD_ACCESS_TOKEN` is the canonical name in this codebase;
+ * `WHATSAPP_TOKEN` is accepted too because it is what Meta's own dashboard and
+ * most tutorials use, so a Render service configured either way works.
+ */
 export function getWhatsAppCloudConfig(): WhatsAppCloudConfig {
-  const accessToken = process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() || "";
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || "";
-  const apiVersion = process.env.WHATSAPP_API_VERSION?.trim() || "v20.0";
+  const accessToken =
+    process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() ||
+    process.env.WHATSAPP_TOKEN?.trim() ||
+    "";
+  const phoneNumberId =
+    process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() ||
+    process.env.WHATSAPP_BUSINESS_PHONE_NUMBER_ID?.trim() ||
+    "";
+  const apiVersion =
+    process.env.WHATSAPP_API_VERSION?.trim() ||
+    process.env.META_GRAPH_API_VERSION?.trim() ||
+    "v21.0";
   return {
     accessToken,
     phoneNumberId,
@@ -52,8 +77,63 @@ export interface SendWhatsAppTextResult {
   waMessageId: string;
   logId: string;
   error: string;
+  /** Meta's numeric error code (0 when the call succeeded or never happened). */
+  errorCode: number;
   provider: "cloud" | "manual";
   waLinkTo: string;
+  /** Body actually handed to WhatsApp (text mode). */
+  body: string;
+}
+
+export interface SendWhatsAppTemplateInput {
+  agencyId: string;
+  to: string;
+  /** Approved template name, e.g. `tenancy_breach_notice`. */
+  templateName: string;
+  /** Template language code — `en` for Ambua Nest's Utility templates. */
+  languageCode?: string;
+  /** Ordered `{{1}}`, `{{2}}` … body parameters. */
+  bodyParameters: string[];
+  relatedType?: WhatsAppRelatedType;
+  relatedId?: string;
+  /** Rendered text kept in the delivery log so the log stays human-readable. */
+  bodyPreview: string;
+}
+
+export interface SendWhatsAppTemplateResult {
+  status: "queued" | "sent" | "failed";
+  waMessageId: string;
+  logId: string;
+  error: string;
+  errorCode: number;
+  provider: "cloud" | "manual";
+  waLinkTo: string;
+  templateName: string;
+}
+
+interface GraphError {
+  message?: string;
+  code?: number;
+  error_subcode?: number;
+}
+
+interface GraphResponse {
+  messages?: Array<{ id?: string }>;
+  error?: GraphError;
+}
+
+/** Template body parameters must be single-line and short. */
+export function sanitizeTemplateParameter(value: string, max = 240): string {
+  const cleaned = (value ?? "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!cleaned) return "-";
+  return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned;
+}
+
+function msisdnOrError(to: string): string {
+  return toWhatsAppMsisdn(to);
 }
 
 /**
@@ -64,7 +144,7 @@ export interface SendWhatsAppTextResult {
 export async function sendWhatsAppText(
   input: SendWhatsAppTextInput
 ): Promise<SendWhatsAppTextResult> {
-  const msisdn = toWhatsAppMsisdn(input.to);
+  const msisdn = msisdnOrError(input.to);
   const config = getWhatsAppCloudConfig();
   const body = input.body ?? "";
 
@@ -87,8 +167,10 @@ export async function sendWhatsAppText(
       waMessageId: "",
       logId: logged.id,
       error: "Recipient phone is not a valid Kenyan number.",
+      errorCode: 0,
       provider: "manual",
       waLinkTo: "",
+      body,
     };
   }
 
@@ -111,8 +193,10 @@ export async function sendWhatsAppText(
       waMessageId: "",
       logId: logged.id,
       error: "WhatsApp Cloud API not configured — send with the wa.me link.",
+      errorCode: 0,
       provider: "manual",
       waLinkTo: msisdn,
+      body,
     };
   }
 
@@ -149,21 +233,22 @@ export async function sendWhatsAppText(
       }
     );
 
-    const json = (await response.json().catch(() => ({}))) as {
-      messages?: Array<{ id?: string }>;
-      error?: { message?: string };
-    };
+    const json = (await response.json().catch(() => ({}))) as GraphResponse;
 
     if (!response.ok) {
-      const error = json.error?.message || `WhatsApp Cloud API HTTP ${response.status}`;
+      const error =
+        json.error?.message || `WhatsApp Cloud API HTTP ${response.status}`;
+      const errorCode = Number(json.error?.code ?? 0);
       await markMessageFailed(pending.id, error);
       return {
         status: "failed",
         waMessageId: "",
         logId: pending.id,
         error,
+        errorCode,
         provider: "cloud",
         waLinkTo: msisdn,
+        body,
       };
     }
 
@@ -179,20 +264,196 @@ export async function sendWhatsAppText(
       waMessageId,
       logId: pending.id,
       error: "",
+      errorCode: 0,
       provider: "cloud",
       waLinkTo: msisdn,
+      body,
     };
   } catch (error) {
     const message =
-      error instanceof Error ? error.message : "Network error calling the WhatsApp API.";
+      error instanceof Error
+        ? error.message
+        : "Network error calling the WhatsApp API.";
     await markMessageFailed(pending.id, message);
     return {
       status: "failed",
       waMessageId: "",
       logId: pending.id,
       error: message,
+      errorCode: 0,
       provider: "cloud",
       waLinkTo: msisdn,
+      body,
+    };
+  }
+}
+
+/**
+ * Sends an approved Utility template. Outside the 24-hour window this is the
+ * only delivery Meta permits, so notices and water reminders fall back here.
+ */
+export async function sendWhatsAppTemplate(
+  input: SendWhatsAppTemplateInput
+): Promise<SendWhatsAppTemplateResult> {
+  const msisdn = msisdnOrError(input.to);
+  const config = getWhatsAppCloudConfig();
+  const languageCode = input.languageCode?.trim() || "en";
+  const parameters = input.bodyParameters.map((value) =>
+    sanitizeTemplateParameter(value)
+  );
+  const preview = input.bodyPreview || `[template:${input.templateName}]`;
+
+  if (!msisdn) {
+    const logged = await recordWhatsAppMessage({
+      agencyId: input.agencyId,
+      direction: "outbound",
+      waMessageId: `wa-failed-${crypto.randomUUID().slice(0, 12)}`,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      recipientPhone: input.to,
+      templateName: input.templateName,
+      bodyPreview: preview,
+      status: "failed",
+      error: "Recipient phone is not a valid Kenyan number.",
+      provider: "manual",
+    });
+    return {
+      status: "failed",
+      waMessageId: "",
+      logId: logged.id,
+      error: "Recipient phone is not a valid Kenyan number.",
+      errorCode: 0,
+      provider: "manual",
+      waLinkTo: "",
+      templateName: input.templateName,
+    };
+  }
+
+  if (!config.configured) {
+    const logged = await recordWhatsAppMessage({
+      agencyId: input.agencyId,
+      direction: "outbound",
+      waMessageId: `wa-manual-${crypto.randomUUID().slice(0, 12)}`,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      recipientPhone: msisdn,
+      templateName: input.templateName,
+      bodyPreview: preview,
+      status: "queued",
+      error: "WhatsApp Cloud API not configured — send with the wa.me link.",
+      provider: "manual",
+    });
+    return {
+      status: "queued",
+      waMessageId: "",
+      logId: logged.id,
+      error: "WhatsApp Cloud API not configured — send with the wa.me link.",
+      errorCode: 0,
+      provider: "manual",
+      waLinkTo: msisdn,
+      templateName: input.templateName,
+    };
+  }
+
+  const pending = await recordWhatsAppMessage({
+    agencyId: input.agencyId,
+    direction: "outbound",
+    waMessageId: `wa-pending-${crypto.randomUUID().slice(0, 12)}`,
+    relatedType: input.relatedType,
+    relatedId: input.relatedId,
+    recipientPhone: msisdn,
+    templateName: input.templateName,
+    bodyPreview: preview,
+    status: "queued",
+    provider: "cloud",
+  });
+
+  try {
+    const response = await fetch(
+      `https://graph.facebook.com/${config.apiVersion}/${config.phoneNumberId}/messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${config.accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: msisdn,
+          type: "template",
+          template: {
+            name: input.templateName,
+            language: { code: languageCode },
+            components:
+              parameters.length > 0
+                ? [
+                    {
+                      type: "body",
+                      parameters: parameters.map((text) => ({
+                        type: "text",
+                        text,
+                      })),
+                    },
+                  ]
+                : [],
+          },
+        }),
+      }
+    );
+
+    const json = (await response.json().catch(() => ({}))) as GraphResponse;
+
+    if (!response.ok) {
+      const error =
+        json.error?.message ||
+        `WhatsApp Cloud API template HTTP ${response.status}`;
+      const errorCode = Number(json.error?.code ?? 0);
+      await markMessageFailed(pending.id, error);
+      return {
+        status: "failed",
+        waMessageId: "",
+        logId: pending.id,
+        error,
+        errorCode,
+        provider: "cloud",
+        waLinkTo: msisdn,
+        templateName: input.templateName,
+      };
+    }
+
+    const waMessageId = json.messages?.[0]?.id || "";
+    if (waMessageId) {
+      await adoptWaMessageId(pending.id, waMessageId);
+    } else {
+      await markMessageStatus(pending.id, "sent");
+    }
+
+    return {
+      status: "sent",
+      waMessageId,
+      logId: pending.id,
+      error: "",
+      errorCode: 0,
+      provider: "cloud",
+      waLinkTo: msisdn,
+      templateName: input.templateName,
+    };
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : "Network error calling the WhatsApp API.";
+    await markMessageFailed(pending.id, message);
+    return {
+      status: "failed",
+      waMessageId: "",
+      logId: pending.id,
+      error: message,
+      errorCode: 0,
+      provider: "cloud",
+      waLinkTo: msisdn,
+      templateName: input.templateName,
     };
   }
 }

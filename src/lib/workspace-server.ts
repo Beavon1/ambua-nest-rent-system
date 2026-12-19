@@ -451,6 +451,11 @@ export async function getWorkspacePayload(
           lastMpesaCode: payStats?.lastCode ?? "",
           lastPaymentDate: payStats?.lastDate ?? "",
           paymentCountForPeriod: payStats?.count ?? 0,
+          currentWaterBill: Number(t.currentWaterBill) || 0,
+          waterArrears: Number(t.waterArrears) || 0,
+          waterTotalDue:
+            (Number(t.currentWaterBill) || 0) + (Number(t.waterArrears) || 0),
+          waterBillingMonth: t.waterBillingMonth,
         };
       })
       .sort((a, b) => {

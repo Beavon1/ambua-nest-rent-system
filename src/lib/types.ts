@@ -147,6 +147,14 @@ export interface TenantLedgerItem {
   lastMpesaCode: string;
   lastPaymentDate: string;
   paymentCountForPeriod: number;
+  /** Water billed for the active month (multi-unit plots with own meters). */
+  currentWaterBill: number;
+  /** Water carried forward from earlier months and still unsettled. */
+  waterArrears: number;
+  /** currentWaterBill + waterArrears — what the tenant must pay for water. */
+  waterTotalDue: number;
+  /** `YYYY-MM` of the bill held in currentWaterBill. */
+  waterBillingMonth: string;
 }
 
 export interface PaymentItem {

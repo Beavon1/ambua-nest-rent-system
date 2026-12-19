@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS eviction_notices (
 DO $$
 BEGIN
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'fk_eviction_notices_agency'
+    SELECT 1 FROM pg_constraint WHERE conname = 'fk_eviction_notices_agency' AND conrelid = to_regclass('public.eviction_notices')
   ) THEN
     ALTER TABLE eviction_notices
       ADD CONSTRAINT fk_eviction_notices_agency
@@ -58,7 +58,7 @@ BEGIN
   END IF;
 
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'fk_eviction_notices_tenant'
+    SELECT 1 FROM pg_constraint WHERE conname = 'fk_eviction_notices_tenant' AND conrelid = to_regclass('public.eviction_notices')
   ) THEN
     ALTER TABLE eviction_notices
       ADD CONSTRAINT fk_eviction_notices_tenant
@@ -66,7 +66,7 @@ BEGIN
   END IF;
 
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'fk_eviction_notices_plot'
+    SELECT 1 FROM pg_constraint WHERE conname = 'fk_eviction_notices_plot' AND conrelid = to_regclass('public.eviction_notices')
   ) THEN
     ALTER TABLE eviction_notices
       ADD CONSTRAINT fk_eviction_notices_plot
@@ -74,7 +74,7 @@ BEGIN
   END IF;
 
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'chk_eviction_notice_days'
+    SELECT 1 FROM pg_constraint WHERE conname = 'chk_eviction_notice_days' AND conrelid = to_regclass('public.eviction_notices')
   ) THEN
     ALTER TABLE eviction_notices
       ADD CONSTRAINT chk_eviction_notice_days
@@ -134,7 +134,7 @@ CREATE TABLE IF NOT EXISTS water_reminders (
 DO $$
 BEGIN
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'fk_water_reminders_agency'
+    SELECT 1 FROM pg_constraint WHERE conname = 'fk_water_reminders_agency' AND conrelid = to_regclass('public.water_reminders')
   ) THEN
     ALTER TABLE water_reminders
       ADD CONSTRAINT fk_water_reminders_agency
@@ -142,7 +142,7 @@ BEGIN
   END IF;
 
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'fk_water_reminders_tenant'
+    SELECT 1 FROM pg_constraint WHERE conname = 'fk_water_reminders_tenant' AND conrelid = to_regclass('public.water_reminders')
   ) THEN
     ALTER TABLE water_reminders
       ADD CONSTRAINT fk_water_reminders_tenant
@@ -150,7 +150,7 @@ BEGIN
   END IF;
 
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'fk_water_reminders_plot'
+    SELECT 1 FROM pg_constraint WHERE conname = 'fk_water_reminders_plot' AND conrelid = to_regclass('public.water_reminders')
   ) THEN
     ALTER TABLE water_reminders
       ADD CONSTRAINT fk_water_reminders_plot

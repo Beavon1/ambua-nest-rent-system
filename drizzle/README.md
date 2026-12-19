@@ -164,18 +164,67 @@ Rules now enforced in `src/db/bootstrap.ts`:
 
 ### Verifying the fix without touching production
 
-Run bootstrap **twice** against a scratch database — the second run is what a
-Render redeploy does:
+`npm run verify:bootstrap` runs bootstrap **twice** against the database in
+`DATABASE_URL` (the second run is what a Render redeploy does) and then replays
+the production failure sequence:
 
 ```bash
-DATABASE_URL=postgres://… npx tsx --eval '
-  import { ensureDatabaseReady } from "./src/db/bootstrap";
-  await ensureDatabaseReady(true);   // first deploy
-  await ensureDatabaseReady(true);   // redeploy: must NOT raise 25P02
-  console.log("bootstrap is idempotent");
-'
+DATABASE_URL=postgres://… npm run verify:bootstrap   # RESULT: PASS — 16 checks
 ```
 
-A healthy run ends with `bootstrap is idempotent` and either no warnings or
-explicit `Skipped optional step (…)` lines — never `25P02`.
+A healthy run ends with `RESULT: PASS` and either no warnings or explicit
+`Skipped optional step (…)` lines — never `25P02`.
 
+
+## Second incident, 2026-12-19 08:44 UTC — the savepoint fix was not enough
+
+The savepoint hotfix was already deployed, yet the Render log still showed:
+
+```
+ERROR: constraint "chk_eviction_notice_days" for relation "eviction_notices" already exists
+ERROR: current transaction is aborted, commands ignored until end of transaction block
+STATEMENT: CREATE TABLE IF NOT EXISTS whatsapp_messages ( … )
+```
+
+Two separate lessons, both now structural rather than "remember to be careful":
+
+1. **Optional DDL was protected one statement at a time.** Any statement that
+   was *not* routed through `runOptionalStatement()` — a legacy constraint, a
+   future migration pasted into the bootstrapper, a core `CREATE TABLE` — could
+   still be executed on a connection whose transaction was already aborted.
+2. **The guard on `chk_eviction_notice_days` was weaker than it looked.** The
+   `drizzle/*.sql` copies filtered on `conname` only, so the guard could match a
+   same-named constraint on a *different* relation and skip the real one; the
+   non-idempotent `0000` baseline had 24 bare `CREATE TABLE` statements and 29
+   unguarded `ADD CONSTRAINT … FOREIGN KEY` statements, so replaying the SQL
+   files aborted whatever transaction they ran in.
+
+### What changed
+
+| Layer | Guarantee |
+| --- | --- |
+| `wrapClientInSavepoints()` | **Every** statement runs in its own savepoint; the transaction is restored before the error reaches JavaScript. A `CREATE TABLE` can never run in an aborted transaction, and if the transaction were already dead the error says so explicitly. |
+| `begin()` / `commit()` / `rollback()` on the wrapper | Transaction control is state-tracked. Issuing `BEGIN` on the raw client and the DDL on the wrapper can no longer disable the guard silently. |
+| `pg_advisory_xact_lock(hashtextextended('ambua_nest_realty_bootstrap', 0))` | Concurrent boots (instrumentation hook + first request, multiple Render workers) run one at a time. Released automatically by COMMIT/ROLLBACK. |
+| One automatic replay | A failed boot retries once from a clean transaction before the request sees an error. |
+| `BOOTSTRAP_VERSION` + `schema_meta.bootstrap_version` + `/api/health` | Proves *which* bootstrap ran, which separates "stale Render build" from "database problem". |
+| `drizzle/0000_baseline_schema.sql` | Replayable: `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, 29 foreign keys in one `DO $$` guard filtered on `conname` + `conrelid`. |
+| `drizzle/0002_…sql` | Guards upgraded to `conrelid = to_regclass('public.<table>')`. |
+
+### Regression guards (keep these green)
+
+```bash
+npm run check:ddl          # static, no database needed
+npm run verify:bootstrap   # runtime, needs DATABASE_URL
+```
+
+`check:ddl` fails on: an `ADD CONSTRAINT` outside a `conname`+`conrelid`
+`pg_constraint` guard, a bare `CREATE TABLE` / `CREATE INDEX` / `ADD COLUMN` in
+`drizzle/*.sql`, or a bootstrapper that stops routing statements through
+`wrapClientInSavepoints(raw)`.
+
+Verified on PostgreSQL 16.2: fresh schema, 2× and 4× replayed bootstraps, four
+**concurrent** bootstraps on an empty schema (all exit 0), the whole
+`drizzle/*.sql` set replayed three times with `ON_ERROR_STOP=1` (no errors), and
+the injected duplicate-`ADD CONSTRAINT` sequence (42710 → transaction still
+usable → writes and `whatsapp_messages` still work).

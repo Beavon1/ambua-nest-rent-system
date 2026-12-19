@@ -4,10 +4,63 @@ import { pool } from "./index";
 
 export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
 
+/**
+ * Bumped whenever the bootstrap pipeline changes behaviour. It is:
+ *   • logged at the start of every bootstrap run,
+ *   • written to `schema_meta.bootstrap_version`,
+ *   • exposed by `GET /api/health`.
+ *
+ * Render serving an old build is otherwise indistinguishable from a database
+ * problem — with this marker `/api/health` and the logs say exactly which
+ * bootstrap implementation is running.
+ *
+ * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
+ *                one automatic replay, no statement can run in an aborted txn.
+ */
+export const BOOTSTRAP_VERSION = "2026-12-19.2";
+
+export interface BootstrapStatus {
+  version: string;
+  ready: boolean;
+  lastError: string | null;
+  readyAt: string;
+}
+
 const globalForBootstrap = globalThis as typeof globalThis & {
   __ambuaNestDbReadyPromise?: Promise<void>;
   __ambuaNestDbReady?: boolean;
+  __ambuaNestBootstrapLastError?: string | null;
+  __ambuaNestBootstrapReadyAt?: string;
+  __ambuaNestBootstrapRunning?: boolean;
 };
+
+/** Everything `/api/health` needs to prove which bootstrap is live. */
+export function getBootstrapStatus(): BootstrapStatus {
+  return {
+    version: BOOTSTRAP_VERSION,
+    ready: Boolean(globalForBootstrap.__ambuaNestDbReady),
+    lastError: globalForBootstrap.__ambuaNestBootstrapLastError ?? null,
+    readyAt: globalForBootstrap.__ambuaNestBootstrapReadyAt ?? "",
+  };
+}
+
+/** The subset of `pg`'s client used by the bootstrap (query only). */
+type QueryableClient = Pick<PoolClient, "query">;
+
+/**
+ * The client the bootstrapper actually uses: every statement goes through the
+ * savepoint wrapper, and transaction control goes through `begin`/`commit`/
+ * `rollback` so the wrapper *always* knows whether a transaction is open.
+ *
+ * Never issue BEGIN on the raw `pg` client and then use this one: the wrapper
+ * tracks transaction state itself, so a BEGIN it did not see means no
+ * savepoints at all.
+ */
+export interface BootstrapClient extends QueryableClient {
+  begin(): Promise<void>;
+  commit(): Promise<void>;
+  rollback(): Promise<void>;
+}
 
 function getCurrentBillingPeriod(): string {
   const now = new Date();
@@ -132,6 +185,101 @@ function describeStatement(statement: string): string {
 }
 
 /**
+ * Wraps a pooled client so that **every** statement runs inside its own
+ * SAVEPOINT, and a failure is rolled back to that savepoint before the error is
+ * re-thrown.
+ *
+ * This is the structural guarantee behind "a core table can never run inside an
+ * aborted transaction": whatever statement fails — a raw `ALTER TABLE`, a
+ * legacy/duplicated DDL block, a future migration someone pastes in — the
+ * transaction is restored before the *next* statement is sent. PostgreSQL's
+ * `25P02 current transaction is aborted, commands ignored until end of
+ * transaction block` therefore cannot cascade over `whatsapp_messages` (or any
+ * other table) again.
+ *
+ * Transaction-control statements (BEGIN / COMMIT / ROLLBACK / SAVEPOINT /
+ * RELEASE) are passed straight through — you cannot savepoint a COMMIT.
+ *
+ * Exported so `npm run verify:bootstrap` exercises the exact wrapper the
+ * bootstrapper uses, against a real database, instead of a copy of it.
+ */
+export function wrapClientInSavepoints(raw: PoolClient): BootstrapClient {
+  let seq = 0;
+  let inTransaction = false;
+
+  const run = (text: string, values?: unknown[]) =>
+    raw.query(text, values as never[] | undefined);
+
+  const wrapped = {
+    query: async (textOrConfig: unknown, values?: unknown) => {
+      const config = textOrConfig as { text?: string; values?: unknown[] };
+      const text =
+        typeof textOrConfig === "string" ? textOrConfig : config?.text ?? "";
+      const params: unknown[] | undefined =
+        typeof textOrConfig === "string"
+          ? (values as unknown[] | undefined)
+          : config?.values;
+
+      const isControl =
+        /^\s*(BEGIN|START\s+TRANSACTION|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE\s+SAVEPOINT)\b/i.test(
+          text
+        );
+      if (isControl) {
+        const result = await run(text, params);
+        if (/^\s*(BEGIN|START\s+TRANSACTION)/i.test(text)) inTransaction = true;
+        if (/^\s*(COMMIT|END|ROLLBACK)\b/i.test(text)) inTransaction = false;
+        return result;
+      }
+
+      // No explicit transaction (autocommit session): a failing statement cannot
+      // poison anything, so run it unguarded.
+      if (!inTransaction) return run(text, params);
+
+      const savepoint = `ambua_stmt_${(seq += 1)}`;
+      try {
+        await run(`SAVEPOINT ${savepoint}`);
+      } catch (error) {
+        // The transaction was already dead when we got here (something bypassed
+        // this wrapper). Fail with an explanation instead of a cascade of
+        // "commands ignored until end of transaction block".
+        throw new Error(
+          `[Ambua Nest Bootstrap] Transaction unusable before "${describeStatement(text)}". ` +
+            "No statement may run inside an aborted transaction.",
+          { cause: error }
+        );
+      }
+
+      try {
+        const result = await run(text, params);
+        await run(`RELEASE SAVEPOINT ${savepoint}`);
+        return result;
+      } catch (error) {
+        // Restore the transaction *before* anybody sees the error.
+        await run(`ROLLBACK TO SAVEPOINT ${savepoint}`).catch(() => undefined);
+        await run(`RELEASE SAVEPOINT ${savepoint}`).catch(() => undefined);
+        throw error;
+      }
+    },
+  };
+
+  const api = wrapped as unknown as BootstrapClient;
+  api.begin = async () => {
+    if (inTransaction) return;
+    await run("BEGIN");
+    inTransaction = true;
+  };
+  api.commit = async () => {
+    await run("COMMIT");
+    inTransaction = false;
+  };
+  api.rollback = async () => {
+    await run("ROLLBACK").catch(() => undefined);
+    inTransaction = false;
+  };
+  return api;
+}
+
+/**
  * Runs a statement that is *optional* — safe to skip — inside its own
  * SAVEPOINT.
  *
@@ -147,7 +295,7 @@ function describeStatement(statement: string): string {
  * never for core table creation (those must fail loudly).
  */
 async function runOptionalStatement(
-  client: PoolClient,
+  client: BootstrapClient,
   label: string,
   statement: string,
   params?: unknown[]
@@ -183,7 +331,7 @@ async function runOptionalStatement(
  * safe branch without ever leaving the transaction aborted.
  */
 async function runOptionalSelect<T extends Record<string, unknown>>(
-  client: PoolClient,
+  client: BootstrapClient,
   label: string,
   statement: string
 ): Promise<T[] | null> {
@@ -216,9 +364,36 @@ async function runOptionalSelect<T extends Record<string, unknown>>(
  * Core `CREATE TABLE` statements stay direct so a genuine failure is loud.
  */
 async function runSchemaMigrations(): Promise<void> {
-  const client = await pool.connect();
+  const raw = await pool.connect();
+  // Everything — statements AND transaction control — goes through the wrapper,
+  // so it always knows a transaction is open and can savepoint every statement.
+  // `raw` is only released.
+  const client = wrapClientInSavepoints(raw);
   try {
-    await client.query("BEGIN");
+    console.log(
+      `[Ambua Nest Bootstrap] start — build ${BOOTSTRAP_VERSION} (savepoint-guarded statements)`
+    );
+    await client.begin();
+
+    // Serialise concurrent bootstraps. Render can start several Node workers at
+    // once, and two bootstrappers racing `CREATE TABLE IF NOT EXISTS` can still
+    // collide (23505 on pg_type / duplicate seed rows). The lock is
+    // transaction-scoped, so COMMIT or ROLLBACK always releases it — a crashed
+    // boot can never deadlock the next deploy.
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('ambua_nest_realty_bootstrap', 0))"
+    );
+
+    // Proof-of-life marker: tells operators (and /api/health) which bootstrap
+    // implementation actually ran, which separates "old build still deployed"
+    // from "database problem".
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS schema_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL DEFAULT '',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS agencies (
@@ -1901,14 +2076,37 @@ async function runSchemaMigrations(): Promise<void> {
     `
     );
 
-    await client.query("COMMIT");
+    // Record which bootstrap build completed. Never fatal: the marker is a
+    // diagnostic, not a functional dependency.
+    await runOptionalStatement(
+      client,
+      "bootstrap version marker",
+      `
+        INSERT INTO schema_meta (key, value, updated_at)
+        VALUES ('bootstrap_version', $1, NOW())
+        ON CONFLICT (key) DO UPDATE
+          SET value = EXCLUDED.value, updated_at = NOW()
+      `,
+      [BOOTSTRAP_VERSION]
+    );
+
+    // Probe the transaction one last time before committing, so a broken
+    // transaction can never be reported as a successful bootstrap.
+    await client.query("SELECT 1");
+
+    await client.commit();
     globalForBootstrap.__ambuaNestDbReady = true;
+    globalForBootstrap.__ambuaNestBootstrapLastError = null;
+    globalForBootstrap.__ambuaNestBootstrapReadyAt = new Date().toISOString();
+    console.log(
+      `[Ambua Nest Bootstrap] committed — build ${BOOTSTRAP_VERSION} applied successfully`
+    );
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    await client.rollback();
     globalForBootstrap.__ambuaNestDbReady = false;
     throw error;
   } finally {
-    client.release();
+    raw.release();
   }
 }
 
@@ -1921,23 +2119,33 @@ export async function ensureDatabaseReady(force = false): Promise<void> {
     return globalForBootstrap.__ambuaNestDbReadyPromise;
   }
 
-  const promise = runSchemaMigrations()
-    .catch(async (err: unknown) => {
-      // Render restarts and failovers can drop the very first connection. One
-      // short retry turns that into a normal cold start instead of a stuck
-      // "Bootstrapping…" screen.
-      if (isTransientDatabaseError(err)) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        await runSchemaMigrations();
-        return;
-      }
-      throw err;
-    })
-    .catch((err) => {
-      globalForBootstrap.__ambuaNestDbReadyPromise = undefined;
-      globalForBootstrap.__ambuaNestDbReady = false;
-      throw err;
-    });
+  const promise = (async () => {
+    try {
+      await runSchemaMigrations();
+    } catch (firstError) {
+      // Replay once from a clean transaction. The failed attempt was already
+      // rolled back, so this is a genuinely fresh start: transient connection
+      // blips, a Render restart mid-DDL and "the database was still starting
+      // up" all recover on their own instead of leaving the site stuck.
+      const delayMs = isTransientDatabaseError(firstError) ? 1000 : 250;
+      console.warn(
+        `[Ambua Nest Bootstrap] attempt 1 failed (build ${BOOTSTRAP_VERSION}); replaying once in ${delayMs}ms:`,
+        firstError instanceof Error ? firstError.message : firstError
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      await runSchemaMigrations();
+    }
+  })().catch((err) => {
+    globalForBootstrap.__ambuaNestDbReadyPromise = undefined;
+    globalForBootstrap.__ambuaNestDbReady = false;
+    globalForBootstrap.__ambuaNestBootstrapLastError =
+      err instanceof Error ? err.message : String(err);
+    console.error(
+      `[Ambua Nest Bootstrap] build ${BOOTSTRAP_VERSION} FAILED after a replay:`,
+      globalForBootstrap.__ambuaNestBootstrapLastError
+    );
+    throw err;
+  });
 
   globalForBootstrap.__ambuaNestDbReadyPromise = promise;
   return promise;

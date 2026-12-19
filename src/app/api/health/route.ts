@@ -1,5 +1,5 @@
 import { db } from "@/db";
-import { withDatabaseReady } from "@/db/bootstrap";
+import { getBootstrapStatus, withDatabaseReady } from "@/db/bootstrap";
 import { sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
@@ -9,20 +9,31 @@ export async function GET() {
     await withDatabaseReady(async () => {
       await db.execute(sql`SELECT 1`);
     });
+    const bootstrap = getBootstrapStatus();
     return Response.json({
       ok: true,
       database: "connected",
       tablesReady: true,
+      // Which bootstrap build actually ran. A deploy that still shows the old
+      // version here means Render is serving a stale build — not a DB problem.
+      bootstrapVersion: bootstrap.version,
+      bootstrapReadyAt: bootstrap.readyAt,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {
     console.error("[/api/health] Error:", error);
+    const bootstrap = getBootstrapStatus();
     return Response.json(
       {
         ok: false,
         // Public endpoint: never echo driver/connection details (host names,
-        // ports, credentials in a DSN). Operators get the detail in logs.
+        // ports, credentials in a DSN). SQLSTATE + message are safe and make
+        // "which bootstrap ran and why did it stop" answerable from a browser.
         error: "Database unavailable",
+        bootstrapVersion: bootstrap.version,
+        bootstrapError: bootstrap.lastError
+          ? bootstrap.lastError.replace(/postgres(ql)?:\/\/\S+/gi, "[redacted]").slice(0, 300)
+          : null,
       },
       { status: 500 }
     );

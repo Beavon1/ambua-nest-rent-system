@@ -214,6 +214,12 @@ export function AmbuaDashboard({
     null
   );
   const [saasModalOpen, setSaasModalOpen] = useState(false);
+  /**
+   * Why the workspace could not be loaded. Until now a failed bootstrap (e.g.
+   * a PostgreSQL 25P02) left the splash screen up forever, which looks like a
+   * hung deploy; this lets the operator see the failure and retry.
+   */
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
 
   // Tenant Messaging & Reminders Drawer
@@ -297,7 +303,14 @@ export function AmbuaDashboard({
           return null;
         }
         if (!res.ok) {
-          throw new Error(`Workspace error (${res.status})`);
+          const body = await res.json().catch(() => null);
+          const detail =
+            body && typeof body.error === "string" ? body.error : "";
+          throw new Error(
+            detail
+              ? `Workspace error (${res.status}): ${detail}`
+              : `Workspace error (${res.status})`
+          );
         }
         const data: WorkspacePayload = await res.json();
         setWorkspace(data);
@@ -305,6 +318,7 @@ export function AmbuaDashboard({
         setLastSyncedAt(data.syncedAt);
         setSyncState("synced");
         setIsOnline(true);
+        setLoadError(null);
         try {
           localStorage.setItem(
             `${CACHE_KEY_PREFIX}${data.agency.id}-${periodToLoad}`,
@@ -314,7 +328,12 @@ export function AmbuaDashboard({
           // Ignore
         }
         return data;
-      } catch {
+      } catch (error) {
+        setLoadError(
+          error instanceof Error && error.message
+            ? error.message
+            : "The workspace could not be loaded."
+        );
         try {
           const cached = localStorage.getItem(
             `${CACHE_KEY_PREFIX}${targetAgency}-${periodToLoad}`
@@ -1291,9 +1310,53 @@ export function AmbuaDashboard({
         <h1 className="mt-4 text-lg font-bold text-slate-900">
           Ambua Nest Realty
         </h1>
-        <p className="mt-1 text-sm text-slate-500">
-          Bootstrapping PostgreSQL tables & loading workspace…
-        </p>
+        {loadError ? (
+          <div className="mt-3 w-full max-w-md rounded-2xl border border-rose-200 bg-white p-4 text-center shadow-sm">
+            <p className="text-sm font-extrabold text-rose-700">
+              The workspace could not load
+            </p>
+            <p className="mt-1 break-words text-[11px] leading-relaxed text-slate-600">
+              {loadError}
+            </p>
+            <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+              The database is being prepared on the server. Retry in a moment —
+              if it keeps failing, check the Render logs for
+              <code className="mx-1 rounded bg-slate-100 px-1">[Ambua Nest Bootstrap]</code>
+              and call +254 722 712 935.
+            </p>
+            <div className="mt-3 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setLoadError(null);
+                  setSyncState("syncing");
+                  void fetchWorkspace(billingPeriod);
+                }}
+                className="rounded-xl bg-[#064E3B] px-3 py-2 text-xs font-bold text-white transition hover:bg-[#053c2e]"
+              >
+                Retry now
+              </button>
+              <a
+                href="/api/health"
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700"
+              >
+                Database health
+              </a>
+              <a
+                href="/login"
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700"
+              >
+                Sign in again
+              </a>
+            </div>
+          </div>
+        ) : (
+          <p className="mt-1 text-sm text-slate-500">
+            Bootstrapping PostgreSQL tables &amp; loading workspace…
+          </p>
+        )}
       </div>
     );
   }

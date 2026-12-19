@@ -1,4 +1,9 @@
-CREATE TABLE "agencies" (
+-- Ambua Nest Realty — baseline schema (Sprint 1 + 2 consolidated).
+-- IDEMPOTENT: safe to replay against a live database. Tables and indexes use
+-- IF NOT EXISTS and every foreign key is added inside a pg_constraint guard
+-- (conname + conrelid), so a re-run never raises 42710 / 42P07 / 23505.
+
+CREATE TABLE IF NOT EXISTS "agencies" (
 	"id" text PRIMARY KEY NOT NULL,
 	"slug" text DEFAULT 'ambua-nest' NOT NULL,
 	"name" text DEFAULT 'Ambua Nest Realty' NOT NULL,
@@ -42,7 +47,7 @@ CREATE TABLE "agencies" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "agreements" (
+CREATE TABLE IF NOT EXISTS "agreements" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text DEFAULT 'ambua-nest-agency' NOT NULL,
 	"plot_id" text NOT NULL,
@@ -86,7 +91,7 @@ CREATE TABLE "agreements" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "audit_logs" (
+CREATE TABLE IF NOT EXISTS "audit_logs" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"actor_role" text DEFAULT 'admin' NOT NULL,
@@ -105,7 +110,7 @@ CREATE TABLE "audit_logs" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "auth_events" (
+CREATE TABLE IF NOT EXISTS "auth_events" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text DEFAULT '' NOT NULL,
 	"role" text DEFAULT '' NOT NULL,
@@ -119,7 +124,7 @@ CREATE TABLE "auth_events" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "auth_sessions" (
+CREATE TABLE IF NOT EXISTS "auth_sessions" (
 	"id" text PRIMARY KEY NOT NULL,
 	"token_hash" text NOT NULL,
 	"role" text DEFAULT 'admin' NOT NULL,
@@ -136,7 +141,7 @@ CREATE TABLE "auth_sessions" (
 	"revoked_at" text DEFAULT '' NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "backup_logs" (
+CREATE TABLE IF NOT EXISTS "backup_logs" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text DEFAULT 'ambua-nest-agency' NOT NULL,
 	"action" text NOT NULL,
@@ -146,7 +151,7 @@ CREATE TABLE "backup_logs" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "bank_messages" (
+CREATE TABLE IF NOT EXISTS "bank_messages" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"plot_id" text DEFAULT '' NOT NULL,
@@ -168,7 +173,7 @@ CREATE TABLE "bank_messages" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "house_inspections" (
+CREATE TABLE IF NOT EXISTS "house_inspections" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"plot_id" text NOT NULL,
@@ -190,7 +195,7 @@ CREATE TABLE "house_inspections" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inspection_photos" (
+CREATE TABLE IF NOT EXISTS "inspection_photos" (
 	"id" text PRIMARY KEY NOT NULL,
 	"inspection_id" text NOT NULL,
 	"agency_id" text NOT NULL,
@@ -211,7 +216,7 @@ CREATE TABLE "inspection_photos" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "management_letters" (
+CREATE TABLE IF NOT EXISTS "management_letters" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"plot_id" text DEFAULT '' NOT NULL,
@@ -232,7 +237,7 @@ CREATE TABLE "management_letters" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "mpesa_ingestion_events" (
+CREATE TABLE IF NOT EXISTS "mpesa_ingestion_events" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text DEFAULT 'ambua-nest-agency' NOT NULL,
 	"source" text DEFAULT 'paste' NOT NULL,
@@ -259,7 +264,7 @@ CREATE TABLE "mpesa_ingestion_events" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "mpesa_submissions" (
+CREATE TABLE IF NOT EXISTS "mpesa_submissions" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"plot_id" text NOT NULL,
@@ -281,7 +286,7 @@ CREATE TABLE "mpesa_submissions" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "payments" (
+CREATE TABLE IF NOT EXISTS "payments" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text DEFAULT 'ambua-nest-agency' NOT NULL,
 	"plot_id" text NOT NULL,
@@ -304,7 +309,7 @@ CREATE TABLE "payments" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "plots" (
+CREATE TABLE IF NOT EXISTS "plots" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"name" text NOT NULL,
@@ -321,7 +326,7 @@ CREATE TABLE "plots" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "portal_access_codes" (
+CREATE TABLE IF NOT EXISTS "portal_access_codes" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"role" text DEFAULT 'tenant' NOT NULL,
@@ -338,7 +343,7 @@ CREATE TABLE "portal_access_codes" (
 	"revoked_at" text DEFAULT '' NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "reminder_runs" (
+CREATE TABLE IF NOT EXISTS "reminder_runs" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"billing_period" text NOT NULL,
@@ -352,7 +357,7 @@ CREATE TABLE "reminder_runs" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "reminder_schedules" (
+CREATE TABLE IF NOT EXISTS "reminder_schedules" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"enabled" boolean DEFAULT true NOT NULL,
@@ -369,7 +374,7 @@ CREATE TABLE "reminder_schedules" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "remittances" (
+CREATE TABLE IF NOT EXISTS "remittances" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text DEFAULT 'ambua-nest-agency' NOT NULL,
 	"plot_id" text NOT NULL,
@@ -389,7 +394,7 @@ CREATE TABLE "remittances" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "system_notifications" (
+CREATE TABLE IF NOT EXISTS "system_notifications" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"recipient_role" text DEFAULT 'agent' NOT NULL,
@@ -401,7 +406,7 @@ CREATE TABLE "system_notifications" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "tenant_messages" (
+CREATE TABLE IF NOT EXISTS "tenant_messages" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text DEFAULT 'ambua-nest-agency' NOT NULL,
 	"plot_id" text NOT NULL,
@@ -415,7 +420,7 @@ CREATE TABLE "tenant_messages" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "tenants" (
+CREATE TABLE IF NOT EXISTS "tenants" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text DEFAULT 'ambua-nest-agency' NOT NULL,
 	"plot_id" text NOT NULL,
@@ -436,7 +441,7 @@ CREATE TABLE "tenants" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "vacate_notices" (
+CREATE TABLE IF NOT EXISTS "vacate_notices" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"plot_id" text NOT NULL,
@@ -461,7 +466,7 @@ CREATE TABLE "vacate_notices" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "whatsapp_ai_logs" (
+CREATE TABLE IF NOT EXISTS "whatsapp_ai_logs" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text NOT NULL,
 	"sender_phone" text DEFAULT '' NOT NULL,
@@ -479,7 +484,7 @@ CREATE TABLE "whatsapp_ai_logs" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "whatsapp_messages" (
+CREATE TABLE IF NOT EXISTS "whatsapp_messages" (
 	"id" text PRIMARY KEY NOT NULL,
 	"agency_id" text DEFAULT 'ambua-nest-agency' NOT NULL,
 	"direction" text DEFAULT 'outbound' NOT NULL,
@@ -497,95 +502,240 @@ CREATE TABLE "whatsapp_messages" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-ALTER TABLE "agreements" ADD CONSTRAINT "agreements_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "agreements" ADD CONSTRAINT "agreements_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bank_messages" ADD CONSTRAINT "bank_messages_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "house_inspections" ADD CONSTRAINT "house_inspections_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "house_inspections" ADD CONSTRAINT "house_inspections_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "house_inspections" ADD CONSTRAINT "house_inspections_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inspection_photos" ADD CONSTRAINT "inspection_photos_inspection_id_house_inspections_id_fk" FOREIGN KEY ("inspection_id") REFERENCES "public"."house_inspections"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inspection_photos" ADD CONSTRAINT "inspection_photos_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inspection_photos" ADD CONSTRAINT "inspection_photos_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inspection_photos" ADD CONSTRAINT "inspection_photos_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "management_letters" ADD CONSTRAINT "management_letters_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "mpesa_submissions" ADD CONSTRAINT "mpesa_submissions_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "mpesa_submissions" ADD CONSTRAINT "mpesa_submissions_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "mpesa_submissions" ADD CONSTRAINT "mpesa_submissions_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "payments" ADD CONSTRAINT "payments_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "payments" ADD CONSTRAINT "payments_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "plots" ADD CONSTRAINT "plots_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "reminder_runs" ADD CONSTRAINT "reminder_runs_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "reminder_schedules" ADD CONSTRAINT "reminder_schedules_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "remittances" ADD CONSTRAINT "remittances_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "system_notifications" ADD CONSTRAINT "system_notifications_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "tenant_messages" ADD CONSTRAINT "tenant_messages_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "tenant_messages" ADD CONSTRAINT "tenant_messages_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "tenants" ADD CONSTRAINT "tenants_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "vacate_notices" ADD CONSTRAINT "vacate_notices_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "vacate_notices" ADD CONSTRAINT "vacate_notices_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "vacate_notices" ADD CONSTRAINT "vacate_notices_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "whatsapp_ai_logs" ADD CONSTRAINT "whatsapp_ai_logs_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "idx_agreements_plot_id" ON "agreements" USING btree ("plot_id");--> statement-breakpoint
-CREATE INDEX "idx_agreements_tenant_id" ON "agreements" USING btree ("tenant_id");--> statement-breakpoint
-CREATE INDEX "idx_agreements_sign_token" ON "agreements" USING btree ("sign_token");--> statement-breakpoint
-CREATE INDEX "idx_audit_logs_agency" ON "audit_logs" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_audit_logs_entity" ON "audit_logs" USING btree ("entity_type","entity_id");--> statement-breakpoint
-CREATE INDEX "idx_audit_logs_action" ON "audit_logs" USING btree ("action");--> statement-breakpoint
-CREATE INDEX "idx_audit_logs_created" ON "audit_logs" USING btree ("created_at");--> statement-breakpoint
-CREATE INDEX "idx_auth_events_agency" ON "auth_events" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_auth_events_event" ON "auth_events" USING btree ("event");--> statement-breakpoint
-CREATE INDEX "idx_auth_events_created" ON "auth_events" USING btree ("created_at");--> statement-breakpoint
-CREATE UNIQUE INDEX "idx_auth_sessions_token_hash" ON "auth_sessions" USING btree ("token_hash");--> statement-breakpoint
-CREATE INDEX "idx_auth_sessions_agency" ON "auth_sessions" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_auth_sessions_role" ON "auth_sessions" USING btree ("role");--> statement-breakpoint
-CREATE INDEX "idx_auth_sessions_expires" ON "auth_sessions" USING btree ("expires_at");--> statement-breakpoint
-CREATE INDEX "idx_backup_logs_agency" ON "backup_logs" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_bank_messages_agency" ON "bank_messages" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_bank_messages_hash" ON "bank_messages" USING btree ("message_hash");--> statement-breakpoint
-CREATE INDEX "idx_house_inspections_agency_id" ON "house_inspections" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_house_inspections_tenant_id" ON "house_inspections" USING btree ("tenant_id");--> statement-breakpoint
-CREATE INDEX "idx_house_inspections_agreement_id" ON "house_inspections" USING btree ("agreement_id");--> statement-breakpoint
-CREATE INDEX "idx_inspection_photos_inspection_id" ON "inspection_photos" USING btree ("inspection_id");--> statement-breakpoint
-CREATE INDEX "idx_inspection_photos_tenant_id" ON "inspection_photos" USING btree ("tenant_id");--> statement-breakpoint
-CREATE INDEX "idx_inspection_photos_phase" ON "inspection_photos" USING btree ("phase");--> statement-breakpoint
-CREATE INDEX "idx_mgmt_letters_agency" ON "management_letters" USING btree ("agency_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "uq_mpesa_ing_agency_receipt" ON "mpesa_ingestion_events" USING btree ("agency_id","mpesa_receipt_number") WHERE "mpesa_ingestion_events"."mpesa_receipt_number" <> '';--> statement-breakpoint
-CREATE UNIQUE INDEX "uq_mpesa_ing_agency_hash" ON "mpesa_ingestion_events" USING btree ("agency_id","fallback_hash") WHERE "mpesa_ingestion_events"."fallback_hash" <> '';--> statement-breakpoint
-CREATE INDEX "idx_mpesa_ing_agency_status" ON "mpesa_ingestion_events" USING btree ("agency_id","status");--> statement-breakpoint
-CREATE INDEX "idx_mpesa_ing_tenant" ON "mpesa_ingestion_events" USING btree ("tenant_id");--> statement-breakpoint
-CREATE INDEX "idx_mpesa_ing_created" ON "mpesa_ingestion_events" USING btree ("created_at");--> statement-breakpoint
-CREATE INDEX "idx_mpesa_sub_agency" ON "mpesa_submissions" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_mpesa_sub_code" ON "mpesa_submissions" USING btree ("mpesa_code");--> statement-breakpoint
-CREATE INDEX "idx_mpesa_sub_hash" ON "mpesa_submissions" USING btree ("message_hash");--> statement-breakpoint
-CREATE INDEX "idx_mpesa_sub_status" ON "mpesa_submissions" USING btree ("status");--> statement-breakpoint
-CREATE INDEX "idx_payments_agency_id" ON "payments" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_payments_plot_id" ON "payments" USING btree ("plot_id");--> statement-breakpoint
-CREATE INDEX "idx_payments_tenant_id" ON "payments" USING btree ("tenant_id");--> statement-breakpoint
-CREATE INDEX "idx_payments_billing_period" ON "payments" USING btree ("billing_period");--> statement-breakpoint
-CREATE INDEX "idx_payments_mpesa_code" ON "payments" USING btree ("mpesa_code");--> statement-breakpoint
-CREATE INDEX "idx_payments_msg_hash" ON "payments" USING btree ("raw_message_hash");--> statement-breakpoint
-CREATE INDEX "idx_plots_agency_id" ON "plots" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_plots_name" ON "plots" USING btree ("name");--> statement-breakpoint
-CREATE UNIQUE INDEX "idx_portal_codes_hash" ON "portal_access_codes" USING btree ("code_hash");--> statement-breakpoint
-CREATE INDEX "idx_portal_codes_agency" ON "portal_access_codes" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_portal_codes_role" ON "portal_access_codes" USING btree ("role");--> statement-breakpoint
-CREATE INDEX "idx_reminder_runs_agency" ON "reminder_runs" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_remittances_plot_id" ON "remittances" USING btree ("plot_id");--> statement-breakpoint
-CREATE INDEX "idx_remittances_period" ON "remittances" USING btree ("billing_period");--> statement-breakpoint
-CREATE INDEX "idx_sys_notif_agency" ON "system_notifications" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_sys_notif_role" ON "system_notifications" USING btree ("recipient_role");--> statement-breakpoint
-CREATE INDEX "idx_tenant_messages_tenant_id" ON "tenant_messages" USING btree ("tenant_id");--> statement-breakpoint
-CREATE INDEX "idx_tenant_messages_plot_id" ON "tenant_messages" USING btree ("plot_id");--> statement-breakpoint
-CREATE INDEX "idx_tenants_agency_id" ON "tenants" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_tenants_plot_id" ON "tenants" USING btree ("plot_id");--> statement-breakpoint
-CREATE INDEX "idx_tenants_status" ON "tenants" USING btree ("status");--> statement-breakpoint
-CREATE INDEX "idx_vacate_notices_agency_id" ON "vacate_notices" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_vacate_notices_tenant_id" ON "vacate_notices" USING btree ("tenant_id");--> statement-breakpoint
-CREATE INDEX "idx_vacate_notices_sign_token" ON "vacate_notices" USING btree ("sign_token");--> statement-breakpoint
-CREATE INDEX "idx_wa_ai_logs_agency" ON "whatsapp_ai_logs" USING btree ("agency_id");--> statement-breakpoint
-CREATE INDEX "idx_wa_ai_logs_role" ON "whatsapp_ai_logs" USING btree ("verified_role");--> statement-breakpoint
-CREATE UNIQUE INDEX "uq_wa_msg_agency_message" ON "whatsapp_messages" USING btree ("agency_id","wa_message_id") WHERE "whatsapp_messages"."wa_message_id" <> '';--> statement-breakpoint
-CREATE INDEX "idx_wa_msg_agency_status" ON "whatsapp_messages" USING btree ("agency_id","status");--> statement-breakpoint
-CREATE INDEX "idx_wa_msg_related" ON "whatsapp_messages" USING btree ("related_type","related_id");--> statement-breakpoint
-CREATE INDEX "idx_wa_msg_created" ON "whatsapp_messages" USING btree ("created_at");
+-- Foreign keys are added inside a guard so re-running this file is a no-op.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'agreements_plot_id_plots_id_fk'
+      AND conrelid = to_regclass('public.agreements')
+  ) THEN
+    ALTER TABLE "agreements" ADD CONSTRAINT "agreements_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'agreements_tenant_id_tenants_id_fk'
+      AND conrelid = to_regclass('public.agreements')
+  ) THEN
+    ALTER TABLE "agreements" ADD CONSTRAINT "agreements_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'audit_logs_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.audit_logs')
+  ) THEN
+    ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'bank_messages_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.bank_messages')
+  ) THEN
+    ALTER TABLE "bank_messages" ADD CONSTRAINT "bank_messages_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'house_inspections_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.house_inspections')
+  ) THEN
+    ALTER TABLE "house_inspections" ADD CONSTRAINT "house_inspections_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'house_inspections_plot_id_plots_id_fk'
+      AND conrelid = to_regclass('public.house_inspections')
+  ) THEN
+    ALTER TABLE "house_inspections" ADD CONSTRAINT "house_inspections_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'house_inspections_tenant_id_tenants_id_fk'
+      AND conrelid = to_regclass('public.house_inspections')
+  ) THEN
+    ALTER TABLE "house_inspections" ADD CONSTRAINT "house_inspections_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'inspection_photos_inspection_id_house_inspections_id_fk'
+      AND conrelid = to_regclass('public.inspection_photos')
+  ) THEN
+    ALTER TABLE "inspection_photos" ADD CONSTRAINT "inspection_photos_inspection_id_house_inspections_id_fk" FOREIGN KEY ("inspection_id") REFERENCES "public"."house_inspections"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'inspection_photos_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.inspection_photos')
+  ) THEN
+    ALTER TABLE "inspection_photos" ADD CONSTRAINT "inspection_photos_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'inspection_photos_plot_id_plots_id_fk'
+      AND conrelid = to_regclass('public.inspection_photos')
+  ) THEN
+    ALTER TABLE "inspection_photos" ADD CONSTRAINT "inspection_photos_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'inspection_photos_tenant_id_tenants_id_fk'
+      AND conrelid = to_regclass('public.inspection_photos')
+  ) THEN
+    ALTER TABLE "inspection_photos" ADD CONSTRAINT "inspection_photos_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'management_letters_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.management_letters')
+  ) THEN
+    ALTER TABLE "management_letters" ADD CONSTRAINT "management_letters_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'mpesa_submissions_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.mpesa_submissions')
+  ) THEN
+    ALTER TABLE "mpesa_submissions" ADD CONSTRAINT "mpesa_submissions_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'mpesa_submissions_plot_id_plots_id_fk'
+      AND conrelid = to_regclass('public.mpesa_submissions')
+  ) THEN
+    ALTER TABLE "mpesa_submissions" ADD CONSTRAINT "mpesa_submissions_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'mpesa_submissions_tenant_id_tenants_id_fk'
+      AND conrelid = to_regclass('public.mpesa_submissions')
+  ) THEN
+    ALTER TABLE "mpesa_submissions" ADD CONSTRAINT "mpesa_submissions_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'payments_plot_id_plots_id_fk'
+      AND conrelid = to_regclass('public.payments')
+  ) THEN
+    ALTER TABLE "payments" ADD CONSTRAINT "payments_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'payments_tenant_id_tenants_id_fk'
+      AND conrelid = to_regclass('public.payments')
+  ) THEN
+    ALTER TABLE "payments" ADD CONSTRAINT "payments_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'plots_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.plots')
+  ) THEN
+    ALTER TABLE "plots" ADD CONSTRAINT "plots_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'reminder_runs_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.reminder_runs')
+  ) THEN
+    ALTER TABLE "reminder_runs" ADD CONSTRAINT "reminder_runs_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'reminder_schedules_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.reminder_schedules')
+  ) THEN
+    ALTER TABLE "reminder_schedules" ADD CONSTRAINT "reminder_schedules_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'remittances_plot_id_plots_id_fk'
+      AND conrelid = to_regclass('public.remittances')
+  ) THEN
+    ALTER TABLE "remittances" ADD CONSTRAINT "remittances_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'system_notifications_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.system_notifications')
+  ) THEN
+    ALTER TABLE "system_notifications" ADD CONSTRAINT "system_notifications_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'tenant_messages_plot_id_plots_id_fk'
+      AND conrelid = to_regclass('public.tenant_messages')
+  ) THEN
+    ALTER TABLE "tenant_messages" ADD CONSTRAINT "tenant_messages_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'tenant_messages_tenant_id_tenants_id_fk'
+      AND conrelid = to_regclass('public.tenant_messages')
+  ) THEN
+    ALTER TABLE "tenant_messages" ADD CONSTRAINT "tenant_messages_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'tenants_plot_id_plots_id_fk'
+      AND conrelid = to_regclass('public.tenants')
+  ) THEN
+    ALTER TABLE "tenants" ADD CONSTRAINT "tenants_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'vacate_notices_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.vacate_notices')
+  ) THEN
+    ALTER TABLE "vacate_notices" ADD CONSTRAINT "vacate_notices_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'vacate_notices_plot_id_plots_id_fk'
+      AND conrelid = to_regclass('public.vacate_notices')
+  ) THEN
+    ALTER TABLE "vacate_notices" ADD CONSTRAINT "vacate_notices_plot_id_plots_id_fk" FOREIGN KEY ("plot_id") REFERENCES "public"."plots"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'vacate_notices_tenant_id_tenants_id_fk'
+      AND conrelid = to_regclass('public.vacate_notices')
+  ) THEN
+    ALTER TABLE "vacate_notices" ADD CONSTRAINT "vacate_notices_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'whatsapp_ai_logs_agency_id_agencies_id_fk'
+      AND conrelid = to_regclass('public.whatsapp_ai_logs')
+  ) THEN
+    ALTER TABLE "whatsapp_ai_logs" ADD CONSTRAINT "whatsapp_ai_logs_agency_id_agencies_id_fk" FOREIGN KEY ("agency_id") REFERENCES "public"."agencies"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+
+END
+$$;

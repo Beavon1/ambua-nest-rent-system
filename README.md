@@ -290,11 +290,52 @@ deploy. If the dashboard ever shows **"Bootstrapping PostgreSQL tables & loading
 workspace…"**, it now also shows the failure reason with a **Retry now** button,
 and `/api/health` reports the database state.
 
-- Every optional DDL step runs inside a PostgreSQL `SAVEPOINT`, so a statement
-  that cannot apply to an existing database is skipped with a
+- **Every** statement of the boot transaction runs inside its own PostgreSQL
+  `SAVEPOINT` (`wrapClientInSavepoints()`), and a failure is rolled back to that
+  savepoint *before* the error surfaces. A statement that cannot apply to an
+  existing database is skipped with a
   `[Ambua Nest Bootstrap] Skipped optional step (…)` warning instead of aborting
   the transaction (`25P02 current transaction is aborted`).
-- Check-constraints are added with `IF NOT EXISTS`-style `DO $$` guards.
-- Transient connection failures get one automatic retry.
-- Details and a no-production verification recipe: `drizzle/README.md →
-  "Bootstrap transaction safety"`.
+- Transaction control (`BEGIN` / `COMMIT` / `ROLLBACK`) goes through the same
+  wrapper, so the savepoint guard can never be silently bypassed.
+- Check-constraints are added with `IF NOT EXISTS`-style `DO $$` guards filtered
+  on **`conname` + `conrelid`** — a guard on `conname` alone can match a
+  same-named constraint on another table.
+- Concurrent boots are serialised with a transaction-scoped
+  `pg_advisory_xact_lock`, so two workers cannot race `CREATE TABLE`/seed
+  statements.
+- A failed boot is replayed **once** from a clean transaction (Render restarts,
+  failovers, "database system is starting up").
+- Every boot logs its build id and records it in `schema_meta.bootstrap_version`;
+  `/api/health` returns it as `bootstrapVersion`.
+
+### Is Render serving the old build?
+
+`GET /api/health` now answers that directly:
+
+```json
+{ "ok": true, "database": "connected", "tablesReady": true,
+  "bootstrapVersion": "2026-12-19.2", "bootstrapReadyAt": "2026-12-19T08:50:44.916Z" }
+```
+
+If `bootstrapVersion` is missing or older than `BOOTSTRAP_VERSION` in
+`src/db/bootstrap.ts`, the running deployment is stale — redeploy (Render → *Manual
+Deploy → Clear build cache & deploy*). A fresh build logs
+`[Ambua Nest Bootstrap] start — build 2026-12-19.2` and then
+`committed — build 2026-12-19.2 applied successfully` at boot.
+
+### Guards for future changes
+
+```bash
+npm run check:ddl          # static: guards, idempotency, savepoint wrapper in use
+npm run verify:bootstrap   # runtime: needs DATABASE_URL (staging/scratch DB)
+```
+
+`check:ddl` fails the build if anyone adds an unguarded `ADD CONSTRAINT`, a bare
+`CREATE TABLE`/`CREATE INDEX`/`ADD COLUMN` in `drizzle/*.sql`, or removes the
+savepoint wrapper. `verify:bootstrap` replays the production failure sequence
+against a real database (duplicate `ADD CONSTRAINT` → 42710, then writes and core
+tables must still work) and prints `RESULT: PASS`.
+
+Details and a no-production verification recipe: `drizzle/README.md →
+"Bootstrap transaction safety"`.

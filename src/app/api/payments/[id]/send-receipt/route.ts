@@ -9,6 +9,7 @@ import {
   requireRoles,
   resolveActorContext,
 } from "@/lib/rbac";
+import { requireWriteAccess } from "@/lib/tenant-guard";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -36,6 +37,10 @@ export async function POST(
       "dispatch official WhatsApp rent receipts"
     );
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const parsed = sendReceiptSchema.safeParse(body);
     const mode = parsed.success ? parsed.data.mode : "cloud";

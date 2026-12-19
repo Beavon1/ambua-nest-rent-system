@@ -25,6 +25,7 @@ import {
 import { BrandLogo } from "./BrandLogo";
 import { OfficialStamp } from "./OfficialStamp";
 import { AgentSignature } from "./AgentSignature";
+import { ComplianceFooter } from "./ComplianceFooter";
 
 interface LandlordStatementModalProps {
   open: boolean;
@@ -507,6 +508,8 @@ function LandlordStatementModalInner({
               />
             </div>
           </div>
+
+          <ComplianceFooter agency={agency} showPoweredBy={false} />
         </div>
       </div>
     </div>

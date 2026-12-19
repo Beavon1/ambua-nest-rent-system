@@ -629,6 +629,66 @@ async function runSchemaMigrations(): Promise<void> {
     `);
 
     // ---------------------------------------------------------------------
+    // SaaS onboarding: trial invites, tokenized portal links, maintenance.
+    // ---------------------------------------------------------------------
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS agency_invites (
+        id TEXT PRIMARY KEY,
+        invite_token TEXT NOT NULL,
+        invited_agency_name TEXT NOT NULL DEFAULT '',
+        invited_phone TEXT NOT NULL DEFAULT '',
+        invited_email TEXT NOT NULL DEFAULT '',
+        trial_days INTEGER NOT NULL DEFAULT 30,
+        used_by_agency_id TEXT NOT NULL DEFAULT '',
+        used_at TIMESTAMPTZ,
+        expires_at TIMESTAMPTZ,
+        created_by TEXT NOT NULL DEFAULT '',
+        revoked_at TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS portal_access_links (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        token TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT 'caretaker',
+        recipient_name TEXT NOT NULL DEFAULT '',
+        recipient_phone TEXT NOT NULL DEFAULT '',
+        plot_id TEXT NOT NULL DEFAULT '',
+        plot_ids_json TEXT NOT NULL DEFAULT '[]',
+        permissions_json TEXT NOT NULL DEFAULT '{}',
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        last_accessed_at TIMESTAMPTZ,
+        access_count INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT NOT NULL DEFAULT '',
+        revoked_at TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS maintenance_requests (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL,
+        plot_id TEXT NOT NULL DEFAULT '',
+        tenant_id TEXT NOT NULL DEFAULT '',
+        unit_number TEXT NOT NULL DEFAULT '',
+        reported_by_link_id TEXT NOT NULL DEFAULT '',
+        reported_by_name TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        priority TEXT NOT NULL DEFAULT 'medium',
+        status TEXT NOT NULL DEFAULT 'open',
+        resolved_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    // ---------------------------------------------------------------------
     // Eviction / notice-to-vacate register and water bill reminder log.
     // Additive only: no existing table is altered destructively.
     // ---------------------------------------------------------------------
@@ -756,6 +816,21 @@ async function runSchemaMigrations(): Promise<void> {
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS show_powered_by BOOLEAN NOT NULL DEFAULT TRUE`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS is_primary BOOLEAN NOT NULL DEFAULT FALSE`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS owner_name TEXT NOT NULL DEFAULT 'Ambua Nest Admin'`,
+      // Multi-tenant SaaS: owner identity, plan control, compliance details
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS owner_phone TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS owner_email TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS is_platform_owner BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS subscription_ends_at TIMESTAMPTZ`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS max_units_limit INTEGER NOT NULL DEFAULT 100`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS default_paybill_business_no TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS default_paybill_account_no TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS whatsapp_mode TEXT NOT NULL DEFAULT 'shared_platform'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS business_reg_no TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS kra_pin TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS contact_email TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS registered_address TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS accounting_year_end TEXT NOT NULL DEFAULT '12-31'`,
       // Plots caretaker & metadata columns
       `ALTER TABLE plots ADD COLUMN IF NOT EXISTS code TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE plots ADD COLUMN IF NOT EXISTS landlord_phone TEXT NOT NULL DEFAULT ''`,
@@ -923,6 +998,20 @@ async function runSchemaMigrations(): Promise<void> {
       `CREATE INDEX IF NOT EXISTS idx_water_reminders_status ON water_reminders(status)`,
       `CREATE INDEX IF NOT EXISTS idx_water_reminders_created ON water_reminders(created_at)`,
       `CREATE INDEX IF NOT EXISTS idx_tenants_water_arrears ON tenants(water_arrears)`,
+      // SaaS invites & portal links (additive)
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_agency_invites_token ON agency_invites(invite_token)`,
+      `CREATE INDEX IF NOT EXISTS idx_agency_invites_created ON agency_invites(created_at)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_portal_links_token ON portal_access_links(token_hash)`,
+      `ALTER TABLE portal_access_links ADD COLUMN IF NOT EXISTS token TEXT NOT NULL DEFAULT ''`,
+      `CREATE INDEX IF NOT EXISTS idx_portal_links_agency ON portal_access_links(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_portal_links_plot ON portal_access_links(plot_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_portal_links_role ON portal_access_links(role)`,
+      `CREATE INDEX IF NOT EXISTS idx_maintenance_agency ON maintenance_requests(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_maintenance_plot ON maintenance_requests(plot_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_maintenance_status ON maintenance_requests(status)`,
+      `CREATE INDEX IF NOT EXISTS idx_maintenance_created ON maintenance_requests(created_at)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_agencies_slug ON agencies(slug)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_agencies_owner_email ON agencies(lower(owner_email)) WHERE owner_email <> ''`,
       // WhatsApp delivery log
       `CREATE UNIQUE INDEX IF NOT EXISTS uq_wa_msg_agency_message ON whatsapp_messages(agency_id, wa_message_id) WHERE wa_message_id <> ''`,
       `CREATE INDEX IF NOT EXISTS idx_wa_msg_agency_status ON whatsapp_messages(agency_id, status)`,
@@ -1017,6 +1106,29 @@ async function runSchemaMigrations(): Promise<void> {
     // Ensure primary agency is marked primary
     await client.query(
       `UPDATE agencies SET is_primary = TRUE WHERE id = $1`,
+      [DEFAULT_AGENCY_ID]
+    );
+
+    // Platform owner (Ambua Nest Realty) is always the unlimited, active tenant
+    // of the platform, and its Kenyan compliance details are seeded here so
+    // every printed document carries the same legal identity.
+    await client.query(
+      `
+        UPDATE agencies SET
+          is_platform_owner = TRUE,
+          plan_tier = 'unlimited',
+          subscription_status = 'active',
+          max_units_limit = 100000,
+          owner_name = CASE WHEN owner_name = '' OR owner_name = 'Ambua Nest Admin'
+            THEN 'Beavon Atambo' ELSE owner_name END,
+          owner_phone = CASE WHEN owner_phone = '' THEN '+254 722 712 935' ELSE owner_phone END,
+          business_reg_no = 'BN-P7SEBWY7',
+          kra_pin = 'A017460595Z',
+          contact_email = 'eldorethousefinder.helpdesk@gmail.com',
+          registered_address = 'Floor 001, Room 001, Langas Road, Langas, Uasin Gishu / Eldoret West, P.O. Box 30100, 30100 - Eldoret, Kenya',
+          accounting_year_end = '12-31'
+        WHERE id = $1
+      `,
       [DEFAULT_AGENCY_ID]
     );
 

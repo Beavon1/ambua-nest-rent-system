@@ -14,6 +14,7 @@ import {
   requireRoles,
   resolveActorContext,
 } from "@/lib/rbac";
+import { requireWriteAccess } from "@/lib/tenant-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -51,6 +52,10 @@ export async function PATCH(
       "update tenant operational status"
     );
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const parsed = updateTenantSchema.safeParse(body);
     if (!parsed.success) {
@@ -215,6 +220,10 @@ export async function DELETE(
 
     const denied = requireRoles(actor, ["admin"], "delete tenants or units");
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const result = await withDatabaseReady(async () => {
       const [existing] = await db

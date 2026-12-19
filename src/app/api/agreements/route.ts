@@ -21,6 +21,7 @@ import {
   resolveActorContext,
   requireActorScope,
 } from "@/lib/rbac";
+import { requireWriteAccess } from "@/lib/tenant-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -91,6 +92,10 @@ export async function POST(request: NextRequest) {
       "create new tenancy agreements"
     );
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const parsed = createAgreementSchema.safeParse(body);
     if (!parsed.success) {

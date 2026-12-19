@@ -9,6 +9,7 @@ import {
   requireRoles,
   resolveActorContext,
 } from "@/lib/rbac";
+import { requireWriteAccess } from "@/lib/tenant-guard";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 import { writeAuditLog } from "@/lib/audit";
 import { phoneForStorage } from "@/lib/phone";
@@ -50,6 +51,10 @@ export async function PATCH(
       "edit plots or commission rates (Landlords and Caretakers have read-only plot access)"
     );
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const parsed = updatePlotSchema.safeParse(body);
     if (!parsed.success) {
@@ -179,6 +184,10 @@ export async function DELETE(
       "delete plots (Landlords and Caretakers cannot delete plots)"
     );
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const result = await withDatabaseReady(async () => {
       const [existing] = await db

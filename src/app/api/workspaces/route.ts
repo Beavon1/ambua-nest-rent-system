@@ -7,6 +7,7 @@ import { z } from "zod";
 import crypto from "crypto";
 import { addDaysToISO, getTodayISO } from "@/lib/format";
 import { requireRoles, resolveActorContext } from "@/lib/rbac";
+import { requireWriteAccess } from "@/lib/tenant-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +54,10 @@ export async function POST(request: NextRequest) {
     );
     const denied = requireRoles(actor, ["admin"], "create agency workspaces");
     if (denied) return denied;
+
+    const subscriptionDenied = await requireWriteAccess(actor);
+    if (subscriptionDenied) return subscriptionDenied;
+
 
     const parsed = signupAgencySchema.safeParse(body);
     if (!parsed.success) {

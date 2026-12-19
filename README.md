@@ -480,6 +480,22 @@ utility is charged against, without touching the commission base.
 Nothing in a prompt reveals a credential, and the platform brand line follows the
 white-label setting.
 
+### Utility bills editor
+
+`GET /api/utilities?plotId=…` returns every active unit on a plot with its
+power bill/arrears/meter/token, water bill and total due;
+`GET /api/utilities?tenantId=…` returns one tenant's bill. `POST` accepts
+`set_power` (`tenantId`, `amount`, optional `billingMonth`, `meterNo`, `token`)
+and `set_responsibility` (`plotId`, `kind: water|power`,
+`responsibility: tenant|landlord|agency`).
+
+Caretakers and office staff may set a power bill (they read the meters); field
+agents may not, and only the owner/office can change **who** a utility is
+billed to. Setting a new month rolls the previous bill into arrears, so an
+unpaid power bill is never lost. The editor is the "Power & water bills" panel
+on **Settings → Payments & Rails** and `commissionableRent` in the snapshot
+always equals rent — utilities never enter the commission base.
+
 ### Bulk paste reconciliation
 
 `POST /api/payments/intake` `action: parse` takes pasted M-Pesa SMS / bank lines
@@ -494,8 +510,12 @@ and labels every row `verified | duplicate | unmatched | mismatch_suspected`:
 * `action: post` writes the verified rows to the ledger (admin + `direct_write`
   only). Caretakers may paste and submit; landlords may not post.
 
-The panel lives at **Admin → Settings → Payments & Rails** and is exposed to the
-caretaker and landlord portals through the same API.
+The panel lives at **Admin → Settings → Payments & Rails**, as **Bulk paste** in
+the caretaker portal and as **Bulk paste** in the landlord portal. A landlord
+only ever matches payers inside their own plots (`scopedToOwnPlots: true`); a
+line whose name matches but whose phone belongs to somebody else is labelled
+`mismatch_suspected` and stays for the office, and only office staff with
+`direct_write` can post.
 
 ### Three-stage receipts
 

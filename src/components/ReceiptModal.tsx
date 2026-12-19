@@ -86,6 +86,7 @@ export function WhatsAppStatusBadge({
 
 import { complianceFooterHtml, PLATFORM_CREDIT } from "./ComplianceFooter";
 import { agencyLogoSrc, brandInitials } from "@/lib/brand-mark";
+import { paymentModeLabel } from "@/lib/payment-modes";
 
 export function ReceiptModal(props: ReceiptModalProps) {
   if (!props.open || !props.payment) return null;
@@ -174,13 +175,35 @@ function ReceiptModalInner({
     ? `${agency.name} (${agency.displayName})`
     : agency.name;
 
+  // Utility/power/penalty breakdown for this receipt. A plain rent payment
+  // with no split renders nothing (the amount box already says it all).
+  const receiptChargeLines: Array<{ label: string; amount: number }> = [];
+  {
+    const rent = Number(payment.rentAmount) || 0;
+    const water = Number(payment.waterAmount) || 0;
+    const power = Number(payment.powerAmount) || 0;
+    const penalty = Number(payment.penaltyAmount) || 0;
+    const hasSplit = rent + water + power + penalty > 0;
+    if (hasSplit) {
+      if (rent) receiptChargeLines.push({ label: "Rent", amount: rent });
+      if (water) receiptChargeLines.push({ label: "Water", amount: water });
+      if (power) receiptChargeLines.push({ label: "Power", amount: power });
+      if (penalty) receiptChargeLines.push({ label: "Penalty", amount: penalty });
+    } else if (payment.chargeType && payment.chargeType !== "rent") {
+      receiptChargeLines.push({
+        label: payment.chargeType.charAt(0).toUpperCase() + payment.chargeType.slice(1),
+        amount: payment.amount,
+      });
+    }
+  }
+
   const formattedReceiptMessage = `*OFFICIAL RENT RECEIPT — ${brandName.toUpperCase()}*
 Receipt No: *${receiptNo}*
 Tenant: *${payment.tenantName}*
 Property & Unit: *${payment.plotName} — Unit ${payment.unitNumber}*
 Rent Period: *${formatPeriodLabel(payment.billingPeriod)}*
 
-Amount Paid: *${formatKES(payment.amount, agency.currency)}*
+${receiptChargeLines.length ? `${receiptChargeLines.map((line) => `${line.label}: ${formatKES(line.amount, agency.currency)}`).join(" · ")}\n` : ""}Amount Paid: *${formatKES(payment.amount, agency.currency)}*
 Payment Ref: *${payment.paymentMethod}${payment.mpesaCode ? ` · ${payment.mpesaCode}` : ""}*
 Date of Payment: *${formatShortDate(payment.paymentDate)}*
 Date Logged to System: *${formatDateTimeKE(payment.createdAt)}*
@@ -743,6 +766,25 @@ ${agency.receiptThankYouNote}
                   <p className="mt-1 text-xs text-slate-600">
                     Note: {payment.notes}
                   </p>
+                )}
+                {/* Itemised charge lines: rent / water / power / penalty. Only
+                    printed when the payment actually carries a split or is a
+                    utility/penalty charge. */}
+                {receiptChargeLines.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-emerald-900/80">
+                    {receiptChargeLines.map((line) => (
+                      <span key={line.label}>
+                        {line.label}:{" "}
+                        <strong className="font-numeric">{formatKES(line.amount, agency.currency)}</strong>
+                      </span>
+                    ))}
+                    {payment.paymentMode && (
+                      <span className="text-slate-500">
+                        · Paid by {paymentModeLabel(payment.paymentMode)}
+                        {payment.receivingMode ? ` into ${payment.receivingMode.toUpperCase()}` : ""}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
 

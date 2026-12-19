@@ -5,6 +5,7 @@ import {
   Wrench,
   Building2,
   Smartphone,
+  ClipboardPaste,
   FileSignature,
   FileText,
   Bell,
@@ -29,6 +30,7 @@ import {
   formatShortDate,
 } from "@/lib/format";
 import { buildApiHeaders } from "@/lib/role-headers";
+import { BulkPasteCard } from "./BulkPasteCard";
 import { MpesaPasteCard } from "./MpesaPasteCard";
 import { NoticesSection } from "./NoticesSection";
 import { InspectionSection } from "./InspectionSection";
@@ -40,6 +42,7 @@ type CaretakerTab =
   | "notices"
   | "agreements"
   | "inspections"
+  | "bulk"
   | "ai"
   | "alerts";
 
@@ -378,6 +381,12 @@ export function CaretakerPortalView({
                   ).length,
                 },
                 {
+                  id: "bulk" as const,
+                  label: "Bulk Paste",
+                  icon: ClipboardPaste,
+                  count: 0,
+                },
+                {
                   id: "inspections" as const,
                   label: "Move-In / Out Photos",
                   icon: Camera,
@@ -686,6 +695,15 @@ export function CaretakerPortalView({
                 onToast={onToast}
               />
             </section>
+          )}
+
+          {/* Bulk paste: verify many M-Pesa lines at once (agency-scoped, own units) */}
+          {tab === "bulk" && (
+            <BulkPasteCard
+              role="caretaker"
+              currency={workspace.agency.currency}
+              onToast={onToast}
+            />
           )}
 
           {/* TAB 3: Move-In / Move-Out House Inspection Photos */}

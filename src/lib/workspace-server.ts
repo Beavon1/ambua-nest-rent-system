@@ -624,6 +624,13 @@ export async function getWorkspacePayload(
         paymentDate: p.paymentDate,
         billingPeriod: p.billingPeriod,
         notes: p.notes,
+        paymentMode: p.paymentMode || "",
+        receivingMode: p.receivingMode || "",
+        chargeType: p.chargeType || "rent",
+        rentAmount: Number(p.rentAmount) || 0,
+        waterAmount: Number(p.waterAmount) || 0,
+        powerAmount: Number(p.powerAmount) || 0,
+        penaltyAmount: Number(p.penaltyAmount) || 0,
         bankVerified: Boolean(p.bankVerified),
         bankVerifiedAt: p.bankVerifiedAt || "",
         whatsappReceiptStatus: (

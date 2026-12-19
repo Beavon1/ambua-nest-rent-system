@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { getServerSession } from "@/lib/session";
 import { normalizeStaffRole, STAFF_ROLE_LABELS } from "@/lib/staff";
 import { PaymentsRailsSection } from "@/components/PaymentsRailsSection";
+import { UtilityBillsPanel } from "@/components/UtilityBillsPanel";
 import { PoweredByCredit } from "@/components/ComplianceFooter";
 
 export const dynamic = "force-dynamic";
@@ -48,6 +49,7 @@ export default async function PaymentsSettingsPage() {
         </div>
 
         <PaymentsRailsSection actorRole={staffRole} />
+        <UtilityBillsPanel />
 
         <footer className="mt-6 text-center">
           <PoweredByCredit className="text-[9.5px]" />

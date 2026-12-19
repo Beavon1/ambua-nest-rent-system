@@ -142,7 +142,10 @@ interface TenantCandidate {
   chargeType: string;
 }
 
-async function loadTenantCandidates(agencyId: string): Promise<TenantCandidate[]> {
+async function loadTenantCandidates(
+  agencyId: string,
+  plotIds?: string[]
+): Promise<TenantCandidate[]> {
   const rows = await db
     .select({
       tenantId: tenants.id,
@@ -155,7 +158,14 @@ async function loadTenantCandidates(agencyId: string): Promise<TenantCandidate[]
     })
     .from(tenants)
     .innerJoin(plots, eq(plots.id, tenants.plotId))
-    .where(and(eq(tenants.agencyId, agencyId), eq(tenants.status, "active")));
+    .where(
+      and(
+        eq(tenants.agencyId, agencyId),
+        eq(tenants.status, "active"),
+        // A landlord may only ever match payers inside their own plots.
+        plotIds && plotIds.length ? inArray(tenants.plotId, plotIds) : undefined
+      )
+    );
 
   return rows.map((row) => ({
     ...row,
@@ -332,12 +342,18 @@ export async function createIntakeBatch(input: {
   submittedByRole: string;
   submittedByName: string;
   billingPeriod?: string;
+  /**
+   * Limits *matching* to these plots (landlord portals). Duplicate M-Pesa codes
+   * are still checked agency-wide — a code already used anywhere is a duplicate,
+   * but the operator is never told whose payment it was.
+   */
+  plotIds?: string[];
 }): Promise<IntakeBatchResult> {
   const batchId = `inb-${crypto.randomUUID().slice(0, 12)}`;
   const lines = splitIntakeLines(input.raw);
 
   const [candidates, history, existingPayments, existingRows] = await Promise.all([
-    loadTenantCandidates(input.agencyId),
+    loadTenantCandidates(input.agencyId, input.plotIds),
     db
       .select({
         senderPhone: paymentIntakeRows.senderPhone,
@@ -572,8 +588,13 @@ export async function listIntakeRows(input: {
   status?: string;
   batchId?: string;
   limit?: number;
+  /** Landlord scope: only rows that resolved to one of these plots. */
+  plotIds?: string[];
 }): Promise<Array<typeof paymentIntakeRows.$inferSelect>> {
   const conditions = [eq(paymentIntakeRows.agencyId, input.agencyId)];
+  if (input.plotIds && input.plotIds.length) {
+    conditions.push(inArray(paymentIntakeRows.matchedPlotId, input.plotIds));
+  }
   if (isIntakeStatus(input.status)) {
     conditions.push(eq(paymentIntakeRows.status, input.status));
   }

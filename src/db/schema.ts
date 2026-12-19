@@ -105,6 +105,35 @@ export const agencies = pgTable("agencies", {
   contactEmail: text("contact_email").notNull().default(""),
   registeredAddress: text("registered_address").notNull().default(""),
   accountingYearEnd: text("accounting_year_end").notNull().default("12-31"),
+  // ---- Payment & receiving rails (multi-rail) ----------------------------
+  /**
+   * Modes of payment the agency accepts, comma separated:
+   * `mpesa_send_money,mpesa_paybill,mpesa_till,bank_transfer,cash,mpesa_stk_push`.
+   */
+  paymentModes: text("payment_modes")
+    .notNull()
+    .default("mpesa_send_money,mpesa_paybill,cash"),
+  /** Default mode of receiving: `paybill` | `till` | `bank` | `cash`. */
+  receivingModeDefault: text("receiving_mode_default").notNull().default("paybill"),
+  /** Till / Buy-Goods number for the `till` rail ('' = not offered). */
+  tillNumber: text("till_number").notNull().default(""),
+  /** Bank rail: name, code and account the agency receives into. */
+  bankName: text("bank_name").notNull().default(""),
+  bankCode: text("bank_code").notNull().default(""),
+  bankAccountNumber: text("bank_account_number").notNull().default(""),
+  bankAccountName: text("bank_account_name").notNull().default(""),
+  /** Default collection model: `direct_to_landlord` | `agency_collected_remit`. */
+  collectionModeDefault: text("collection_mode_default")
+    .notNull()
+    .default("agency_collected_remit"),
+  /** STK Push is only offered when the agency has a Lipa Na M-Pesa shortcode. */
+  stkEnabled: boolean("stk_enabled").notNull().default(false),
+  /** Public Lipa Na M-Pesa shortcode / till used for STK (never the passkey). */
+  stkShortcode: text("stk_shortcode").notNull().default(""),
+  /** `CustomerPayBillOnline` | `CustomerBuyGoodsOnline` */
+  stkShortcodeType: text("stk_shortcode_type")
+    .notNull()
+    .default("CustomerPayBillOnline"),
   createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
@@ -160,6 +189,29 @@ export const plots = pgTable(
       .notNull()
       .default(""),
     notes: text("notes").notNull().default(""),
+    // ---- Collection model & receiving rail override ------------------------
+    /** `direct_to_landlord` | `agency_collected_remit` ('' = agency default). */
+    collectionMode: text("collection_mode").notNull().default(""),
+    /** `paybill` | `till` | `bank` | `cash` ('' = agency default). */
+    receivingMode: text("receiving_mode").notNull().default(""),
+    /** Per-plot Paybill / Till the tenant actually pays into. */
+    receivingPaybill: text("receiving_paybill").notNull().default(""),
+    receivingTill: text("receiving_till").notNull().default(""),
+    /** Bank rail override for direct-to-landlord plots. */
+    receivingBankName: text("receiving_bank_name").notNull().default(""),
+    receivingBankCode: text("receiving_bank_code").notNull().default(""),
+    receivingBankAccount: text("receiving_bank_account").notNull().default(""),
+    /** Account-reference rule (e.g. `HFCB` → HFCB-<unit>). */
+    receivingAccountRef: text("receiving_account_ref").notNull().default(""),
+    /** Landlord's own payout destination (direct-to-landlord settlement). */
+    landlordPaybill: text("landlord_paybill").notNull().default(""),
+    landlordTill: text("landlord_till").notNull().default(""),
+    landlordBankName: text("landlord_bank_name").notNull().default(""),
+    landlordBankCode: text("landlord_bank_code").notNull().default(""),
+    landlordBankAccount: text("landlord_bank_account").notNull().default(""),
+    /** Who carries the utility bill: `tenant` | `landlord` | `agency`. */
+    waterResponsibility: text("water_responsibility").notNull().default("tenant"),
+    powerResponsibility: text("power_responsibility").notNull().default("tenant"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -217,6 +269,25 @@ export const tenants = pgTable(
      * means "use the plot's default water account".
      */
     waterAccountNo: text("water_account_no").notNull().default(""),
+    /**
+     * Power is billed alongside rent but is NOT commissionable. Same shape as
+     * water: `currentPowerBill` is the active month, `powerArrears` carries the
+     * unsettled balance. A prepaid meter token can be recorded for the tenant.
+     */
+    powerArrears: numeric("power_arrears", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    currentPowerBill: numeric("current_power_bill", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    /** `YYYY-MM` of the bill held in `currentPowerBill`. */
+    powerBillingMonth: text("power_billing_month").notNull().default(""),
+    powerMeterNo: text("power_meter_no").notNull().default(""),
+    powerToken: text("power_token").notNull().default(""),
     status: text("status").notNull().default("active"),
     lockoutActive: boolean("lockout_active").notNull().default(false),
     lockoutPenaltyDue: doublePrecision("lockout_penalty_due")
@@ -294,6 +365,33 @@ export const payments = pgTable(
     creditApplied: doublePrecision("credit_applied").notNull().default(0),
     voidedAt: text("voided_at").notNull().default(""),
     voidReason: text("void_reason").notNull().default(""),
+    // ---- Multi-rail payments & charge breakdown ---------------------------
+    /**
+     * Mode of payment the money arrived through:
+     * `mpesa_send_money` | `mpesa_paybill` | `mpesa_till` | `bank_transfer` |
+     * `cash` | `mpesa_stk_push`.
+     */
+    paymentMode: text("payment_mode").notNull().default("mpesa_send_money"),
+    /** Mode of receiving: `paybill` | `till` | `bank` | `cash`. */
+    receivingMode: text("receiving_mode").notNull().default(""),
+    /** Primary charge: `rent` | `water` | `power` | `penalty` | `mixed` | `other`. */
+    chargeType: text("charge_type").notNull().default("rent"),
+    /**
+     * Charge split for one receipt. Commission is computed on `rentAmount`
+     * only — water, power and penalties never inflate (or shrink) it.
+     */
+    rentAmount: doublePrecision("rent_amount").notNull().default(0),
+    waterAmount: doublePrecision("water_amount").notNull().default(0),
+    powerAmount: doublePrecision("power_amount").notNull().default(0),
+    penaltyAmount: doublePrecision("penalty_amount").notNull().default(0),
+    /** `direct_to_landlord` | `agency_collected_remit` at the time of posting. */
+    collectionMode: text("collection_mode").notNull().default(""),
+    /** STK Push that produced this payment ('' for SMS/paste/manual). */
+    stkPushRequestId: text("stk_push_request_id").notNull().default(""),
+    /** Intake row that produced this payment (bulk paste), for verification. */
+    intakeRowId: text("intake_row_id").notNull().default(""),
+    /** Caretaker submission this receipt came from (Stage-1 dedupe key). */
+    submissionId: text("submission_id").notNull().default(""),
     /** Offline tick-sheet reconciliation (pen-and-paper match, synced online). */
     offlineTickedAt: text("offline_ticked_at").notNull().default(""),
     offlineTickedBy: text("offline_ticked_by").notNull().default(""),
@@ -696,6 +794,26 @@ export const remittances = pgTable(
     verifiedAt: text("verified_at").notNull().default(""),
     verifiedBy: text("verified_by").notNull().default(""),
     notes: text("notes").notNull().default(""),
+    // ---- Dual collection models & CEO-approved payouts ---------------------
+    /** `direct_to_landlord` | `agency_collected_remit`. */
+    collectionMode: text("collection_mode").notNull().default("agency_collected_remit"),
+    /** Payout batch this remittance belongs to ('' = standalone). */
+    payoutBatchId: text("payout_batch_id").notNull().default(""),
+    /**
+     * Commission base — rent actually collected in the period. Water, power and
+     * penalties are excluded so utility money never changes the commission.
+     */
+    commissionBase: doublePrecision("commission_base").notNull().default(0),
+    /** Approved expenses deducted before the landlord payout. */
+    expensesAmount: doublePrecision("expenses_amount").notNull().default(0),
+    /** grossCollected − commission − expenses (what the landlord is owed). */
+    netLandlordPayable: doublePrecision("net_landlord_payable").notNull().default(0),
+    /** `draft` | `pending_approval` | `approved` | `paid` | `rejected`. */
+    approvalStatus: text("approval_status").notNull().default("approved"),
+    approvedByUserId: text("approved_by_user_id").notNull().default(""),
+    approvedByName: text("approved_by_name").notNull().default(""),
+    approvedAt: text("approved_at").notNull().default(""),
+    rejectionReason: text("rejection_reason").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -1772,3 +1890,273 @@ export type WhatsAppAutomationRow = typeof whatsappAutomation.$inferSelect;
 export type WhatsAppOptOutRow = typeof whatsappOptOuts.$inferSelect;
 export type WhatsAppQueueRow = typeof whatsappOutboundQueue.$inferSelect;
 export type WhatsAppTemplateRow = typeof whatsappTemplates.$inferSelect;
+
+// ---------------------------------------------------------------------------
+// Multi-rail payments, STK Push, landlord payouts, bulk intake, stage receipts
+// ---------------------------------------------------------------------------
+
+/**
+ * Receiving accounts an agency offers (multi-rail).
+ *
+ * One agency can receive on several rails at once — its main Paybill, a Till,
+ * a bank account, or cash at the desk. Each row is `agency_id`-scoped and the
+ * `isDefault` row is what prompts print. `accountRefRule` holds the reference
+ * convention (e.g. `HFCB` → `HFCB-<unit>`), never a secret.
+ */
+export const agencyReceivingAccounts = pgTable(
+  "agency_receiving_accounts",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    /** `paybill` | `till` | `bank` | `cash` */
+    rail: text("rail").notNull().default("paybill"),
+    label: text("label").notNull().default(""),
+    /** Paybill / Till business number. */
+    businessNo: text("business_no").notNull().default(""),
+    /** Paybill account number (or a per-tenant override template). */
+    accountNo: text("account_no").notNull().default(""),
+    /** Reference rule the tenant must type, e.g. `HFCB` or `AMBUA`. */
+    accountRefRule: text("account_ref_rule").notNull().default(""),
+    bankName: text("bank_name").notNull().default(""),
+    bankCode: text("bank_code").notNull().default(""),
+    bankAccountName: text("bank_account_name").notNull().default(""),
+    bankAccountNumber: text("bank_account_number").notNull().default(""),
+    /** TRUE for the rail prompts print first. */
+    isDefault: boolean("is_default").notNull().default(false),
+    /** Whether this rail can be prompted through STK Push. */
+    stkCapable: boolean("stk_capable").notNull().default(false),
+    active: boolean("active").notNull().default(true),
+    notes: text("notes").notNull().default(""),
+    createdByName: text("created_by_name").notNull().default(""),
+    updatedByName: text("updated_by_name").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_receiving_accounts_agency").on(table.agencyId, table.rail),
+    index("idx_receiving_accounts_default").on(table.agencyId, table.isDefault),
+  ]
+);
+
+/**
+ * One Lipa Na M-Pesa Online (STK Push) attempt.
+ *
+ * `checkoutRequestId` is Meta-of-Daraja's idempotency key: the callback is
+ * matched on it, and a second callback for the same id never posts a second
+ * payment. `fallbackMode` records that a destination rail cannot be prompted
+ * (e.g. a landlord's personal number) so staff send a manual/WhatsApp prompt.
+ */
+export const stkPushRequests = pgTable(
+  "stk_push_requests",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    plotId: text("plot_id").notNull().default(""),
+    tenantId: text("tenant_id").notNull().default(""),
+    /** `penalty` | `rent` | `water` | `power` | `mixed` */
+    chargeType: text("charge_type").notNull().default("rent"),
+    amount: doublePrecision("amount").notNull().default(0),
+    phone: text("phone").notNull().default(""),
+    /** `till` | `paybill` | `landlord_number` */
+    destination: text("destination").notNull().default("paybill"),
+    destinationRef: text("destination_ref").notNull().default(""),
+    accountReference: text("account_reference").notNull().default(""),
+    /** `stk` (prompt sent) | `manual_whatsapp` (rail cannot STK). */
+    fallbackMode: text("fallback_mode").notNull().default("stk"),
+    /** `pending` | `paid` | `cancelled` | `timeout` | `failed` */
+    status: text("status").notNull().default("pending"),
+    merchantRequestId: text("merchant_request_id").notNull().default(""),
+    checkoutRequestId: text("checkout_request_id").notNull().default(""),
+    resultCode: text("result_code").notNull().default(""),
+    resultDesc: text("result_desc").notNull().default(""),
+    mpesaReceiptNumber: text("mpesa_receipt_number").notNull().default(""),
+    /** Ledger row created once the receipt is confirmed. */
+    paymentId: text("payment_id").notNull().default(""),
+    attempts: integer("attempts").notNull().default(0),
+    lastQueriedAt: timestamp("last_queried_at", { withTimezone: true }),
+    requestedByName: text("requested_by_name").notNull().default(""),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    notes: text("notes").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    // Partial: manual-fallback rows have no CheckoutRequestID and must not
+    // collide with each other.
+    uniqueIndex("uq_stk_checkout_request")
+      .on(table.agencyId, table.checkoutRequestId)
+      .where(sql`${table.checkoutRequestId} <> ''`),
+    index("idx_stk_agency_status").on(table.agencyId, table.status),
+    index("idx_stk_agency_tenant").on(table.agencyId, table.tenantId),
+    index("idx_stk_receipt").on(table.agencyId, table.mpesaReceiptNumber),
+  ]
+);
+
+/**
+ * A landlord payout batch: what one plot's landlord is owed for a period.
+ *
+ * Batches are the "agency-collected → remit" model. Direct-to-landlord plots
+ * never create a payable; they create a commission settlement instead (the
+ * landlord already holds the rent). Payout needs CEO approval and a reference
+ * number before it can be marked paid.
+ */
+export const landlordPayoutBatches = pgTable(
+  "landlord_payout_batches",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    plotId: text("plot_id").notNull().default(""),
+    landlordName: text("landlord_name").notNull().default(""),
+    landlordPhone: text("landlord_phone").notNull().default(""),
+    billingPeriod: text("billing_period").notNull().default(""),
+    /** `agency_collected_remit` | `direct_to_landlord` (commission settlement). */
+    collectionMode: text("collection_mode").notNull().default("agency_collected_remit"),
+    grossCollected: doublePrecision("gross_collected").notNull().default(0),
+    rentCollected: doublePrecision("rent_collected").notNull().default(0),
+    commissionRate: doublePrecision("commission_rate").notNull().default(0),
+    commissionAmount: doublePrecision("commission_amount").notNull().default(0),
+    expensesAmount: doublePrecision("expenses_amount").notNull().default(0),
+    netLandlordPayable: doublePrecision("net_landlord_payable").notNull().default(0),
+    /** `draft` | `pending_approval` | `approved` | `paid` | `rejected` */
+    status: text("status").notNull().default("draft"),
+    payoutRail: text("payout_rail").notNull().default(""),
+    payoutDestination: text("payout_destination").notNull().default(""),
+    referenceCode: text("reference_code").notNull().default(""),
+    paidAt: text("paid_at").notNull().default(""),
+    approvedByUserId: text("approved_by_user_id").notNull().default(""),
+    approvedByName: text("approved_by_name").notNull().default(""),
+    approvedAt: text("approved_at").notNull().default(""),
+    rejectionReason: text("rejection_reason").notNull().default(""),
+    note: text("note").notNull().default(""),
+    createdByName: text("created_by_name").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_payout_batch_plot_period").on(
+      table.agencyId,
+      table.plotId,
+      table.billingPeriod
+    ),
+    index("idx_payout_batch_agency_status").on(table.agencyId, table.status),
+  ]
+);
+
+/**
+ * One pasted SMS / bank / M-Pesa line awaiting verification.
+ *
+ * Bulk paste creates rows here, auto-matches repeat payers by normalised phone
+ * or name, and labels each row `verified`, `duplicate`, `unmatched` or
+ * `mismatch_suspected`. Only `verified` rows post to the ledger.
+ */
+export const paymentIntakeRows = pgTable(
+  "payment_intake_rows",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    batchId: text("batch_id").notNull().default(""),
+    rawLine: text("raw_line").notNull().default(""),
+    mpesaCode: text("mpesa_code").notNull().default(""),
+    amount: doublePrecision("amount").notNull().default(0),
+    senderName: text("sender_name").notNull().default(""),
+    senderPhone: text("sender_phone").notNull().default(""),
+    accountReference: text("account_reference").notNull().default(""),
+    paymentDate: text("payment_date").notNull().default(""),
+    /** Rail detected from the line: `mpesa_paybill` | `mpesa_till` | `bank_transfer` … */
+    detectedRail: text("detected_rail").notNull().default(""),
+    matchedTenantId: text("matched_tenant_id").notNull().default(""),
+    matchedPlotId: text("matched_plot_id").notNull().default(""),
+    matchedTenantName: text("matched_tenant_name").notNull().default(""),
+    matchStrategy: text("match_strategy").notNull().default("none"),
+    /** `verified` | `duplicate` | `unmatched` | `mismatch_suspected` */
+    status: text("status").notNull().default("unmatched"),
+    reasons: text("reasons").notNull().default(""),
+    ledgerAmount: doublePrecision("ledger_amount").notNull().default(0),
+    paymentId: text("payment_id").notNull().default(""),
+    submittedByRole: text("submitted_by_role").notNull().default("admin"),
+    submittedByName: text("submitted_by_name").notNull().default(""),
+    reviewedByName: text("reviewed_by_name").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_intake_agency_code_hash").on(
+      table.agencyId,
+      table.mpesaCode,
+      table.rawLine
+    ),
+    index("idx_intake_agency_status").on(table.agencyId, table.status),
+    index("idx_intake_batch").on(table.batchId),
+  ]
+);
+
+/**
+ * Immutable log of every 3-stage receipt transition.
+ *
+ * The unique key `(agency_id, payment_id, stage, submission_id)` is what makes
+ * Stage 1/2/3 delivery idempotent: a retried caretaker submission or a double
+ * approver click cannot emit a second receipt or a second rejection notice.
+ */
+export const receiptStageEvents = pgTable(
+  "receipt_stage_events",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    paymentId: text("payment_id").notNull().default(""),
+    submissionId: text("submission_id").notNull().default(""),
+    /** `under_review` | `agency_reviewed` | `final_approved` | `voided` | `rejected` */
+    stage: text("stage").notNull(),
+    previousStage: text("previous_stage").notNull().default(""),
+    actorRole: text("actor_role").notNull().default(""),
+    actorName: text("actor_name").notNull().default(""),
+    note: text("note").notNull().default(""),
+    verificationCode: text("verification_code").notNull().default(""),
+    /** `sent` | `failed` | `queued` | `not_requested` */
+    noticeStatus: text("notice_status").notNull().default("not_requested"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_receipt_stage_event").on(
+      table.agencyId,
+      table.paymentId,
+      table.stage,
+      table.submissionId
+    ),
+    index("idx_receipt_stage_payment").on(table.paymentId),
+    index("idx_receipt_stage_agency").on(table.agencyId, table.stage),
+  ]
+);
+
+export type AgencyReceivingAccountRow = typeof agencyReceivingAccounts.$inferSelect;
+export type StkPushRequestRow = typeof stkPushRequests.$inferSelect;
+export type LandlordPayoutBatchRow = typeof landlordPayoutBatches.$inferSelect;
+export type PaymentIntakeRow = typeof paymentIntakeRows.$inferSelect;
+export type ReceiptStageEventRow = typeof receiptStageEvents.$inferSelect;

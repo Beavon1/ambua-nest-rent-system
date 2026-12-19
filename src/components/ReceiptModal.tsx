@@ -821,6 +821,13 @@ ${agency.receiptThankYouNote}
                     {agency.accountPrefix}
                   </strong>
                 </p>
+                {/* Every active receiving rail, so a tenant can pay the balance
+                    into whichever account their agency actually collects on. */}
+                {(agency.receivingRails ?? []).slice(0, 3).map((line) => (
+                  <p key={line} className="text-[10px] text-slate-500">
+                    {line}
+                  </p>
+                ))}
               </div>
             </div>
 

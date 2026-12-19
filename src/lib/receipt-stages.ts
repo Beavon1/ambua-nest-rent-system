@@ -19,7 +19,7 @@
 import crypto from "crypto";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { agencies, payments, plots, tenants } from "@/db/schema";
+import { agencies, payments, plots, receiptStageEvents, tenants } from "@/db/schema";
 import { formatKES, formatPeriodLabel } from "./format";
 import { eatDateISO, formatEAT } from "./time-eat";
 import { dispatchWhatsApp } from "./whatsapp-dispatch";
@@ -267,6 +267,8 @@ export interface AdvanceStageInput {
   paymentId: string;
   agencyId: string;
   toStage: ApprovalStage;
+  /** Caretaker submission id — part of the idempotency key, when known. */
+  submissionId?: string;
   actorRole: "caretaker" | "admin" | "landlord";
   actorName: string;
   actorScope?: string;
@@ -287,6 +289,8 @@ export interface AdvanceStageResult {
   whatsappOutcome?: string;
   /** True when Stage 1 was skipped because the plot has no caretaker. */
   caretakerStageSkipped?: boolean;
+  /** True when this exact (submission, stage) pair was already processed. */
+  duplicate?: boolean;
 }
 
 /**
@@ -348,11 +352,40 @@ export async function advancePaymentStage(
     stage: input.toStage,
   });
 
+  /**
+   * Dedupe on `(submission_id, stage)`: a caretaker retry or a double approver
+   * click re-enters here with the same pair and is answered without stamping a
+   * second receipt or sending a second WhatsApp message.
+   */
+  const submissionId = (input.submissionId ?? payment.submissionId ?? "").slice(0, 80);
+  const stageEvent = await recordStageEvent({
+    agencyId: input.agencyId,
+    paymentId: payment.id,
+    submissionId,
+    stage: input.toStage,
+    previousStage,
+    actorRole: input.actorRole,
+    actorName: input.actorName,
+    note: input.note ?? "",
+    verificationCode,
+  });
+  if (!stageEvent.recorded) {
+    return {
+      ok: true,
+      stage: input.toStage,
+      previousStage,
+      verificationCode,
+      whatsappOutcome: "already_sent",
+      duplicate: true,
+    };
+  }
+
   const patch: Record<string, unknown> = {
     approvalStage: input.toStage,
     verificationCode,
     updatedAt: now,
   };
+  if (submissionId && !payment.submissionId) patch.submissionId = submissionId;
   if (input.toStage === "under_review") {
     if (!payment.stage1At) {
       patch.stage1At = now.toISOString();
@@ -423,6 +456,17 @@ export async function advancePaymentStage(
     userAgent: input.userAgent ?? "",
   });
 
+  await db
+    .update(receiptStageEvents)
+    .set({ noticeStatus: whatsappOutcome })
+    .where(
+      and(
+        eq(receiptStageEvents.id, stageEvent.id),
+        eq(receiptStageEvents.agencyId, input.agencyId)
+      )
+    )
+    .catch(() => undefined);
+
   return {
     ok: true,
     stage: input.toStage,
@@ -430,6 +474,171 @@ export async function advancePaymentStage(
     verificationCode,
     whatsappOutcome,
   };
+}
+
+/**
+ * Writes one stage transition to `receipt_stage_events`.
+ *
+ * The unique key `(agency_id, payment_id, stage, submission_id)` is the whole
+ * idempotency story for automated receipts: a caretaker re-submitting the same
+ * slip (`submission_id`) or a double approver click finds the row already there
+ * and cannot emit a second receipt, a second WhatsApp message or a second
+ * rejection notice.
+ */
+export async function recordStageEvent(input: {
+  agencyId: string;
+  paymentId: string;
+  /** Caretaker submission that produced the receipt ('' for direct entries). */
+  submissionId?: string;
+  stage: string;
+  previousStage?: string;
+  actorRole: string;
+  actorName: string;
+  note?: string;
+  verificationCode?: string;
+  noticeStatus?: string;
+}): Promise<{ recorded: boolean; id: string }> {
+  const id = `rse-${crypto.randomUUID().slice(0, 12)}`;
+  const inserted = await db
+    .insert(receiptStageEvents)
+    .values({
+      id,
+      agencyId: input.agencyId,
+      paymentId: input.paymentId,
+      submissionId: (input.submissionId ?? "").slice(0, 80),
+      stage: input.stage.slice(0, 40),
+      previousStage: (input.previousStage ?? "").slice(0, 40),
+      actorRole: input.actorRole.slice(0, 40),
+      actorName: input.actorName.slice(0, 160),
+      note: (input.note ?? "").slice(0, 400),
+      verificationCode: (input.verificationCode ?? "").slice(0, 80),
+      noticeStatus: (input.noticeStatus ?? "not_requested").slice(0, 40),
+      createdAt: new Date(),
+    })
+    .onConflictDoNothing()
+    .returning({ id: receiptStageEvents.id });
+
+  if (inserted.length) return { recorded: true, id: inserted[0].id };
+
+  const [existing] = await db
+    .select({ id: receiptStageEvents.id })
+    .from(receiptStageEvents)
+    .where(
+      and(
+        eq(receiptStageEvents.agencyId, input.agencyId),
+        eq(receiptStageEvents.paymentId, input.paymentId),
+        eq(receiptStageEvents.stage, input.stage),
+        eq(receiptStageEvents.submissionId, (input.submissionId ?? "").slice(0, 80))
+      )
+    )
+    .limit(1);
+  return { recorded: false, id: existing?.id ?? "" };
+}
+
+/**
+ * Rejects a caretaker submission: the receipt drops back to `under_review` (or
+ * is voided), the reason is stored, and the caretaker gets a rejection notice
+ * exactly once. The `rejected` stage event is the dedupe key.
+ */
+export async function rejectPaymentSubmission(input: {
+  agencyId: string;
+  paymentId: string;
+  submissionId?: string;
+  reason: string;
+  actorRole: "caretaker" | "admin" | "landlord";
+  actorName: string;
+  /** `voided` removes the money; `under_review` sends it back for correction. */
+  outcome?: "voided" | "under_review";
+  notify?: boolean;
+}): Promise<{ ok: boolean; error?: string; duplicate?: boolean; outcome?: string }> {
+  const [payment] = await db
+    .select()
+    .from(payments)
+    .where(and(eq(payments.id, input.paymentId), eq(payments.agencyId, input.agencyId)))
+    .limit(1);
+  if (!payment) return { ok: false, error: "Payment not found." };
+
+  const reason = (input.reason ?? "").trim();
+  if (reason.length < 3) {
+    return { ok: false, error: "A rejection reason is required." };
+  }
+
+  const submissionId = (input.submissionId ?? payment.submissionId ?? "").slice(0, 80);
+  const recorded = await recordStageEvent({
+    agencyId: input.agencyId,
+    paymentId: payment.id,
+    submissionId,
+    stage: "rejected",
+    previousStage: stageOf(payment.approvalStage),
+    actorRole: input.actorRole,
+    actorName: input.actorName,
+    note: reason,
+  });
+  if (!recorded.recorded) {
+    return { ok: true, duplicate: true, outcome: "already_notified" };
+  }
+
+  const outcome = input.outcome ?? "voided";
+  const now = new Date();
+  await db
+    .update(payments)
+    .set({
+      approvalStage: outcome,
+      voidedAt: outcome === "voided" ? now.toISOString() : payment.voidedAt,
+      voidReason: reason.slice(0, 400),
+      updatedAt: now,
+    })
+    .where(and(eq(payments.id, payment.id), eq(payments.agencyId, input.agencyId)));
+
+  const context = await loadStageContext(payment.id, input.agencyId);
+  let noticeStatus = "not_requested";
+
+  if (context && input.notify !== false) {
+    const body = [
+      `*Receipt not approved*`,
+      `${context.agencyName} · ${context.plotName} unit ${context.unitNumber}`,
+      `Amount: ${formatKES(context.amount)}`,
+      `Reason: ${reason}`,
+      outcome === "voided"
+        ? "This payment has been removed from the ledger. Please share the M-Pesa message again if it was a genuine payment."
+        : "Please correct the details and submit again.",
+      `Powered by Ambua Nest Realty`,
+    ].join("\n");
+
+    const dispatch = await dispatchWhatsApp({
+      agencyId: input.agencyId,
+      to: context.tenantPhone,
+      body,
+      urgent: true,
+      idempotencyKey: `payment:${payment.id}:rejected:${submissionId}`,
+      relatedType: "payment",
+    }).catch(() => null);
+    noticeStatus = dispatch?.outcome ?? "failed";
+  }
+
+  await db
+    .update(receiptStageEvents)
+    .set({ noticeStatus })
+    .where(
+      and(
+        eq(receiptStageEvents.id, recorded.id),
+        eq(receiptStageEvents.agencyId, input.agencyId)
+      )
+    )
+    .catch(() => undefined);
+
+  await writeAuditLog({
+    agencyId: input.agencyId,
+    actorRole: input.actorRole,
+    actorName: input.actorName,
+    action: "payment.rejected",
+    entityType: "payment",
+    entityId: payment.id,
+    summary: `Receipt ${formatKES(Number(payment.amount) || 0)} rejected (${outcome}): ${reason}`,
+    metadata: { submissionId, noticeStatus },
+  });
+
+  return { ok: true, outcome };
 }
 
 /**

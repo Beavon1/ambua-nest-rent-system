@@ -54,6 +54,18 @@ export interface Agency {
   paybillNumber: string;
   accountPrefix: string;
   paybillNotes: string;
+  /**
+   * Human-readable "where to pay" lines for the agency's active receiving
+   * rails (Paybill / Till / bank / cash desk). Optional so every existing
+   * literal `Agency` keeps compiling; receipts render nothing when absent.
+   */
+  receivingRails?: string[];
+  /** Modes of payment the agency accepts (see `payment-rails.ts`). */
+  paymentModes?: string[];
+  /** TRUE when the office has STK Push prompts turned on. */
+  stkEnabled?: boolean;
+  /** Agency-wide default collection mode used when a plot sets none. */
+  collectionModeDefault?: string;
   receiptThankYouNote: string;
   logoUrl: string;
   logoScale: number;

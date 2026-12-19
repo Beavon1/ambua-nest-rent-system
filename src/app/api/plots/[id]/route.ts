@@ -1,14 +1,16 @@
 import { NextRequest } from "next/server";
 import { db } from "@/db";
-import { plots } from "@/db/schema";
+import { agencyUsers, plots } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import {
   assertSameAgency,
+  forbiddenResponse,
   requireRoles,
   resolveActorContext,
 } from "@/lib/rbac";
+import { serializeRestrictedAgentIds, staffCan } from "@/lib/staff";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 import { writeAuditLog } from "@/lib/audit";
@@ -32,6 +34,11 @@ const updatePlotSchema = z.object({
   waterPaybillBusinessNo: z.string().trim().max(50).optional(),
   /** Default water account number for the property; tenants may override. */
   waterPaybillAccountNo: z.string().trim().max(100).optional(),
+  /**
+   * Optional per-plot field-agent restriction (CEO only). An empty array means
+   * office-wide visibility — every field agent in the agency may cover it.
+   */
+  restrictedAgentIds: z.array(z.string().trim().max(120)).max(200).optional(),
 });
 
 export async function PATCH(
@@ -75,10 +82,48 @@ export async function PATCH(
       const agencyErr = assertSameAgency(actor, existing.agencyId, "plot");
       if (agencyErr) return { response: agencyErr };
 
+      // `restrictedAgentIds` is stored as JSON text, so it is split off the
+      // patch and serialised explicitly below.
+      const { restrictedAgentIds, ...plotPatch } = parsed.data;
+
+      // Only the CEO may restrict a plot to specific field agents.
+      if (restrictedAgentIds !== undefined) {
+        if (!staffCan(actor, "manage_team")) {
+          return {
+            response: forbiddenResponse(
+              "Forbidden: only the agency owner (CEO) can restrict a plot to specific field agents."
+            ),
+          };
+        }
+        const requested = Array.from(
+          new Set(restrictedAgentIds.map((value) => value.trim()).filter(Boolean))
+        );
+        if (requested.length) {
+          const staffRows = await db
+            .select({ id: agencyUsers.id })
+            .from(agencyUsers)
+            .where(
+              and(eq(agencyUsers.agencyId, existing.agencyId), inArray(agencyUsers.id, requested))
+            );
+          const valid = new Set(staffRows.map((row) => row.id));
+          const unknown = requested.filter((id) => !valid.has(id));
+          if (unknown.length) {
+            return {
+              response: forbiddenResponse(
+                `Forbidden: ${unknown.length} agent id(s) do not belong to this agency.`
+              ),
+            };
+          }
+        }
+      }
+
       const [row] = await db
         .update(plots)
         .set({
-          ...parsed.data,
+          ...plotPatch,
+          ...(restrictedAgentIds !== undefined
+            ? { restrictedAgentIds: serializeRestrictedAgentIds(restrictedAgentIds) }
+            : {}),
           // Numbers are stored canonically (2547… / 2541…) so M-Pesa matching
           // and wa.me links work regardless of how they were typed.
           ...(parsed.data.landlordPhone !== undefined

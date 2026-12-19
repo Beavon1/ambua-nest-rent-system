@@ -28,6 +28,10 @@ export interface SessionScope {
   caretakerName?: string;
   tenantId?: string;
   actorName?: string;
+  /** `agency_users.id` — set for every staff login. */
+  userId?: string;
+  /** `agency_owner` | `office_manager` | `field_agent` ("" = agency owner). */
+  staffRole?: string;
 }
 
 export interface ResolvedSession {
@@ -38,6 +42,10 @@ export interface ResolvedSession {
   caretakerName: string;
   tenantId: string;
   actorName: string;
+  /** `agency_users.id` ("" for legacy access-code logins). */
+  userId: string;
+  /** `agency_owner` | `office_manager` | `field_agent` ("" = agency owner). */
+  staffRole: string;
   expiresAt: Date;
 }
 
@@ -87,6 +95,8 @@ export async function createSession(
       caretakerName: (scope.caretakerName ?? "").trim(),
       tenantId: (scope.tenantId ?? "").trim(),
       actorName: (scope.actorName ?? "").trim(),
+      userId: (scope.userId ?? "").trim(),
+      staffRole: (scope.staffRole ?? "").trim(),
       userAgent: (meta?.userAgent ?? "").slice(0, 400),
       ipHash: meta?.ip ? sha256(meta.ip) : "",
       createdAt: now,
@@ -106,6 +116,8 @@ export async function createSession(
       caretakerName: row.caretakerName,
       tenantId: row.tenantId,
       actorName: row.actorName,
+      userId: row.userId,
+      staffRole: row.staffRole,
       expiresAt: row.expiresAt,
     },
   };
@@ -145,6 +157,8 @@ export async function resolveSessionToken(
     caretakerName: (session.caretakerName ?? "").trim(),
     tenantId: (session.tenantId ?? "").trim(),
     actorName: (session.actorName ?? "").trim(),
+    userId: (session.userId ?? "").trim(),
+    staffRole: (session.staffRole ?? "").trim(),
     expiresAt: session.expiresAt,
   };
 

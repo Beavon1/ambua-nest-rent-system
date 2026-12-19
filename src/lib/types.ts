@@ -90,6 +90,56 @@ export interface Agency {
   accountingYearEnd: string;
 }
 
+export type StaffRole = "agency_owner" | "office_manager" | "field_agent";
+
+export interface AgencyStaffItem {
+  id: string;
+  agencyId: string;
+  email: string;
+  fullName: string;
+  phone: string;
+  role: StaffRole;
+  roleLabel: string;
+  status: "active" | "suspended";
+  createdByName: string;
+  createdAt: string;
+  lastLoginAt: string;
+  isSelf: boolean;
+}
+
+export type PendingApprovalKind =
+  | "tenant"
+  | "payment"
+  | "plot"
+  | "adjustment"
+  | "eviction";
+
+export type PendingApprovalStatus = "pending_approval" | "approved" | "rejected";
+
+export interface PendingApprovalItem {
+  id: string;
+  kind: PendingApprovalKind;
+  kindLabel: string;
+  status: PendingApprovalStatus;
+  summary: string;
+  payload: Record<string, unknown>;
+  targetId: string;
+  plotId: string;
+  plotName: string;
+  tenantId: string;
+  tenantName: string;
+  submittedByUserId: string;
+  submittedByName: string;
+  reviewedByUserId: string;
+  reviewedByName: string;
+  reviewedAt: string;
+  reviewNote: string;
+  appliedEntityId: string;
+  createdAt: string;
+  /** Human sentence used by the queue: "Created by A · awaiting B". */
+  makerCheckerLine: string;
+}
+
 export interface PlotSummary {
   id: string;
   agencyId: string;
@@ -103,6 +153,8 @@ export interface PlotSummary {
   commissionRate: number;
   totalUnits: number;
   notes: string;
+  /** JSON array of `agency_users.id` allowed on this plot ("" = everyone). */
+  restrictedAgentIds: string;
   /** Water Paybill business number configured for this property. */
   waterPaybillBusinessNo: string;
   /** Default water account for the property (tenants may override). */
@@ -171,6 +223,10 @@ export interface TenantLedgerItem {
   /** The owning plot's water Paybill settings (for the reminder preview). */
   plotWaterPaybillBusinessNo: string;
   plotWaterPaybillAccountNo: string;
+  /** Maker-Checker stamps. */
+  createdByName: string;
+  approvedByName: string;
+  approvalStatus: string;
 }
 
 export interface PaymentItem {
@@ -193,6 +249,10 @@ export interface PaymentItem {
   whatsappReceiptError: string;
   whatsappReceiptMessageId: string;
   createdAt: string;
+  /** Maker-Checker stamps. */
+  createdByName: string;
+  approvedByName: string;
+  approvalStatus: string;
 }
 
 export interface AgreementVersionEntry {
@@ -624,6 +684,16 @@ export interface WorkspacePayload {
   availablePeriods: string[];
   backupLogs: BackupLogItem[];
   databaseTables: string[];
+  /** Staff context of the signed-in actor. */
+  staffRole: string;
+  staffRoleLabel: string;
+  staffUserId: string;
+  staffName: string;
+  /** Team directory (CEO + managers see the roster; agents see themselves). */
+  staffUsers: AgencyStaffItem[];
+  /** Maker-Checker queue, newest first. */
+  pendingApprovals: PendingApprovalItem[];
+  pendingApprovalCount: number;
   syncedAt: string;
 }
 

@@ -130,6 +130,12 @@ export const plots = pgTable(
       .notNull()
       .default(""),
     commissionRate: doublePrecision("commission_rate").notNull().default(5),
+    /**
+     * Optional per-plot field-agent restriction (JSON array of `agency_users.id`).
+     * Empty string = office-wide visibility, i.e. every field agent in the
+     * agency may cover this plot.
+     */
+    restrictedAgentIds: text("restricted_agent_ids").notNull().default(""),
     totalUnits: integer("total_units").notNull().default(0),
     /**
      * Water Paybill details for this property.
@@ -211,6 +217,12 @@ export const tenants = pgTable(
     agreementFeePaid: boolean("agreement_fee_paid").notNull().default(false),
     moveInDate: text("move_in_date").notNull().default(""),
     notes: text("notes").notNull().default(""),
+    // ---- Maker-Checker stamps (multi-staff offices) ------------------------
+    createdByUserId: text("created_by_user_id").notNull().default(""),
+    createdByName: text("created_by_name").notNull().default(""),
+    approvedByUserId: text("approved_by_user_id").notNull().default(""),
+    approvedByName: text("approved_by_name").notNull().default(""),
+    approvalStatus: text("approval_status").notNull().default("approved"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -277,6 +289,16 @@ export const payments = pgTable(
     /** Offline tick-sheet reconciliation (pen-and-paper match, synced online). */
     offlineTickedAt: text("offline_ticked_at").notNull().default(""),
     offlineTickedBy: text("offline_ticked_by").notNull().default(""),
+    // ---- Maker-Checker stamps (multi-staff offices) ------------------------
+    /** Staff user who captured the entry ("" = legacy / access-code actor). */
+    createdByUserId: text("created_by_user_id").notNull().default(""),
+    /** Display name printed as "Created by …". */
+    createdByName: text("created_by_name").notNull().default(""),
+    /** CEO / approver who committed it to the live ledger. */
+    approvedByUserId: text("approved_by_user_id").notNull().default(""),
+    approvedByName: text("approved_by_name").notNull().default(""),
+    /** `approved` (live), `pending_approval`, `rejected`. */
+    approvalStatus: text("approval_status").notNull().default("approved"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -836,6 +858,10 @@ export const authSessions = pgTable(
     caretakerName: text("caretaker_name").notNull().default(""),
     tenantId: text("tenant_id").notNull().default(""),
     actorName: text("actor_name").notNull().default(""),
+    /** `agency_users.id` for staff logins ("" for legacy access-code logins). */
+    userId: text("user_id").notNull().default(""),
+    /** `agency_owner` | `office_manager` | `field_agent` ("" = agency owner). */
+    staffRole: text("staff_role").notNull().default(""),
     userAgent: text("user_agent").notNull().default(""),
     ipHash: text("ip_hash").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -1178,6 +1204,95 @@ export const waterReminders = pgTable(
  * shown/copied by the super admin after creation, so the plaintext token is
  * stored — it is single-use, expiring, and revocable by deleting the row.
  */
+/**
+ * Office staff logins (multi-staff agencies).
+ *
+ * Every row belongs to exactly one `agency_id`; the CEO (`agency_owner`) creates
+ * them from `/settings/team`. Portal roles (caretaker/landlord/tenant) do NOT
+ * live here — they keep using access codes / portal links.
+ */
+export const agencyUsers = pgTable(
+  "agency_users",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull(),
+    email: text("email").notNull(),
+    fullName: text("full_name").notNull(),
+    phone: text("phone").notNull().default(""),
+    /** `agency_owner` (CEO) | `office_manager` | `field_agent`. */
+    role: text("role").notNull().default("field_agent"),
+    /** scrypt hash — see `src/lib/agency-auth.ts`. */
+    passwordHash: text("password_hash").notNull().default(""),
+    /** `active` | `suspended`. */
+    status: text("status").notNull().default("active"),
+    createdByUserId: text("created_by_user_id").notNull().default(""),
+    createdByName: text("created_by_name").notNull().default(""),
+    lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_agency_users_agency").on(table.agencyId),
+    uniqueIndex("idx_agency_users_email").on(table.email),
+    index("idx_agency_users_role").on(table.role),
+  ]
+);
+
+/**
+ * Maker-Checker staging area.
+ *
+ * A `field_agent` never writes to the live ledger: the submitted payload is
+ * parked here as `pending_approval` until the CEO (`agency_owner`) approves
+ * (the payload is replayed through the normal write path) or rejects it with a
+ * note. Rows are never deleted — the register is the audit trail.
+ */
+export const pendingApprovals = pgTable(
+  "pending_approvals",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull(),
+    /** `tenant` | `payment` | `plot` | `adjustment` | `eviction`. */
+    kind: text("kind").notNull(),
+    /** `pending_approval` | `approved` | `rejected`. */
+    status: text("status").notNull().default("pending_approval"),
+    /** Human summary shown in the CEO queue. */
+    summary: text("summary").notNull().default(""),
+    /** Submitted request body (JSON), replayed verbatim on approval. */
+    payload: text("payload").notNull().default("{}"),
+    /** Route that captured the submission, e.g. `/api/payments` or `/api/mpesa`. */
+    source: text("source").notNull().default(""),
+    /** Target record id for update-style kinds (adjustment). */
+    targetId: text("target_id").notNull().default(""),
+    plotId: text("plot_id").notNull().default(""),
+    tenantId: text("tenant_id").notNull().default(""),
+    submittedByUserId: text("submitted_by_user_id").notNull().default(""),
+    submittedByName: text("submitted_by_name").notNull().default(""),
+    reviewedByUserId: text("reviewed_by_user_id").notNull().default(""),
+    reviewedByName: text("reviewed_by_name").notNull().default(""),
+    reviewedAt: text("reviewed_at").notNull().default(""),
+    reviewNote: text("review_note").notNull().default(""),
+    /** Id of the record created by the approved replay. */
+    appliedEntityId: text("applied_entity_id").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_pending_approvals_agency").on(table.agencyId),
+    index("idx_pending_approvals_status").on(table.status),
+    index("idx_pending_approvals_kind").on(table.kind),
+    index("idx_pending_approvals_submitter").on(table.submittedByUserId),
+    index("idx_pending_approvals_created").on(table.createdAt),
+  ]
+);
+
 export const agencyInvites = pgTable(
   "agency_invites",
   {

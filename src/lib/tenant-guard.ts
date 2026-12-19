@@ -326,6 +326,20 @@ export async function requirePlatformOwner(
     );
   }
 
+  /**
+   * Staff logins (`agency_users`) never reach the platform console — not even
+   * a field agent whose agency happens to be the platform owner's own account.
+   */
+  if (actor.userId || (actor.staffRole && actor.staffRole !== "agency_owner")) {
+    return Response.json(
+      {
+        error: "Forbidden: platform owner only.",
+        code: "PLATFORM_SCOPE",
+      },
+      { status: 403, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   const [row] = await db
     .select({ isPlatformOwner: agencies.isPlatformOwner })
     .from(agencies)

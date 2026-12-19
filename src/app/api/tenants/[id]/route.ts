@@ -15,6 +15,9 @@ import {
   resolveActorContext,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { isFieldAgent } from "@/lib/staff";
+import { stageApproval, stagedResponse } from "@/lib/approvals";
+import { formatKES } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -132,6 +135,48 @@ export async function PATCH(
         patch.lockoutPenaltyDue = 0;
       }
 
+      /**
+       * Maker-Checker: a field agent's rent / deposit / arrears adjustment (or
+       * any tenant edit) waits for the CEO. Balances stay untouched until then.
+       */
+      if (isFieldAgent(actor)) {
+        const moneyBits: string[] = [];
+        if (parsed.data.monthlyRent !== undefined) {
+          moneyBits.push(
+            `rent ${formatKES(Number(before.monthlyRent) || 0)} → ${formatKES(Number(parsed.data.monthlyRent) || 0)}`
+          );
+        }
+        if (parsed.data.depositAmount !== undefined) {
+          moneyBits.push(
+            `deposit ${formatKES(Number(before.depositAmount) || 0)} → ${formatKES(Number(parsed.data.depositAmount) || 0)}`
+          );
+        }
+        if (parsed.data.arrearsBroughtForward !== undefined) {
+          moneyBits.push(
+            `arrears ${formatKES(Number(before.arrearsBroughtForward) || 0)} → ${formatKES(Number(parsed.data.arrearsBroughtForward) || 0)}`
+          );
+        }
+        const otherBits = Object.keys(parsed.data).filter(
+          (key) =>
+            !["monthlyRent", "depositAmount", "arrearsBroughtForward"].includes(key)
+        );
+        const summary = moneyBits.length
+          ? `Adjustment for ${before.fullName} (${plot.name} Unit ${before.unitNumber}): ${moneyBits.join("; ")}.`
+          : `Tenant edit for ${before.fullName} (${plot.name} Unit ${before.unitNumber}): ${otherBits.join(", ") || "no changes"}.`;
+
+        const staged = await stageApproval({
+          actor,
+          kind: "adjustment",
+          source: "/api/tenants",
+          payload: { ...parsed.data },
+          summary,
+          targetId: before.id,
+          plotId: plot.id,
+          tenantId: before.id,
+        });
+        return { staged };
+      }
+
       // Canonical Kenyan phone storage (2547… / 2541…).
       const normalizedPatch: Record<string, unknown> = { ...patch };
       if (typeof normalizedPatch.phone === "string") {
@@ -198,6 +243,9 @@ export async function PATCH(
     if ("response" in result && result.response) return result.response;
     if ("error" in result) {
       return Response.json({ error: result.error }, { status: result.status });
+    }
+    if ("staged" in result && result.staged) {
+      return stagedResponse(result.staged);
     }
 
     return Response.json({ tenant: result.tenant });

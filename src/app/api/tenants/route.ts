@@ -9,6 +9,7 @@ import { getTodayISO } from "@/lib/format";
 import { phoneForStorage } from "@/lib/phone";
 import { buildTenancyAgreementDraft } from "@/lib/agreement-template";
 import {
+  assertPlotScope,
   assertSameAgency,
   isPlotAccessibleByActor,
   requireRoles,
@@ -16,6 +17,9 @@ import {
   requireActorScope,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { isFieldAgent } from "@/lib/staff";
+import { stageApproval, stagedResponse } from "@/lib/approvals";
+import { formatKES as formatMoneyKES } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -115,6 +119,31 @@ export async function POST(request: NextRequest) {
       const agErr = assertSameAgency(actor, plot.agencyId, "plot");
       if (agErr) return { response: agErr };
 
+      // A plot the CEO restricted to specific agents is off-limits to everyone
+      // else — a field agent cannot even draft work against it.
+      const plotScopeErr = assertPlotScope(actor, plot, "add a tenant to this plot");
+      if (plotScopeErr) return { response: plotScopeErr };
+
+      /**
+       * Maker-Checker: a field agent's tenant / unit addition waits for the CEO.
+       * Nothing is written here — no tenancy, no auto-drafted agreement.
+       */
+      if (isFieldAgent(actor)) {
+        const staged = await stageApproval({
+          actor,
+          kind: "tenant",
+          source: "/api/tenants",
+          payload: { ...parsed.data },
+          summary: `${
+            parsed.data.status === "vacant" ? "Vacant unit" : "New tenant"
+          } ${parsed.data.fullName || "(no name)"} — ${plot.name} Unit ${
+            parsed.data.unitNumber
+          }${parsed.data.monthlyRent ? ` · ${formatMoneyKES(parsed.data.monthlyRent)}/month` : ""}.`,
+          plotId: plot.id,
+        });
+        return { staged };
+      }
+
       const id = `ten-${crypto.randomUUID().slice(0, 12)}`;
       const now = new Date();
       const moveInDate = parsed.data.moveInDate || getTodayISO();
@@ -149,6 +178,13 @@ export async function POST(request: NextRequest) {
           agreementFeePaid: parsed.data.agreementFeePaid,
           moveInDate: parsed.data.status === "vacant" ? "" : moveInDate,
           notes: parsed.data.notes,
+          // Direct entry by an owner/office manager: maker and checker are the
+          // same person, recorded on the tenant record and the audit trail.
+          createdByUserId: actor.userId || "",
+          createdByName: actor.actorName || "Agency Admin",
+          approvedByUserId: actor.userId || "",
+          approvedByName: actor.actorName || "Agency Admin",
+          approvalStatus: "approved",
           createdAt: now,
           updatedAt: now,
         })
@@ -236,6 +272,9 @@ export async function POST(request: NextRequest) {
     if ("response" in result && result.response) return result.response;
     if ("error" in result) {
       return Response.json({ error: result.error }, { status: result.status });
+    }
+    if ("staged" in result && result.staged) {
+      return stagedResponse(result.staged);
     }
 
     return Response.json({ tenant: result.tenant }, { status: 201 });

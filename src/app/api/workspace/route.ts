@@ -18,6 +18,8 @@ export async function GET(request: NextRequest) {
       caretakerName: actor.caretakerName,
       tenantId: actor.tenantId,
       actorName: actor.actorName,
+      staffUserId: actor.userId,
+      staffRole: actor.staffRole,
     });
     return Response.json(payload);
   } catch (error) {

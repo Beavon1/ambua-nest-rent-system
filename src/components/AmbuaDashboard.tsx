@@ -111,6 +111,7 @@ import { Phase2OpsSection } from "./Phase2OpsSection";
 import { TrialHeaderPill, TrialStatusBanner } from "./TrialStatusBanner";
 import { BrandLogo } from "./BrandLogo";
 import { PoweredByCredit } from "./ComplianceFooter";
+import { ApprovalQueueSection } from "./ApprovalQueueSection";
 import { EvictionNoticesTab } from "./EvictionNoticesTab";
 import {
   BulkWaterRemindersPanel,
@@ -141,6 +142,7 @@ type ActiveTab =
   | "letters"
   | "ai"
   | "review"
+  | "approvals"
   | "audit"
   | "backup"
   | "portallinks"
@@ -792,6 +794,7 @@ export function AmbuaDashboard({
     commissionRate: number;
     totalUnits: number;
     notes: string;
+    restrictedAgentIds: string[];
   }) => {
     const isEdit = Boolean(payload.id);
     const res = await fetch(
@@ -1167,6 +1170,13 @@ export function AmbuaDashboard({
       icon: ShieldAlert,
     },
     {
+      id: "approvals",
+      label: "CEO Approval Queue",
+      shortLabel: "Approvals",
+      icon: ClipboardCheck,
+      badge: workspace?.pendingApprovalCount,
+    },
+    {
       id: "tenants",
       label: "Tenants & Contacts",
       shortLabel: "Tenants",
@@ -1284,7 +1294,7 @@ export function AmbuaDashboard({
    */
   const navSections: { label: string; ids: ActiveTab[] }[] = [
     { label: "Operations", ids: ["overview", "plots", "tenants", "agreements", "inspections"] },
-    { label: "Payments & Arrears", ids: ["payments", "review", "water", "reminders", "bank", "phase2"] },
+    { label: "Payments & Arrears", ids: ["payments", "review", "approvals", "water", "reminders", "bank", "phase2"] },
     { label: "Notices & Field", ids: ["notices", "evictions", "letters", "submissions"] },
     { label: "Agency & System", ids: ["ai", "audit", "backup", "portallinks", "settings"] },
   ];
@@ -1467,7 +1477,13 @@ export function AmbuaDashboard({
               {navSections.map((section) => {
                 const sectionItems = section.ids
                   .map((id) => navItems.find((item) => item.id === id))
-                  .filter((item): item is (typeof navItems)[number] => Boolean(item));
+                  .filter((item): item is (typeof navItems)[number] => Boolean(item))
+                  // Field agents cannot change agency branding/Paybill/commission,
+                  // so the settings console is not offered to them.
+                  .filter(
+                    (item) =>
+                      !(item.id === "settings" && workspace?.staffRole === "field_agent")
+                  );
                 if (sectionItems.length === 0) return null;
                 return (
                   <div key={section.label} className="mb-1">
@@ -1563,6 +1579,14 @@ export function AmbuaDashboard({
                   {workspace.agency.defaultCommissionRate}%
                 </span>
               </div>
+              <a
+                href="/settings/team"
+                className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
+              >
+                <Users className="h-3 w-3" />
+                Office Team &amp; Roles
+              </a>
+
               {/* Platform-owner-only controls: partner agencies never see these. */}
               {workspace.agency.isPrimary && (
                 <>
@@ -2610,6 +2634,16 @@ export function AmbuaDashboard({
                                   {tenant.lastMpesaCode
                                     ? `M-Pesa: ${tenant.lastMpesaCode}`
                                     : "No M-Pesa ref yet"}
+                                  {(tenant.createdByName || tenant.approvedByName) && (
+                                    <span className="ml-1.5 text-[9.5px] text-slate-400">
+                                      {tenant.createdByName
+                                        ? `· Created by ${tenant.createdByName}`
+                                        : ""}
+                                      {tenant.approvedByName
+                                        ? ` · Approved by ${tenant.approvedByName}`
+                                        : ""}
+                                    </span>
+                                  )}
                                 </span>
                                 <div className="flex items-center gap-1.5">
                                   {tenant.paidForPeriod > 0 && (
@@ -3194,6 +3228,19 @@ export function AmbuaDashboard({
                                       <span className="text-slate-400">
                                         No ref
                                       </span>
+                                    )}
+                                    {(pay.createdByName || pay.approvedByName) && (
+                                      <p className="mt-1 max-w-[13rem] text-[9.5px] leading-tight text-slate-400">
+                                        {pay.createdByName
+                                          ? `Created by ${pay.createdByName}`
+                                          : ""}
+                                        {pay.createdByName && pay.approvedByName
+                                          ? " · "
+                                          : ""}
+                                        {pay.approvedByName
+                                          ? `Approved by ${pay.approvedByName}`
+                                          : ""}
+                                      </p>
                                     )}
                                   </td>
                                   <td className="px-4 py-3">
@@ -3855,6 +3902,19 @@ export function AmbuaDashboard({
                   />
                 )}
 
+                {/* ---------- TAB 8d: CEO APPROVAL QUEUE (Maker-Checker) ---------- */}
+                {activeTab === "approvals" && workspace && (
+                  <ApprovalQueueSection
+                    initialApprovals={workspace.pendingApprovals}
+                    canApprove={workspace.staffRole === "agency_owner"}
+                    staffRoleLabel={workspace.staffRoleLabel}
+                    onToast={pushToast}
+                    onDecided={async () => {
+                      await fetchWorkspace(billingPeriod);
+                    }}
+                  />
+                )}
+
                 {/* ---------- TAB 8e: AUDIT TRAIL ---------- */}
                 {activeTab === "audit" && <AuditTrailSection onToast={pushToast} />}
 
@@ -4008,6 +4068,10 @@ export function AmbuaDashboard({
           phone: c.caretakerPhone,
         }))}
         defaultCommissionRate={workspace.agency.defaultCommissionRate}
+        fieldAgents={workspace.staffUsers.filter(
+          (member) => member.role === "field_agent" && member.status === "active"
+        )}
+        canRestrictAgents={workspace.staffRole === "agency_owner"}
         onSave={handleSavePlot}
       />
 

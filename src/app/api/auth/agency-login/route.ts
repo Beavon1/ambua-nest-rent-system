@@ -3,8 +3,9 @@ import { z } from "zod";
 import { eq, sql } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
-import { agencies } from "@/db/schema";
+import { agencies, agencyUsers } from "@/db/schema";
 import { normalizeEmail, verifyPassword } from "@/lib/agency-auth";
+import { normalizeStaffRole, STAFF_ROLE_LABELS } from "@/lib/staff";
 import { createSession, portalPathForRole, withSessionCookie } from "@/lib/session";
 import { recordAuthEvent } from "@/lib/auth-audit";
 import { writeAuditLog } from "@/lib/audit";
@@ -65,6 +66,158 @@ export async function POST(request: NextRequest) {
     }
 
     const email = normalizeEmail(parsed.data.email);
+
+    /**
+     * Staff logins first: an office account created from /settings/team signs in
+     * here with its own email + password and carries its own staff role.
+     */
+    const [staffUser] = await db
+      .select()
+      .from(agencyUsers)
+      .where(sql`lower(${agencyUsers.email}) = ${email}`)
+      .limit(1);
+
+    if (staffUser) {
+      const staffAgencyId = staffUser.agencyId;
+      if (
+        staffUser.status !== "active" ||
+        !verifyPassword(parsed.data.password, staffUser.passwordHash)
+      ) {
+        await recordAuthEvent({
+          agencyId: staffAgencyId,
+          role: "admin",
+          event: "login_failed",
+          actorName: parsed.data.email,
+          outcome: "failure",
+          detail:
+            staffUser.status !== "active"
+              ? "Suspended staff account"
+              : "Staff email/password mismatch",
+          ip,
+          userAgent,
+        });
+        return Response.json(
+          {
+            error:
+              staffUser.status !== "active"
+                ? "This staff account has been suspended by the agency owner."
+                : "Email or password is incorrect.",
+            code:
+              staffUser.status !== "active"
+                ? "STAFF_SUSPENDED"
+                : "INVALID_CREDENTIALS",
+          },
+          { status: 401, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      const [staffAgency] = await db
+        .select()
+        .from(agencies)
+        .where(eq(agencies.id, staffAgencyId))
+        .limit(1);
+
+      if (!staffAgency) {
+        return Response.json(
+          { error: "This workspace no longer exists.", code: "WORKSPACE_MISSING" },
+          { status: 404, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      const staffLoaded = await loadAgencySubscription(staffAgency.id);
+      const staffEvaluation = staffLoaded
+        ? staffLoaded.evaluation
+        : evaluateSubscription({
+            subscriptionStatus: staffAgency.subscriptionStatus as SubscriptionState,
+            trialEndsAt: null,
+            subscriptionEndsAt: null,
+            isPlatformOwner: Boolean(staffAgency.isPlatformOwner),
+          });
+
+      if (staffEvaluation.state === "suspended") {
+        return Response.json(
+          {
+            error: "This workspace is suspended. Contact your platform administrator.",
+            code: "SUBSCRIPTION_SUSPENDED",
+          },
+          { status: 403, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      const staffRole = normalizeStaffRole(staffUser.role);
+      const session = await createSession(
+        {
+          role: "admin",
+          agencyId: staffAgency.id,
+          actorName: staffUser.fullName,
+          userId: staffUser.id,
+          staffRole,
+        },
+        { ip, userAgent }
+      );
+
+      await db
+        .update(agencyUsers)
+        .set({ lastLoginAt: new Date() })
+        .where(eq(agencyUsers.id, staffUser.id))
+        .catch(() => undefined);
+
+      await recordAuthEvent({
+        agencyId: staffAgency.id,
+        role: "admin",
+        event: "login_success",
+        actorName: staffUser.fullName,
+        scopeLabel: `agency:${staffAgency.slug}:${staffRole}`,
+        outcome: "success",
+        detail: `Staff login (${STAFF_ROLE_LABELS[staffRole]})`,
+        ip,
+        userAgent,
+      });
+
+      await writeAuditLog({
+        agencyId: staffAgency.id,
+        actorRole: "admin",
+        actorName: staffUser.fullName,
+        actorPortal: "admin",
+        actorScope: `agency:${staffAgency.slug}`,
+        action: "auth.login",
+        entityType: "agency_user",
+        entityId: staffUser.id,
+        summary: `Staff signed in as ${STAFF_ROLE_LABELS[staffRole]}`,
+        ip,
+        userAgent,
+      });
+
+      return withSessionCookie(
+        Response.json(
+          {
+            ok: true,
+            staffRole,
+            staffRoleLabel: STAFF_ROLE_LABELS[staffRole],
+            staffName: staffUser.fullName,
+            agency: {
+              id: staffAgency.id,
+              name: staffAgency.name,
+              slug: staffAgency.slug,
+              planTier: staffAgency.planTier,
+              subscriptionStatus: staffEvaluation.state,
+              trialEndsAt: staffAgency.trialEndsAt,
+            },
+            subscription: {
+              state: staffEvaluation.state,
+              trialDaysRemaining: staffEvaluation.trialDaysRemaining,
+              writeAllowed: staffEvaluation.writeAllowed,
+              message: staffEvaluation.message,
+            },
+            redirectTo: "/dashboard",
+          },
+          { headers: { "Cache-Control": "no-store" } }
+        ),
+        session.token,
+        session.session.expiresAt
+      );
+    }
+
     const [agency] = await db
       .select()
       .from(agencies)
@@ -128,6 +281,7 @@ export async function POST(request: NextRequest) {
         role: "admin",
         agencyId: agency.id,
         actorName: agency.ownerName || agency.name,
+        staffRole: "agency_owner",
       },
       { ip, userAgent }
     );

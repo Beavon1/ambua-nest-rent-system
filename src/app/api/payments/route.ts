@@ -10,6 +10,7 @@ import { hashRawMessage } from "@/lib/mpesa";
 import { dispatchWhatsAppReceipt } from "@/lib/whatsapp-receipt";
 import { writeAuditLog } from "@/lib/audit";
 import {
+  assertPlotScope,
   assertSameAgency,
   isPlotAccessibleByActor,
   requireRoles,
@@ -17,6 +18,9 @@ import {
   requireActorScope,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { isFieldAgent } from "@/lib/staff";
+import { stageApproval, stagedResponse } from "@/lib/approvals";
+import { formatKES } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -129,6 +133,11 @@ export async function POST(request: NextRequest) {
       const agErr = assertSameAgency(actor, plot.agencyId, "tenant payment");
       if (agErr) return { response: agErr };
 
+      // Per-plot agent restriction: a field agent may only work plots the CEO
+      // has left open to them (or explicitly granted).
+      const plotScopeErr = assertPlotScope(actor, plot, "record a payment for this plot");
+      if (plotScopeErr) return { response: plotScopeErr };
+
       if (mpesaCode) {
         const [existingCode] = await db
           .select()
@@ -160,6 +169,28 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      /**
+       * Maker-Checker: a field agent never posts to the live ledger. The exact
+       * request is parked for the CEO; balances, receipts and WhatsApp dispatch
+       * only happen when the CEO approves.
+       */
+      if (isFieldAgent(actor)) {
+        const staged = await stageApproval({
+          actor,
+          kind: "payment",
+          source: "/api/payments",
+          payload: { ...parsed.data },
+          summary: `${formatKES(Number(parsed.data.amount) || 0)} ${
+            parsed.data.paymentMethod
+          }${mpesaCode ? ` ${mpesaCode}` : ""} for ${tenant.fullName} — ${plot.name} Unit ${
+            tenant.unitNumber
+          }, period ${billingPeriod}.`,
+          plotId: plot.id,
+          tenantId: tenant.id,
+        });
+        return { staged };
+      }
+
       const id = `pay-${crypto.randomUUID().slice(0, 12)}`;
       const now = new Date();
       const [created] = await db
@@ -177,6 +208,13 @@ export async function POST(request: NextRequest) {
           billingPeriod,
           notes: parsed.data.notes,
           whatsappReceiptStatus: "pending",
+          // Direct entry by an owner/office manager: they are both maker and
+          // checker, so the audit stamp records the same person twice.
+          createdByUserId: actor.userId || "",
+          createdByName: actor.actorName || "Agency Admin",
+          approvedByUserId: actor.userId || "",
+          approvedByName: actor.actorName || "Agency Admin",
+          approvalStatus: "approved",
           createdAt: now,
           updatedAt: now,
         })
@@ -222,6 +260,9 @@ export async function POST(request: NextRequest) {
     if ("response" in result && result.response) return result.response;
     if ("error" in result) {
       return Response.json({ error: result.error }, { status: result.status });
+    }
+    if ("staged" in result && result.staged) {
+      return stagedResponse(result.staged);
     }
 
     return Response.json(

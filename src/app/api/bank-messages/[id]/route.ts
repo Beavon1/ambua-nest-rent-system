@@ -9,6 +9,8 @@ import {
   resolveActorContext,
 } from "@/lib/rbac";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 export async function DELETE(
@@ -21,6 +23,8 @@ export async function DELETE(
     const denied = requireRoles(actor, ["admin"], "delete bank message logs");
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const result = await withDatabaseReady(async () => {
       const [existing] = await db
         .select()

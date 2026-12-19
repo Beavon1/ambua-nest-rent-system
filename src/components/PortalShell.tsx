@@ -90,7 +90,7 @@ export function PortalShell({
               })}
             {isAdmin && (
               <Link
-                href="/"
+                href="/dashboard"
                 className="ml-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-white/20"
               >
                 Console
@@ -137,7 +137,7 @@ export function PortalShell({
                 })}
               {isAdmin && (
                 <Link
-                  href="/"
+                  href="/dashboard"
                   className="flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-2 text-[11px] font-bold text-forest"
                 >
                   Console

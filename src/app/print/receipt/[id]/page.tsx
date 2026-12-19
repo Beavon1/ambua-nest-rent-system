@@ -79,7 +79,7 @@ export default async function A4ReceiptPage({
     return (
       <main className="mx-auto max-w-xl p-8">
         <p className="text-sm font-bold text-slate-900">Receipt not found</p>
-        <Link href="/" className="mt-2 inline-block text-xs font-bold text-emerald-700 underline">
+        <Link href="/dashboard" className="mt-2 inline-block text-xs font-bold text-emerald-700 underline">
           Back to the console
         </Link>
       </main>
@@ -241,7 +241,7 @@ export default async function A4ReceiptPage({
           <Link href={`/print/receipt/${id}?thermal=1`} className="rounded-lg border border-slate-300 px-2 py-1 text-slate-600">
             80mm thermal view
           </Link>
-          <Link href="/" className="rounded-lg border border-slate-300 px-2 py-1 text-slate-600">
+          <Link href="/dashboard" className="rounded-lg border border-slate-300 px-2 py-1 text-slate-600">
             Back to console
           </Link>
         </div>

@@ -19,6 +19,8 @@ import {
   assertTenantScope,
 } from "@/lib/rbac";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 const updateNoticeSchema = z.object({
@@ -54,6 +56,8 @@ export async function PATCH(
     );
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const parsed = updateNoticeSchema.safeParse(body);
     if (!parsed.success) {
       return Response.json(
@@ -214,6 +218,8 @@ export async function DELETE(
     const denied = requireRoles(actor, ["admin"], "delete vacate notices");
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const result = await withDatabaseReady(async () => {
       const [existing] = await db
         .select()

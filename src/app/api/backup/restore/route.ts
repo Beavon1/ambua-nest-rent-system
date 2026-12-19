@@ -17,6 +17,8 @@ import type {
 import crypto from "crypto";
 import type { PoolClient } from "pg";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 const CHUNK_SIZE = 100;
@@ -1093,6 +1095,8 @@ export async function POST(request: NextRequest) {
     );
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const response = await withDatabaseReady(async () => {
       const client = await pool.connect();
       try {

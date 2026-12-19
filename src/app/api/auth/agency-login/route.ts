@@ -175,7 +175,7 @@ export async function POST(request: NextRequest) {
           writeAllowed: evaluation.writeAllowed,
           message: evaluation.message,
         },
-        redirectTo: "/",
+        redirectTo: "/dashboard",
       },
       { headers: { "Cache-Control": "no-store" } }
     );

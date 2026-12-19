@@ -24,7 +24,7 @@ export function AgencyLoginForm() {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Sign-in failed.");
-      window.location.assign(json.redirectTo || "/");
+      window.location.assign(json.redirectTo || "/dashboard");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign-in failed.");
       setBusy(false);

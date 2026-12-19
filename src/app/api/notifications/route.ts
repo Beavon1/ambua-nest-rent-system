@@ -9,6 +9,8 @@ import {
   requireActorScope,
 } from "@/lib/rbac";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 const markReadSchema = z.object({
@@ -71,6 +73,8 @@ export async function PATCH(request: NextRequest) {
     const authErr = requireActorScope(actor);
     if (authErr) return authErr;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     await withDatabaseReady(async () => {
       const effectiveRole =
         actor.role === "admin"

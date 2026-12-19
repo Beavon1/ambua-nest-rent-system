@@ -21,6 +21,8 @@ import {
   requireActorScope,
 } from "@/lib/rbac";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 const createBankMessageSchema = z.object({
@@ -82,6 +84,8 @@ export async function POST(request: NextRequest) {
     );
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const parsedInput = createBankMessageSchema.safeParse(body);
     if (!parsedInput.success) {
       return Response.json(

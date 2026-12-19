@@ -18,7 +18,7 @@ export function WorkspaceSwitcher({
 
   const switchTo = async (agencyId: string) => {
     if (agencyId === activeAgencyId) {
-      window.location.assign("/");
+      window.location.assign("/dashboard");
       return;
     }
     setPendingId(agencyId);
@@ -35,7 +35,7 @@ export function WorkspaceSwitcher({
         setPendingId(null);
         return;
       }
-      window.location.assign("/");
+      window.location.assign("/dashboard");
     } catch {
       setError("Network error while switching workspace");
       setPendingId(null);

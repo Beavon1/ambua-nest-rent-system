@@ -53,7 +53,7 @@ export default async function SuperAdminPage() {
               Agency sign in
             </Link>
             <Link
-              href="/"
+              href="/dashboard"
               className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700"
             >
               Back to workspace
@@ -68,7 +68,7 @@ export default async function SuperAdminPage() {
     <main className="min-h-screen bg-slate-50 px-3 py-5 sm:px-6 sm:py-8">
       <div className="mx-auto max-w-6xl space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Link href="/" className="text-xs font-extrabold text-[#064E3B]">
+          <Link href="/dashboard" className="text-xs font-extrabold text-[#064E3B]">
             ← Workspace
           </Link>
           <p className="text-[10px] text-slate-400">

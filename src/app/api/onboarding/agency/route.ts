@@ -112,6 +112,8 @@ const signupSchema = z.object({
   businessRegNo: z.string().trim().max(50).optional().default(""),
   kraPin: z.string().trim().max(30).optional().default(""),
   inviteToken: z.string().trim().max(128).optional().default(""),
+  /** Self-serve `/signup` sets this: an email is mandatory there. */
+  requireEmail: z.boolean().optional().default(false),
 });
 
 /**
@@ -149,6 +151,13 @@ export async function POST(request: NextRequest) {
 
     const input = parsed.data;
     const email = normalizeEmail(input.ownerEmail);
+
+    if (input.requireEmail && !email) {
+      return Response.json(
+        { error: "Enter your agency email address.", code: "INVALID_INPUT" },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
     if (email && !isValidEmail(email)) {
       return Response.json(
@@ -354,7 +363,7 @@ export async function POST(request: NextRequest) {
           trialEndsAt,
           trialDays,
         },
-        redirectTo: "/",
+        redirectTo: "/dashboard",
       },
       { status: 201, headers: { "Cache-Control": "no-store" } }
     );

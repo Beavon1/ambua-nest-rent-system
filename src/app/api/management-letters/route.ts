@@ -13,6 +13,8 @@ import {
   requireActorScope,
 } from "@/lib/rbac";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 const createLetterSchema = z.object({
@@ -69,6 +71,8 @@ export async function POST(request: NextRequest) {
     );
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const parsed = createLetterSchema.safeParse(body);
     if (!parsed.success) {
       return Response.json(

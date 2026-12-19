@@ -21,6 +21,8 @@ import {
   resolveActorContext,
 } from "@/lib/rbac";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 const updateAgreementSchema = z.object({
@@ -478,6 +480,8 @@ export async function DELETE(
     );
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const result = await withDatabaseReady(async () => {
       const [existing] = await db
         .select()

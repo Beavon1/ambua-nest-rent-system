@@ -330,7 +330,7 @@ never modified — it still drives ids, search, M-Pesa matching and exports.
 | `LandlordStatementModal` | A4: letterhead, totals, **Commission vs. Net Landlord Payout** box, itemised unit table with M-Pesa refs, signature + stamp |
 | `NoticesSection`, `ManagementLetterSection`, `AgreementPrintModal` | A4: letterhead, document title, date, reference, signature/stamp, `ComplianceFooter` |
 
-Every printed document carries **AMBUA NEST REALTY** (`Eldoret House Finder`),
+Every printed document carries **AMBUA NEST REALTY**,
 Reg `BN-P7SEBWY7`, KRA PIN `A017460595Z`, `eldorethousefinder.helpdesk@gmail.com`,
 `+254 722 712 935`, the financial year end and the BRS SMS note, via
 `ComplianceFooter`. "AMA" is never printed.

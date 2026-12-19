@@ -109,7 +109,7 @@ export async function GET(request: NextRequest) {
       const agencyRow = matchedAgency ?? {
         id: DEFAULT_AGENCY_ID,
         name: "Ambua Nest Realty",
-        displayName: "Eldoret House Finder",
+        displayName: "Ambua Nest Realty",
         defaultCommissionRate: 5,
         currency: "KES",
         phone: "+254 718 442 910",

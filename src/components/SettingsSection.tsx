@@ -676,7 +676,7 @@ function SettingsSectionInner({
                         {form.name || "Ambua Nest Realty"}
                       </p>
                       <p className="text-[10px] font-bold text-amber-700">
-                        {form.displayName || "Eldoret House Finder"}
+                        {form.displayName || "Ambua Nest Realty"}
                       </p>
                       <p className="font-numeric text-[10px] text-slate-500">
                         {form.phone}
@@ -910,7 +910,7 @@ function SettingsSectionInner({
               type="text"
               value={form.displayName}
               onChange={(e) => updateField("displayName", e.target.value)}
-              placeholder="Eldoret House Finder"
+              placeholder="Ambua Nest Realty"
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
             />
           </div>

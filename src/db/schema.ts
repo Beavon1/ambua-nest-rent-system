@@ -16,7 +16,7 @@ export const agencies = pgTable("agencies", {
   id: text("id").primaryKey(),
   slug: text("slug").notNull().default("ambua-nest"),
   name: text("name").notNull().default("Ambua Nest Realty"),
-  displayName: text("display_name").notNull().default("Eldoret House Finder"),
+  displayName: text("display_name").notNull().default("Ambua Nest Realty"),
   defaultCommissionRate: doublePrecision("default_commission_rate")
     .notNull()
     .default(5),
@@ -37,7 +37,7 @@ export const agencies = pgTable("agencies", {
   receiptThankYouNote: text("receipt_thank_you_note")
     .notNull()
     .default(
-      "Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty (Eldoret House Finder)."
+      "Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty."
     ),
   // Agency / Mbwana Logo
   logoUrl: text("logo_url").notNull().default(""),
@@ -119,6 +119,16 @@ export const plots = pgTable(
     landlordPhone: text("landlord_phone").notNull().default(""),
     caretakerName: text("caretaker_name").notNull().default(""),
     caretakerPhone: text("caretaker_phone").notNull().default(""),
+    /** False for plots with no caretaker — Stage 1 receipt approval is skipped. */
+    hasCaretaker: boolean("has_caretaker").notNull().default(false),
+    caretakerStampName: text("caretaker_stamp_name").notNull().default(""),
+    caretakerStampTitle: text("caretaker_stamp_title")
+      .notNull()
+      .default("CARETAKER / CLERK"),
+    caretakerSealUrl: text("caretaker_seal_url").notNull().default(""),
+    caretakerSignatureCode: text("caretaker_signature_code")
+      .notNull()
+      .default(""),
     commissionRate: doublePrecision("commission_rate").notNull().default(5),
     totalUnits: integer("total_units").notNull().default(0),
     /**
@@ -247,6 +257,26 @@ export const payments = pgTable(
       .default(""),
     /** M-Pesa ingestion event that produced this ledger row (idempotency). */
     ingestionEventId: text("ingestion_event_id").notNull().default(""),
+    /**
+     * 3-stage receipt lifecycle:
+     * `under_review` (caretaker) → `agency_reviewed` → `final_approved`,
+     * plus `voided` (payment reversed; excluded from the live M-Pesa index).
+     */
+    approvalStage: text("approval_stage").notNull().default("final_approved"),
+    verificationCode: text("verification_code").notNull().default(""),
+    stage1At: text("stage1_at").notNull().default(""),
+    stage1By: text("stage1_by").notNull().default(""),
+    stage2At: text("stage2_at").notNull().default(""),
+    stage2By: text("stage2_by").notNull().default(""),
+    stage3At: text("stage3_at").notNull().default(""),
+    stage3By: text("stage3_by").notNull().default(""),
+    stageReceiptJson: text("stage_receipt_json").notNull().default("{}"),
+    creditApplied: doublePrecision("credit_applied").notNull().default(0),
+    voidedAt: text("voided_at").notNull().default(""),
+    voidReason: text("void_reason").notNull().default(""),
+    /** Offline tick-sheet reconciliation (pen-and-paper match, synced online). */
+    offlineTickedAt: text("offline_ticked_at").notNull().default(""),
+    offlineTickedBy: text("offline_ticked_by").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -626,6 +656,15 @@ export const remittances = pgTable(
     stampLabel: text("stamp_label")
       .notNull()
       .default("COLLECTED & REMITTED TO LANDLORD"),
+    dueDate: text("due_date").notNull().default(""),
+    arrearsAmount: doublePrecision("arrears_amount").notNull().default(0),
+    deductionAmount: doublePrecision("deduction_amount").notNull().default(0),
+    proofRawMessage: text("proof_raw_message").notNull().default(""),
+    proofCode: text("proof_code").notNull().default(""),
+    proofAmount: doublePrecision("proof_amount").notNull().default(0),
+    proofMessageAt: text("proof_message_at").notNull().default(""),
+    verifiedAt: text("verified_at").notNull().default(""),
+    verifiedBy: text("verified_by").notNull().default(""),
     notes: text("notes").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -1263,3 +1302,123 @@ export type SystemNotificationRow = typeof systemNotifications.$inferSelect;
 export type RemittanceRow = typeof remittances.$inferSelect;
 export type TenantMessageRow = typeof tenantMessages.$inferSelect;
 export type BackupLogRow = typeof backupLogs.$inferSelect;
+
+// ---------------------------------------------------------------------------
+// Phase 2 — commission proofs, landlord management agreements, receipt
+// verification tokens (see sql/002_phase2_upgrades.sql)
+// ---------------------------------------------------------------------------
+
+/**
+ * Commission proof paste ledger.
+ *
+ * Every "commission paid" M-Pesa proof pasted against a remittance is stored
+ * verbatim here — the immutable witness behind the agency counter-stamp.
+ */
+export const commissionProofs = pgTable(
+  "commission_proofs",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    remittanceId: text("remittance_id").notNull().default(""),
+    plotId: text("plot_id").notNull().default(""),
+    billingPeriod: text("billing_period").notNull().default(""),
+    rawMessage: text("raw_message").notNull().default(""),
+    mpesaCode: text("mpesa_code").notNull().default(""),
+    amount: doublePrecision("amount").notNull().default(0),
+    messageAt: text("message_at").notNull().default(""),
+    verifiedBy: text("verified_by").notNull().default(""),
+    verifiedAt: text("verified_at").notNull().default(""),
+    stampLabel: text("stamp_label")
+      .notNull()
+      .default("COMMISSION PAID — VERIFIED BY AMBUA NEST REALTY"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_commission_proofs_agency").on(table.agencyId),
+    index("idx_commission_proofs_remittance").on(table.remittanceId),
+    index("idx_commission_proofs_code").on(table.mpesaCode),
+  ]
+);
+
+/**
+ * Landlord management agreement with e-signature.
+ *
+ * `documentHash` is the immutable fingerprint of the agreement body at signing
+ * time; any later edit invalidates it, which is what makes the signed A4 copy
+ * verifiable.
+ */
+export const landlordAgreements = pgTable(
+  "landlord_agreements",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    landlordName: text("landlord_name").notNull().default(""),
+    landlordPhone: text("landlord_phone").notNull().default(""),
+    landlordIdRef: text("landlord_id_ref").notNull().default(""),
+    plotIdsJson: text("plot_ids_json").notNull().default("[]"),
+    plotNamesJson: text("plot_names_json").notNull().default("[]"),
+    managementFeeRate: doublePrecision("management_fee_rate")
+      .notNull()
+      .default(5),
+    payoutDay: integer("payout_day").notNull().default(11),
+    payoutRules: text("payout_rules").notNull().default(""),
+    status: text("status").notNull().default("pending_signature"),
+    signToken: text("sign_token").notNull().default(""),
+    signTokenHash: text("sign_token_hash").notNull().default(""),
+    signerName: text("signer_name").notNull().default(""),
+    signerPhone: text("signer_phone").notNull().default(""),
+    signatureData: text("signature_data").notNull().default(""),
+    signatureMethod: text("signature_method").notNull().default(""),
+    signedAt: text("signed_at").notNull().default(""),
+    documentHash: text("document_hash").notNull().default(""),
+    signedIpHash: text("signed_ip_hash").notNull().default(""),
+    effectiveFrom: text("effective_from").notNull().default(""),
+    createdBy: text("created_by").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_landlord_agreements_agency").on(table.agencyId),
+    index("idx_landlord_agreements_status").on(table.status),
+    index("idx_landlord_agreements_token_hash").on(table.signTokenHash),
+  ]
+);
+
+/**
+ * Scoped, revocable receipt-verification tokens.
+ *
+ * A token resolves to exactly one payment: a tenant can prove a receipt is
+ * genuine without learning anything about other units on the plot.
+ */
+export const receiptVerifications = pgTable(
+  "receipt_verifications",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    paymentId: text("payment_id").notNull().default(""),
+    tokenHash: text("token_hash").notNull().default(""),
+    scope: text("scope").notNull().default("receipt"),
+    issuedBy: text("issued_by").notNull().default(""),
+    expiresAt: text("expires_at").notNull().default(""),
+    revokedAt: text("revoked_at").notNull().default(""),
+    viewCount: integer("view_count").notNull().default(0),
+    lastViewedAt: text("last_viewed_at").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_receipt_verifications_hash").on(table.tokenHash),
+    index("idx_receipt_verifications_payment").on(table.paymentId),
+  ]
+);
+
+export type CommissionProofRow = typeof commissionProofs.$inferSelect;
+export type LandlordAgreementRow = typeof landlordAgreements.$inferSelect;
+export type ReceiptVerificationRow = typeof receiptVerifications.$inferSelect;

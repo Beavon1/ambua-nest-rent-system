@@ -17,7 +17,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-19.2";
+export const BOOTSTRAP_VERSION = "2026-12-19.3";
 
 export interface BootstrapStatus {
   version: string;
@@ -400,7 +400,7 @@ async function runSchemaMigrations(): Promise<void> {
         id TEXT PRIMARY KEY,
         slug TEXT NOT NULL DEFAULT 'ambua-nest',
         name TEXT NOT NULL DEFAULT 'Ambua Nest Realty',
-        display_name TEXT NOT NULL DEFAULT 'Eldoret House Finder',
+        display_name TEXT NOT NULL DEFAULT 'Ambua Nest Realty',
         default_commission_rate DOUBLE PRECISION NOT NULL DEFAULT 5,
         currency TEXT NOT NULL DEFAULT 'KES',
         phone TEXT NOT NULL DEFAULT '+254 718 442 910',
@@ -410,7 +410,7 @@ async function runSchemaMigrations(): Promise<void> {
         paybill_number TEXT NOT NULL DEFAULT '522533',
         account_prefix TEXT NOT NULL DEFAULT 'AMBUA',
         paybill_notes TEXT NOT NULL DEFAULT 'Pay via M-Pesa Paybill 522533 · Account: Unit Number / Tenant Name. Rent due by the 5th–10th monthly cycle.',
-        receipt_thank_you_note TEXT NOT NULL DEFAULT 'Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty (Eldoret House Finder).',
+        receipt_thank_you_note TEXT NOT NULL DEFAULT 'Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty.',
         logo_url TEXT NOT NULL DEFAULT '',
         logo_scale INTEGER NOT NULL DEFAULT 100,
         stamp_mode TEXT NOT NULL DEFAULT 'generated',
@@ -1073,12 +1073,12 @@ async function runSchemaMigrations(): Promise<void> {
     const columnGuards = [
       // Agencies branding & SaaS columns
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS slug TEXT NOT NULL DEFAULT 'ambua-nest'`,
-      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT 'Eldoret House Finder'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT 'Ambua Nest Realty'`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS secondary_phone TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS paybill_number TEXT NOT NULL DEFAULT '522533'`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS account_prefix TEXT NOT NULL DEFAULT 'AMBUA'`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS paybill_notes TEXT NOT NULL DEFAULT 'Pay via M-Pesa Paybill 522533 · Account: Unit Number / Tenant Name. Rent due by the 5th–10th monthly cycle.'`,
-      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS receipt_thank_you_note TEXT NOT NULL DEFAULT 'Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty (Eldoret House Finder).'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS receipt_thank_you_note TEXT NOT NULL DEFAULT 'Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty.'`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS logo_url TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS logo_scale INTEGER NOT NULL DEFAULT 100`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_mode TEXT NOT NULL DEFAULT 'generated'`,
@@ -1209,6 +1209,144 @@ async function runSchemaMigrations(): Promise<void> {
       await client.query(stmt);
     }
 
+    /**
+     * Phase 2 upgrades — mirror of `sql/002_phase2_upgrades.sql`.
+     *
+     * Caretaker toggle + stamps, the 3-stage payment approval lifecycle,
+     * commission-proof paste columns, and the three new tables (commission
+     * proofs, landlord management agreements, receipt-verification tokens).
+     * Everything is additive and IF NOT EXISTS, so replaying a deploy is a
+     * no-op. Tables are created before the column statements that touch them.
+     */
+    const phase2Tables = [
+      `CREATE TABLE IF NOT EXISTS commission_proofs (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        remittance_id TEXT NOT NULL DEFAULT '',
+        plot_id TEXT NOT NULL DEFAULT '',
+        billing_period TEXT NOT NULL DEFAULT '',
+        raw_message TEXT NOT NULL DEFAULT '',
+        mpesa_code TEXT NOT NULL DEFAULT '',
+        amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+        message_at TEXT NOT NULL DEFAULT '',
+        verified_by TEXT NOT NULL DEFAULT '',
+        verified_at TEXT NOT NULL DEFAULT '',
+        stamp_label TEXT NOT NULL DEFAULT 'COMMISSION PAID — VERIFIED BY AMBUA NEST REALTY',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS landlord_agreements (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        landlord_name TEXT NOT NULL DEFAULT '',
+        landlord_phone TEXT NOT NULL DEFAULT '',
+        landlord_id_ref TEXT NOT NULL DEFAULT '',
+        plot_ids_json TEXT NOT NULL DEFAULT '[]',
+        plot_names_json TEXT NOT NULL DEFAULT '[]',
+        management_fee_rate DOUBLE PRECISION NOT NULL DEFAULT 5,
+        payout_day INTEGER NOT NULL DEFAULT 11,
+        payout_rules TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending_signature',
+        sign_token TEXT NOT NULL DEFAULT '',
+        sign_token_hash TEXT NOT NULL DEFAULT '',
+        signer_name TEXT NOT NULL DEFAULT '',
+        signer_phone TEXT NOT NULL DEFAULT '',
+        signature_data TEXT NOT NULL DEFAULT '',
+        signature_method TEXT NOT NULL DEFAULT '',
+        signed_at TEXT NOT NULL DEFAULT '',
+        document_hash TEXT NOT NULL DEFAULT '',
+        signed_ip_hash TEXT NOT NULL DEFAULT '',
+        effective_from TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS receipt_verifications (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        payment_id TEXT NOT NULL DEFAULT '',
+        token_hash TEXT NOT NULL DEFAULT '',
+        scope TEXT NOT NULL DEFAULT 'receipt',
+        issued_by TEXT NOT NULL DEFAULT '',
+        expires_at TEXT NOT NULL DEFAULT '',
+        revoked_at TEXT NOT NULL DEFAULT '',
+        view_count INTEGER NOT NULL DEFAULT 0,
+        last_viewed_at TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+    ];
+    for (const stmt of phase2Tables) {
+      await client.query(stmt);
+    }
+
+    const phase2ColumnGuards = [
+      // 1. Per-plot caretaker toggle + caretaker stamp metadata
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS has_caretaker BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS caretaker_stamp_name TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS caretaker_stamp_title TEXT NOT NULL DEFAULT 'CARETAKER / CLERK'`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS caretaker_seal_url TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS caretaker_signature_code TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS commission_rate DOUBLE PRECISION NOT NULL DEFAULT 5`,
+      // 2. 3-stage payment approval lifecycle
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS approval_stage TEXT NOT NULL DEFAULT 'final_approved'`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS verification_code TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS stage1_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS stage1_by TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS stage2_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS stage2_by TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS stage3_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS stage3_by TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS stage_receipt_json TEXT NOT NULL DEFAULT '{}'`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS credit_applied DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS voided_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS void_reason TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS offline_ticked_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS offline_ticked_by TEXT NOT NULL DEFAULT ''`,
+      // 3. Commission proof paste & agency counter-stamp
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS due_date TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS arrears_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS deduction_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS proof_raw_message TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS proof_code TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS proof_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS proof_message_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS verified_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS verified_by TEXT NOT NULL DEFAULT ''`,
+      // 5. Brand scrub: the sole official name is Ambua Nest Realty
+      `UPDATE agencies SET display_name = 'Ambua Nest Realty' WHERE display_name = 'Eldoret House Finder'`,
+      `ALTER TABLE agencies ALTER COLUMN display_name SET DEFAULT 'Ambua Nest Realty'`,
+      `UPDATE agencies SET receipt_thank_you_note = REPLACE(receipt_thank_you_note, ' (Eldoret House Finder)', '') WHERE receipt_thank_you_note LIKE '% (Eldoret House Finder)%'`,
+    ];
+    for (const stmt of phase2ColumnGuards) {
+      await client.query(stmt);
+    }
+
+    /**
+     * 4. Partial unique index on live M-Pesa codes (VOIDs excluded).
+     *
+     * Pre-checked inside the DO block: if historical duplicates exist, the
+     * index is skipped with a WARNING rather than aborting the boot.
+     */
+    await runOptionalStatement(
+      client,
+      "phase2 live mpesa code unique index",
+      `DO $$
+       DECLARE duplicate_codes INTEGER;
+       BEGIN
+         SELECT COUNT(*) INTO duplicate_codes FROM (
+           SELECT mpesa_code FROM payments
+           WHERE COALESCE(mpesa_code, '') <> '' AND approval_stage <> 'voided'
+           GROUP BY mpesa_code HAVING COUNT(*) > 1
+         ) duplicates;
+         IF duplicate_codes = 0 THEN
+           CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_mpesa_code_live
+             ON payments(mpesa_code)
+             WHERE COALESCE(mpesa_code, '') <> '' AND approval_stage <> 'voided';
+         ELSE
+           RAISE WARNING 'Skipped uq_payments_mpesa_code_live: % duplicate live M-Pesa code(s)', duplicate_codes;
+         END IF;
+       END $$`
+    );
+
     // Performance indexes
     const indexStatements = [
       `CREATE INDEX IF NOT EXISTS idx_plots_agency_id ON plots(agency_id)`,
@@ -1308,6 +1446,17 @@ async function runSchemaMigrations(): Promise<void> {
       // Audit trail filters
       `CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action)`,
       `CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at)`,
+      // Phase 2 — commission proofs, landlord agreements, receipt verification
+      `CREATE INDEX IF NOT EXISTS idx_commission_proofs_agency ON commission_proofs(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_commission_proofs_remittance ON commission_proofs(remittance_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_commission_proofs_code ON commission_proofs(mpesa_code)`,
+      `CREATE INDEX IF NOT EXISTS idx_landlord_agreements_agency ON landlord_agreements(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_landlord_agreements_status ON landlord_agreements(status)`,
+      `CREATE INDEX IF NOT EXISTS idx_landlord_agreements_token_hash ON landlord_agreements(sign_token_hash)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_receipt_verifications_hash ON receipt_verifications(token_hash) WHERE token_hash <> ''`,
+      `CREATE INDEX IF NOT EXISTS idx_receipt_verifications_payment ON receipt_verifications(payment_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_payments_approval_stage ON payments(approval_stage)`,
+      `CREATE INDEX IF NOT EXISTS idx_payments_verification_code ON payments(verification_code)`,
     ];
 
     // Indexes are performance (and, for the unique ones, extra safety) — they
@@ -1467,7 +1616,7 @@ async function runSchemaMigrations(): Promise<void> {
           DEFAULT_AGENCY_ID,
           "ambua-nest",
           "Ambua Nest Realty",
-          "Eldoret House Finder",
+          "Ambua Nest Realty",
           5,
           "KES",
           "+254 718 442 910",
@@ -1477,7 +1626,7 @@ async function runSchemaMigrations(): Promise<void> {
           "522533",
           "AMBUA",
           "Pay via M-Pesa Paybill 522533 · Account: Unit Number / Tenant Name. Rent due by the 5th–10th monthly cycle.",
-          "Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty (Eldoret House Finder).",
+          "Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty.",
           "AMBUA NEST REALTY",
           "ELDORET • OFFICIAL",
           "PAID & VERIFIED",
@@ -1742,7 +1891,7 @@ async function runSchemaMigrations(): Promise<void> {
             t.monthlyRent,
             t.depositAmount,
             "active",
-            "Rent payable via M-Pesa Paybill 522533 on or before the 5th–10th monthly cycle. One calendar month (30 days) written vacate notice required. Managed by Ambua Nest Realty (Eldoret House Finder) on behalf of Landlord Benedict Nyatangi.",
+            "Rent payable via M-Pesa Paybill 522533 on or before the 5th–10th monthly cycle. One calendar month (30 days) written vacate notice required. Managed by Ambua Nest Realty on behalf of Landlord Benedict Nyatangi.",
             t.moveInDate,
             `tok-agr-${t.id}`,
             "executed",
@@ -1927,7 +2076,7 @@ async function runSchemaMigrations(): Promise<void> {
           "whatsapp",
           currentPeriod,
           `Rent Receipt & Thank You — ${currentPeriod}`,
-          "Hello Grace Wanjiku Kamau, thank you for your rent payment of KES 8,500 for Unit A1 (BENOM CHINESE), M-Pesa Ref TD42K9M1PQ. Your balance is KES 0. — Ambua Nest Realty (Eldoret House Finder)",
+          "Hello Grace Wanjiku Kamau, thank you for your rent payment of KES 8,500 for Unit A1 (BENOM CHINESE), M-Pesa Ref TD42K9M1PQ. Your balance is KES 0. — Ambua Nest Realty",
           "0714 228 901",
         ]
       );

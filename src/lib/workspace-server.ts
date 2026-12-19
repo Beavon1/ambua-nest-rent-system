@@ -299,7 +299,7 @@ export async function getWorkspacePayload(
       id: DEFAULT_AGENCY_ID,
       slug: "ambua-nest",
       name: "Ambua Nest Realty",
-      displayName: "Eldoret House Finder",
+      displayName: "Ambua Nest Realty",
       defaultCommissionRate: 5,
       currency: "KES",
       phone: "+254 718 442 910",
@@ -311,7 +311,7 @@ export async function getWorkspacePayload(
       paybillNotes:
         "Pay via M-Pesa Paybill 522533 · Account: Unit Number / Tenant Name. Rent due by the 5th–10th monthly cycle.",
       receiptThankYouNote:
-        "Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty (Eldoret House Finder).",
+        "Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty.",
       logoUrl: "",
       logoScale: 100,
       stampMode: "generated",
@@ -1332,7 +1332,7 @@ export async function getWorkspacePayload(
         id: resolvedAgency.id,
         slug: resolvedAgency.slug || "ambua-nest",
         name: resolvedAgency.name,
-        displayName: resolvedAgency.displayName || "Eldoret House Finder",
+        displayName: resolvedAgency.displayName || "Ambua Nest Realty",
         defaultCommissionRate: resolvedAgency.defaultCommissionRate,
         currency: resolvedAgency.currency,
         phone: resolvedAgency.phone,

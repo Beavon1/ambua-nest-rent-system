@@ -98,7 +98,7 @@ export function buildTenancyAgreementDraft(input: AgreementDraftInput): string {
   const currency = input.currency || "KES";
   const agencyBrand = input.agencyDisplayName
     ? `${input.agencyName} / ${input.agencyDisplayName}`
-    : input.agencyName || "Ambua Nest Realty / Eldoret House Finder";
+    : input.agencyName || "Ambua Nest Realty";
   const agreementDate = input.agreementDate || getTodayISO();
   const rentDueDay = input.rentDueDay ?? 10;
   const rentDueTime = input.rentDueTime || "5:00 PM";

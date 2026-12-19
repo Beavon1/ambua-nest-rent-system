@@ -220,9 +220,15 @@ ${agency.receiptThankYouNote}
           `WhatsApp receipt sent automatically to ${payment.tenantName}!`
         );
       } else if (json.delivery.status === "manual_ready") {
+        // The server decides whether Cloud API is configured — never a client
+        // env check, which is always empty in the browser and used to show a
+        // false "not configured" warning on a perfectly healthy deployment.
+        const configured = json.delivery.cloudConfigured !== false;
         onToast?.(
           "info",
-          "WhatsApp Cloud API not configured — click 'Send via wa.me' to dispatch immediately."
+          configured
+            ? "Receipt queued — click 'Send via wa.me' to deliver it again right now."
+            : "WhatsApp Cloud API env vars are missing on the server — click 'Send via wa.me' to deliver it now."
         );
       } else {
         onToast?.("error", json.delivery.error || "WhatsApp delivery failed.");

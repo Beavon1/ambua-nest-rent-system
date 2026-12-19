@@ -17,7 +17,7 @@
 import { addDaysToISO, formatKES, getTodayISO } from "./format";
 
 export const AGENCY_LEGAL_NAME = "AMBUA NEST REALTY";
-export const AGENCY_TRADING_NAME = "Eldoret House Finder";
+export const AGENCY_TRADING_NAME = "Ambua Nest Realty";
 export const MANAGING_AGENT_NAME = "Beavon Atambo";
 export const AGENCY_PHONE = "+254 722 712 935";
 

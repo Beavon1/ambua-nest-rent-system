@@ -189,7 +189,7 @@ export async function dispatchWhatsAppReceipt(options: {
 
   const receiptText = buildFormattedWhatsAppReceiptText({
     agencyName: agency?.name || "Ambua Nest Realty",
-    agencyDisplayName: agency?.displayName || "Eldoret House Finder",
+    agencyDisplayName: agency?.displayName || "Ambua Nest Realty",
     agencyPhone: agency?.phone || "",
     currency: agency?.currency || "KES",
     accountPrefix: agency?.accountPrefix || "AMBUA",

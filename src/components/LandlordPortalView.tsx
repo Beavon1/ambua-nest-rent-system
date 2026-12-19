@@ -18,6 +18,7 @@ import {
   MessageSquare,
   Bot,
   Receipt,
+  ClipboardPaste,
 } from "lucide-react";
 import type {
   AgreementItem,
@@ -35,6 +36,7 @@ import {
 } from "@/lib/format";
 import { OfficialStamp } from "./OfficialStamp";
 import { BankMessagesSection } from "./BankMessagesSection";
+import { BulkPasteCard } from "./BulkPasteCard";
 import { NoticesSection } from "./NoticesSection";
 import { InspectionSection } from "./InspectionSection";
 import { WhatsAppAiSection } from "./WhatsAppAiSection";
@@ -46,6 +48,7 @@ type LandlordSubTab =
   | "agreements"
   | "inspections"
   | "notices"
+  | "bulk"
   | "ai";
 
 interface LandlordPortalViewProps {
@@ -239,6 +242,12 @@ export function LandlordPortalView({
               label: "30-Day Notices",
               icon: FileSignature,
               badge: visibleNotices.length,
+            },
+            {
+              id: "bulk" as const,
+              label: "Bulk Paste",
+              icon: ClipboardPaste,
+              badge: 0,
             },
             {
               id: "ai" as const,
@@ -767,6 +776,15 @@ export function LandlordPortalView({
           landlordNameDefault={selectedLandlord}
           canDelete={false}
           onRefresh={onRefresh}
+          onToast={onToast}
+        />
+      )}
+
+      {/* Bulk paste: verify the SMS lines for this landlord's own plots */}
+      {subTab === "bulk" && (
+        <BulkPasteCard
+          role="landlord"
+          currency={workspace.agency.currency}
           onToast={onToast}
         />
       )}

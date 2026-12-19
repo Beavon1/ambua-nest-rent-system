@@ -1,6 +1,9 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { withDatabaseReady } from "@/db/bootstrap";
+import { and, eq, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { plots } from "@/db/schema";
 import {
   forbiddenResponse,
   requireActorScope,
@@ -37,6 +40,31 @@ const bodySchema = z.object({
   billingPeriod: z.string().trim().max(10).optional().default(""),
 });
 
+/**
+ * The plots a landlord session owns, matched the same way every other landlord
+ * view matches them (case-insensitive landlord name inside the agency). Returns
+ * `undefined` for non-landlord actors, meaning "no restriction".
+ */
+async function landlordPlotScope(actor: {
+  role: string;
+  agencyId: string;
+  landlordName: string;
+}): Promise<string[] | undefined> {
+  if (actor.role !== "landlord") return undefined;
+  const name = (actor.landlordName || "").trim();
+  if (!name) return [];
+  const rows = await db
+    .select({ id: plots.id })
+    .from(plots)
+    .where(
+      and(
+        eq(plots.agencyId, actor.agencyId),
+        sql`lower(trim(${plots.landlordName})) = ${name.toLowerCase()}`
+      )
+    );
+  return rows.map((row) => row.id);
+}
+
 export async function GET(request: NextRequest) {
   try {
     const actor = await resolveActorContext(request);
@@ -48,15 +76,19 @@ export async function GET(request: NextRequest) {
     const status = request.nextUrl.searchParams.get("status") ?? "";
     const batchId = request.nextUrl.searchParams.get("batchId") ?? "";
 
-    const [rows, summary] = await withDatabaseReady(() =>
+    const [rows, summary, plotScope] = await withDatabaseReady(() =>
       Promise.all([
-        listIntakeRows({
-          agencyId: actor.agencyId,
-          status: isIntakeStatus(status) ? status : "",
-          batchId,
-          limit: 200,
-        }),
+        landlordPlotScope(actor).then((plotIds) =>
+          listIntakeRows({
+            agencyId: actor.agencyId,
+            status: isIntakeStatus(status) ? status : "",
+            batchId,
+            limit: 200,
+            plotIds,
+          })
+        ),
         intakeSummary(actor.agencyId),
+        landlordPlotScope(actor),
       ])
     );
 
@@ -65,7 +97,10 @@ export async function GET(request: NextRequest) {
         rows,
         summary,
         canPost: actor.role === "admin" && staffCan(actor, "direct_write"),
-        canPaste: actor.role !== "landlord",
+        // Landlords may paste lines for their own plots; the match scope keeps
+        // other landlords' tenants out of the result.
+        canPaste: true,
+        scopedToOwnPlots: Array.isArray(plotScope),
       },
       { headers: { "Cache-Control": "no-store" } }
     );
@@ -79,7 +114,11 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => null);
     const actor = await resolveActorContext(request, body ?? undefined);
-    const roleErr = requireRoles(actor, ["admin", "caretaker"], "paste payment lines");
+    const roleErr = requireRoles(
+      actor,
+      ["admin", "caretaker", "landlord"],
+      "paste payment lines"
+    );
     if (roleErr) return roleErr;
     const writeDenied = await requireWriteAccess(actor);
     if (writeDenied) return writeDenied;
@@ -96,13 +135,20 @@ export async function POST(request: NextRequest) {
       if (!parsed.data.raw.trim()) {
         return Response.json({ error: "Paste at least one line.", code: "INVALID_INPUT" }, { status: 400 });
       }
+      const plotScope = await withDatabaseReady(() => landlordPlotScope(actor));
       const batch = await withDatabaseReady(() =>
         createIntakeBatch({
           agencyId: actor.agencyId,
           raw: parsed.data.raw,
-          submittedByRole: actor.role === "caretaker" ? "caretaker" : "admin",
+          submittedByRole:
+            actor.role === "caretaker"
+              ? "caretaker"
+              : actor.role === "landlord"
+                ? "landlord"
+                : "admin",
           submittedByName: actor.actorName || actor.role,
           billingPeriod: parsed.data.billingPeriod || getCurrentPeriod(),
+          plotIds: plotScope,
         })
       );
 

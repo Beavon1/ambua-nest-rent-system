@@ -269,6 +269,17 @@ export interface PaymentItem {
   createdByName: string;
   approvedByName: string;
   approvalStatus: string;
+  /**
+   * Multi-rail metadata. Optional so cached/imported payloads keep compiling;
+   * receipts print the split only when a charge actually carries one.
+   */
+  paymentMode?: string;
+  receivingMode?: string;
+  chargeType?: string;
+  rentAmount?: number;
+  waterAmount?: number;
+  powerAmount?: number;
+  penaltyAmount?: number;
 }
 
 export interface AgreementVersionEntry {

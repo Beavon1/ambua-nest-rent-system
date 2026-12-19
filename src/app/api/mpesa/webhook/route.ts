@@ -7,6 +7,7 @@ import {
   parseReasons,
 } from "@/lib/mpesa-reconcile";
 import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/rate-limit";
+import { applyStkCallback } from "@/lib/mpesa-stk";
 
 export const dynamic = "force-dynamic";
 
@@ -129,12 +130,22 @@ export async function POST(request: NextRequest) {
     const stkItems = readStkItems(body);
 
     // A non-zero STK ResultCode means the customer cancelled or the prompt
-    // failed — acknowledge it, but never treat it as money received.
+    // failed — acknowledge it, but never treat it as money received. Close the
+    // matching `stk_push_requests` row so Settings → Payments does not sit on a
+    // prompt that will never be paid.
     if (stk && Number(stk.ResultCode ?? 0) !== 0) {
+      const closed = await applyStkCallback({
+        checkoutRequestId: stk.CheckoutRequestID ?? "",
+        merchantRequestId: stk.MerchantRequestID ?? "",
+        resultCode: Number(stk.ResultCode ?? 0),
+        resultDesc: stk.ResultDesc ?? "",
+      }).catch(() => null);
       return Response.json({
         ok: true,
         ignored: true,
         reason: stk.ResultDesc || `STK result code ${stk.ResultCode}`,
+        stkRequestId: closed?.requestId ?? "",
+        stkStatus: closed?.status ?? "",
       });
     }
 

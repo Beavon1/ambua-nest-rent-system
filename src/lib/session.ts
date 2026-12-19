@@ -328,6 +328,6 @@ export function portalPathForRole(role: ViewRole): string {
     case "tenant":
       return "/portal/tenant";
     default:
-      return "/";
+      return "/dashboard";
   }
 }

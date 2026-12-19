@@ -6,6 +6,8 @@ import { computeScoutingFees } from "@/lib/scouting";
 import { writeAuditLog } from "@/lib/audit";
 import { formatKES } from "@/lib/format";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 const quoteSchema = z.object({
@@ -45,6 +47,8 @@ export async function POST(request: NextRequest) {
     );
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const parsed = quoteSchema.safeParse(body);
     if (!parsed.success) {
       return Response.json(

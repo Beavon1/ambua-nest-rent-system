@@ -108,7 +108,7 @@ import { WorkspaceSaasModal } from "./WorkspaceSaasModal";
 import { PortalLinksManager } from "./PortalLinksManager";
 import { CaretakerSubmissionsSection } from "./CaretakerSubmissionsSection";
 import { Phase2OpsSection } from "./Phase2OpsSection";
-import { TrialStatusBanner } from "./TrialStatusBanner";
+import { TrialHeaderPill, TrialStatusBanner } from "./TrialStatusBanner";
 import { BrandLogo } from "./BrandLogo";
 import { EvictionNoticesTab } from "./EvictionNoticesTab";
 import {
@@ -487,7 +487,7 @@ export function AmbuaDashboard({
         pushToast("error", json.error || "Unable to switch workspace.");
         return;
       }
-      window.location.assign("/");
+      window.location.assign("/dashboard");
     } catch {
       pushToast("error", "Network error while switching workspace.");
     }
@@ -1851,6 +1851,8 @@ export function AmbuaDashboard({
                     </div>
                   )}
                 </div>
+
+                {viewRole === "admin" && <TrialHeaderPill />}
 
                 <SyncStatusBadge
                   syncState={syncState}

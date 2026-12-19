@@ -80,7 +80,7 @@ export function PortalAuthGate({
           setSubmitting(false);
           return;
         }
-        window.location.assign(next || json.redirect || "/");
+        window.location.assign(next || json.redirect || "/dashboard");
       } catch {
         setError("Network error. Check your connection and try again.");
         setSubmitting(false);

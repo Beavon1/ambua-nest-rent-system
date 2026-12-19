@@ -23,6 +23,8 @@ import {
   type SubmissionMeta,
 } from "@/lib/submission-meta";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 /**
@@ -117,6 +119,8 @@ export async function POST(request: NextRequest) {
     );
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const body = await request.json().catch(() => null);
     const parsed = actionSchema.safeParse(body);
     if (!parsed.success) {

@@ -59,7 +59,7 @@ export default async function TickSheetPage({
     return (
       <main className="mx-auto max-w-xl p-8">
         <p className="text-sm font-bold">No properties available for this account.</p>
-        <Link href="/" className="mt-2 inline-block text-xs font-bold text-emerald-700 underline">
+        <Link href="/dashboard" className="mt-2 inline-block text-xs font-bold text-emerald-700 underline">
           Back
         </Link>
       </main>
@@ -96,7 +96,7 @@ export default async function TickSheetPage({
           >
             This plot only
           </Link>
-          <Link href="/" className="rounded-lg border border-slate-300 px-2 py-1 text-slate-600">
+          <Link href="/dashboard" className="rounded-lg border border-slate-300 px-2 py-1 text-slate-600">
             Back to console
           </Link>
         </div>

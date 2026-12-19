@@ -10,6 +10,8 @@ import { recordAuthEvent } from "@/lib/auth-audit";
 import { writeAuditLog } from "@/lib/audit";
 import { clientIpFromRequest } from "@/lib/rate-limit";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 export async function DELETE(
@@ -22,6 +24,8 @@ export async function DELETE(
     const denied = requireRoles(actor, ["admin"], "revoke portal access codes");
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const [existing] = await withDatabaseReady(() =>
       db
         .select()

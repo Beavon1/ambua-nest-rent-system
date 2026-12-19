@@ -11,6 +11,8 @@ import {
   resolveActorContext,
 } from "@/lib/rbac";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 const updateLetterSchema = z.object({
@@ -45,6 +47,8 @@ export async function PATCH(
     );
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const parsed = updateLetterSchema.safeParse(body);
     if (!parsed.success) {
       return Response.json(
@@ -120,6 +124,8 @@ export async function DELETE(
     );
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const result = await withDatabaseReady(async () => {
       const [existing] = await db
         .select()

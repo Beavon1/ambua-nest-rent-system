@@ -143,6 +143,56 @@ Caretaker links never receive rent, collection or statement data — the server
 strips it, not the UI. Revoking sets `is_active = FALSE` and the token returns
 `410 Gone`.
 
+## Public landing page, self-serve trial & SEO
+
+The marketing surface is separate from the console: `/` is a static,
+server-rendered landing page and `/signup` is the self-serve trial form. The
+agency console now lives at **`/dashboard`** (a session is required; anonymous
+visitors are redirected to `/login?next=/dashboard`).
+
+```
+GET  /                 public landing page (pricing, features, FAQ, JSON-LD)
+GET  /signup           self-serve 30-day trial form
+GET  /robots.txt       allow `/` + `/signup`, disallow everything private
+GET  /sitemap.xml      the two indexable URLs
+GET  /opengraph-image  generated 1200x630 OpenGraph card
+GET  /dashboard        the agency console (formerly `/`)
+```
+
+**Signup.** `/signup` posts to the existing `POST /api/onboarding/agency`
+provisioner with `requireEmail: true`, so an email is mandatory on the public
+form. The handler rate-limits by IP (5 signups/hour), reserves a unique slug,
+inserts the agency with `plan_tier = 'trial'`, `subscription_status = 'trialing'`
+and `trial_ends_at = now + 30 days`, writes the audit trail, sets the session
+cookie and returns `redirectTo: "/dashboard"`. The new agency sees an empty
+workspace of its own: no Ambua Nest Realty plots, tenants or `/super-admin`.
+
+**Trial countdown.** `TrialHeaderPill` (in `src/components/TrialStatusBanner.tsx`)
+reads `/api/subscription` and renders the remaining days in the workspace header
+for `trialing` agencies, and a red "Trial ended · read-only" pill once it lapses.
+`TrialStatusBanner` still shows the full renewal card in the last fortnight.
+
+**Read-only expiry.** Every mutating route calls
+`requireWriteAccess(actor)` (`src/lib/tenant-guard.ts`) after its role check.
+A lapsed trial keeps reads, printing and CSV/JSON export working, while writes
+return `402 { code: "TRIAL_EXPIRED" }`. Webhooks and tokenized portal links stay
+unguarded on purpose: an inbound M-Pesa confirmation must never be lost because
+a workspace lapsed.
+
+**Indexing rules.** Indexable routes are `/` and `/signup` only — everything else
+gets `X-Robots-Tag: noindex, nofollow` from `src/middleware.ts`, is disallowed in
+`src/app/robots.ts`, and inherits `robots: { index: false }` from the root layout
+(the two public pages opt back in). Private surfaces include `/dashboard`,
+`/admin`, `/super-admin`, `/portal/*`, `/api/*`, `/print`, `/verify`,
+`/agreement`, `/sign`, `/onboarding`, `/login` and `/agency-login`.
+
+**Metadata.** `src/app/layout.tsx` sets `metadataBase` from
+`NEXT_PUBLIC_APP_URL` (fallback `https://ambua-nest-rent-system.onrender.com`),
+plus the title template, OpenGraph and Twitter defaults. The landing page adds a
+canonical URL and `SoftwareApplication` JSON-LD (publisher `Organization`,
+business registration `BN-P7SEBWY7`, KRA PIN `A017460595Z`, and one `Offer` per
+plan).
+
 ## M-Pesa reconciliation
 
 Every confirmation — Daraja callback or pasted SMS — is recorded once in

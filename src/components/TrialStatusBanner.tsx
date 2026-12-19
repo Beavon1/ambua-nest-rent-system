@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   BadgeCheck,
@@ -119,6 +120,13 @@ export function TrialStatusBanner({
     window.addEventListener("ambua:subscription-changed", handler);
     return () => window.removeEventListener("ambua:subscription-changed", handler);
   }, [refresh]);
+
+  useEffect(() => {
+    // The header pill asks this banner to open its plans modal.
+    const open = () => setModalOpen(true);
+    window.addEventListener("ambua:open-plans", open);
+    return () => window.removeEventListener("ambua:open-plans", open);
+  }, []);
 
   if (loading || !subscription) return null;
   if (subscription.isPlatformOwner) return null;
@@ -318,3 +326,63 @@ export function TrialStatusBanner({
 }
 
 export default TrialStatusBanner;
+
+
+/**
+ * Header pill: the always-visible trial countdown.
+ *
+ * The banner above only appears in the last fortnight or once the trial lapses;
+ * this pill sits in the workspace header so a `trialing` agency can see exactly
+ * how many days are left on any tab. Clicking it opens the plan list (the
+ * banner modal when it is mounted, the public pricing section otherwise).
+ */
+export function TrialHeaderPill({ className = "" }: { className?: string }) {
+  const { subscription, loading } = useSubscription();
+  if (loading || !subscription) return null;
+  if (subscription.isPlatformOwner) return null;
+
+  if (subscription.state === "active") return null;
+
+  if (subscription.state === "trialing") {
+    const days = subscription.trialDaysRemaining;
+    const label =
+      days === null
+        ? "Trial active"
+        : days <= 0
+          ? "Trial ends today"
+          : `Trial · ${days} day${days === 1 ? "" : "s"} left`;
+    const urgent = days !== null && days <= 7;
+    return (
+      <Link
+        href="/#pricing"
+        title={subscription.message}
+        className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-black transition ${
+          urgent
+            ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+            : "border-gold/30 bg-gold-soft text-gold hover:bg-gold-soft/70"
+        } ${className}`}
+      >
+        <CalendarClock className="h-3 w-3" aria-hidden />
+        {label}
+      </Link>
+    );
+  }
+
+  const suspended = subscription.state === "suspended";
+  return (
+    <button
+      type="button"
+      onClick={() => window.dispatchEvent(new CustomEvent("ambua:open-plans"))}
+      title={subscription.message}
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-black transition ${
+        suspended
+          ? "border-red-300 bg-red-50 text-red-800 hover:bg-red-100"
+          : "border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100"
+      } ${className}`}
+    >
+      <ShieldAlert className="h-3 w-3" aria-hidden />
+      {suspended ? "Workspace suspended" : "Trial ended · read-only"}
+      <Sparkles className="h-3 w-3" aria-hidden />
+    </button>
+  );
+}

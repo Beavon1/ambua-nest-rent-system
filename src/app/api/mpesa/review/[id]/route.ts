@@ -13,6 +13,8 @@ import {
 import { postPaymentForIngestion, settleIngestionEvent } from "@/lib/mpesa-reconcile";
 import { writeAuditLog } from "@/lib/audit";
 
+import { requireWriteAccess } from "@/lib/tenant-guard";
+
 export const dynamic = "force-dynamic";
 
 const resolveSchema = z.object({
@@ -46,6 +48,8 @@ export async function POST(
     );
     if (denied) return denied;
 
+    const writeDenied = await requireWriteAccess(actor);
+    if (writeDenied) return writeDenied;
     const parsed = resolveSchema.safeParse(body);
     if (!parsed.success) {
       return Response.json(

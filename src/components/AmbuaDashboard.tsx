@@ -30,6 +30,7 @@ import {
   Percent,
   Receipt,
   MessageSquare,
+  MessageCircle,
   Stamp,
   ShieldCheck,
   KeyRound,
@@ -1587,6 +1588,16 @@ export function AmbuaDashboard({
                 <Users className="h-3 w-3" />
                 Office Team &amp; Roles
               </a>
+              {/* WhatsApp is owner/office-manager only — never a field agent. */}
+              {workspace.staffRole !== "field_agent" && (
+                <a
+                  href="/settings/whatsapp"
+                  className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
+                >
+                  <MessageCircle className="h-3 w-3" />
+                  WhatsApp Connection
+                </a>
+              )}
               <a
                 href="/settings/account"
                 className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"

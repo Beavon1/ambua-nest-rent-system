@@ -80,7 +80,9 @@ export type StaffCapability =
   | "edit_paybill"
   | "edit_commission"
   | "delete_payments"
-  | "direct_write";
+  | "direct_write"
+  | "manage_whatsapp"
+  | "view_whatsapp";
 
 const CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
   agency_owner: [
@@ -91,8 +93,11 @@ const CAPABILITIES: Record<StaffRole, StaffCapability[]> = {
     "edit_commission",
     "delete_payments",
     "direct_write",
+    // WhatsApp credentials are tenant secrets: CEO only, never delegated.
+    "manage_whatsapp",
+    "view_whatsapp",
   ],
-  office_manager: ["delete_payments", "direct_write"],
+  office_manager: ["delete_payments", "direct_write", "view_whatsapp"],
   field_agent: [],
 };
 

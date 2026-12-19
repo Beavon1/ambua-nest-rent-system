@@ -26,12 +26,12 @@ import { db } from "@/db";
 import { whatsappMessages } from "@/db/schema";
 import { isQuietHours, nextQuietHoursEndIso } from "./time-eat";
 import {
-  getWhatsAppCloudConfig,
   sendWhatsAppTemplate,
   sendWhatsAppText,
   REENGAGEMENT_ERROR_CODE,
 } from "./whatsapp-send";
 import { recordWhatsAppMessage, type WhatsAppRelatedType } from "./whatsapp-log";
+import { resolveWhatsAppConfig } from "./whatsapp-connection";
 import { buildWhatsAppLink } from "./format";
 
 export type DispatchOutcome =
@@ -158,7 +158,9 @@ export async function dispatchWhatsApp(
       };
     }
 
-    const config = getWhatsAppCloudConfig();
+    // Per-agency credentials: an agency without its own connection is queued
+    // for a wa.me resend — it never borrows the platform's number.
+    const config = await resolveWhatsAppConfig(input.agencyId);
     const quiet = !input.urgent && isQuietHours(now);
 
     if (quiet || !config.configured) {
@@ -166,7 +168,8 @@ export async function dispatchWhatsApp(
       // "Failed / Needs Retry" filter and the reminder runner can act on it.
       const reason = quiet
         ? `Queued for quiet hours (EAT) — sends after ${nextQuietHoursEndIso(now)}`
-        : "WhatsApp Cloud API env vars not configured — queued for wa.me resend";
+        : config.reason ||
+          "This agency has no WhatsApp connection yet — queued for wa.me resend";
       const queued = await recordWhatsAppMessage({
         agencyId: input.agencyId,
         direction: "outbound",

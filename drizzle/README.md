@@ -10,6 +10,9 @@ How schema changes reach a database in this project:
 | `drizzle/0002_sprint3_evictions_water.sql` | Applying sprint 3 (eviction notices + water billing) to an **existing** database manually. Fully idempotent, non-destructive. |
 | `drizzle/0003_water_paybill_settings.sql` | Water Paybill business/account numbers on plots and the per-unit account override. Additive, idempotent. |
 | `drizzle/0004_multi_tenant_saas.sql` | Sprint 5: partner agencies (plans/trials/passwords), `agency_invites`, `portal_access_links`, `maintenance_requests`, compliance columns + platform-owner seed. Additive, idempotent. |
+| `drizzle/0005_multi_staff_approvals.sql` | Multi-staff offices: `agency_users` roles, the approval queue and per-staff capabilities. Additive, idempotent. |
+| `drizzle/0006_staff_password_receipt_stamp.sql` | Self-service staff passwords (`must_change_password`) plus the optional receipt approval stamp. Additive, idempotent. |
+| `drizzle/0007_whatsapp_per_agency.sql` | Per-agency WhatsApp: `whatsapp_connections` (encrypted credentials + routing key), `whatsapp_automation`, `whatsapp_opt_outs`, `whatsapp_outbound_queue`, `whatsapp_templates`. Additive, idempotent. |
 
 ## Rules
 

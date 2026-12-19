@@ -57,6 +57,8 @@ export function TeamSection({ onToast, actorRole = "agency_owner" }: TeamSection
     phone: "",
     role: "field_agent" as StaffRole,
     password: "",
+    /** Default on: the staff member sets a private password on first sign-in. */
+    mustChangePassword: true,
   });
 
   const canManage = actorRole === "agency_owner";
@@ -106,7 +108,14 @@ export function TeamSection({ onToast, actorRole = "agency_owner" }: TeamSection
         return;
       }
       toast("success", `${form.fullName} can now sign in with ${form.email}.`);
-      setForm({ fullName: "", email: "", phone: "", role: "field_agent", password: "" });
+      setForm({
+        fullName: "",
+        email: "",
+        phone: "",
+        role: "field_agent",
+        password: "",
+        mustChangePassword: true,
+      });
       await load();
     } catch {
       setError("Network error while creating the staff login.");
@@ -262,10 +271,29 @@ export function TeamSection({ onToast, actorRole = "agency_owner" }: TeamSection
             ))}
           </div>
 
+          <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2">
+            <input
+              type="checkbox"
+              checked={form.mustChangePassword}
+              onChange={(event) =>
+                setForm((prev) => ({ ...prev, mustChangePassword: event.target.checked }))
+              }
+              className="mt-0.5 h-3.5 w-3.5 accent-[#064E3B]"
+            />
+            <span className="text-[10.5px] leading-relaxed text-slate-600">
+              <span className="font-bold text-slate-800">
+                Require a password change on first sign-in
+              </span>
+              <br />
+              You issue a temporary password; the staff member sets a private one at{" "}
+              <span className="font-semibold">/settings/account</span> before using the console.
+            </span>
+          </label>
+
           <div className="mt-3 flex items-center justify-between gap-3">
             <p className="text-[10px] text-slate-500">
               The staff member signs in at <span className="font-semibold">/agency-login</span>{" "}
-              with this email and password. Share the password securely — they can change it later.
+              with this email and password. Share the temporary password securely.
             </p>
             <button
               type="submit"
@@ -316,6 +344,11 @@ export function TeamSection({ onToast, actorRole = "agency_owner" }: TeamSection
                     >
                       {member.status}
                     </span>
+                    {member.mustChangePassword && (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-800">
+                        temp password
+                      </span>
+                    )}
                   </p>
                   <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[10.5px] text-slate-500">
                     <span className="inline-flex items-center gap-1">

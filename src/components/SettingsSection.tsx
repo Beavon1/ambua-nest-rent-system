@@ -213,6 +213,7 @@ function SettingsSectionInner({
           form.agentSignatureTitle.trim() || "Authorized Managing Agent",
         agentSignatureUrl: form.agentSignatureUrl,
         whatsappAutoSend: form.whatsappAutoSend,
+        showApprovalStampOnReceipts: form.showApprovalStampOnReceipts,
       });
       setSavedNotice(true);
     } catch (err) {
@@ -795,6 +796,32 @@ function SettingsSectionInner({
               className="h-4 w-4 accent-[#064E3B]"
             />
             Auto-Send WhatsApp Receipt After Payment
+          </label>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+          <div>
+            <p className="text-[11.5px] font-bold text-slate-800">
+              Print &ldquo;Approved by&rdquo; on receipts
+            </p>
+            <p className="mt-0.5 max-w-xl text-[10.5px] leading-relaxed text-slate-500">
+              When on, every A4 sheet and 80mm thermal slip prints{" "}
+              <span className="font-semibold text-slate-700">
+                Approved by &lt;reviewer&gt;
+              </span>{" "}
+              under the approval trail. Off keeps tenant slips clean — the default.
+            </p>
+          </div>
+          <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-950">
+            <input
+              type="checkbox"
+              checked={Boolean(form.showApprovalStampOnReceipts)}
+              onChange={(e) =>
+                updateField("showApprovalStampOnReceipts", e.target.checked)
+              }
+              className="h-3.5 w-3.5 accent-[#064E3B]"
+            />
+            Approval stamp on receipts
           </label>
         </div>
 

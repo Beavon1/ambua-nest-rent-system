@@ -51,6 +51,8 @@ const updateAgencySchema = z.object({
   agentSignatureTitle: z.string().trim().max(160).optional(),
   agentSignatureUrl: z.string().max(4_000_000).optional(),
   whatsappAutoSend: z.boolean().optional(),
+  /** Print `Approved by <reviewer>` on A4 / 80mm receipts. */
+  showApprovalStampOnReceipts: z.boolean().optional(),
   planTier: z.enum(["trial", "starter_1000", "pro"]).optional(),
   subscriptionStatus: z.enum(["trialing", "active", "past_due"]).optional(),
   ownerName: z.string().trim().max(120).optional(),

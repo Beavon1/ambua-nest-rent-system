@@ -17,7 +17,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-19.4";
+export const BOOTSTRAP_VERSION = "2026-12-20.1";
 
 export interface BootstrapStatus {
   version: string;
@@ -424,6 +424,7 @@ async function runSchemaMigrations(): Promise<void> {
         stamp_opacity DOUBLE PRECISION NOT NULL DEFAULT 0.88,
         stamp_position TEXT NOT NULL DEFAULT 'bottom-right',
         stamp_scale INTEGER NOT NULL DEFAULT 100,
+        show_approval_stamp_on_receipts BOOLEAN NOT NULL DEFAULT FALSE,
         plan_tier TEXT NOT NULL DEFAULT 'starter_1000',
         subscription_status TEXT NOT NULL DEFAULT 'active',
         trial_started_at TEXT NOT NULL DEFAULT '',
@@ -975,6 +976,7 @@ async function runSchemaMigrations(): Promise<void> {
         role TEXT NOT NULL DEFAULT 'field_agent',
         password_hash TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'active',
+        must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
         created_by_user_id TEXT NOT NULL DEFAULT '',
         created_by_name TEXT NOT NULL DEFAULT '',
         last_login_at TIMESTAMPTZ,
@@ -1032,6 +1034,11 @@ async function runSchemaMigrations(): Promise<void> {
     `);
     await client.query(
       `ALTER TABLE pending_approvals ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';`
+    );
+
+    // Staff password self-service: TRUE until the temporary password is replaced.
+    await client.query(
+      `ALTER TABLE agency_users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;`
     );
 
     // Session → staff user binding (legacy sessions stay valid: the columns
@@ -1220,6 +1227,7 @@ async function runSchemaMigrations(): Promise<void> {
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS agent_signature_title TEXT NOT NULL DEFAULT 'Authorized Managing Agent'`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS agent_signature_url TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS whatsapp_auto_send BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS show_approval_stamp_on_receipts BOOLEAN NOT NULL DEFAULT FALSE`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS plan_tier TEXT NOT NULL DEFAULT 'starter_1000'`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS subscription_status TEXT NOT NULL DEFAULT 'active'`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS trial_started_at TEXT NOT NULL DEFAULT ''`,

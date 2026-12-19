@@ -1420,6 +1420,13 @@ export async function getWorkspacePayload(
       activeStaffRole === "field_agent"
         ? staffRows.filter((u) => u.id === activeStaffUserId)
         : staffRows;
+    /**
+     * TRUE while the signed-in staff login still carries the temporary password
+     * its CEO issued. The dashboard nudges the member to /settings/account.
+     */
+    const activeStaffMustChangePassword = Boolean(
+      staffRows.find((u) => u.id === activeStaffUserId)?.mustChangePassword
+    );
     const staffUsers = visibleStaffRows.map((u) => ({
       id: u.id,
       agencyId: u.agencyId,
@@ -1431,6 +1438,7 @@ export async function getWorkspacePayload(
       status: (u.status === "suspended" ? "suspended" : "active") as
         | "active"
         | "suspended",
+      mustChangePassword: Boolean(u.mustChangePassword),
       createdByName: u.createdByName || "",
       createdAt: u.createdAt.toISOString(),
       lastLoginAt: u.lastLoginAt ? u.lastLoginAt.toISOString() : "",
@@ -1474,6 +1482,7 @@ export async function getWorkspacePayload(
       staffRole: activeStaffRole,
       staffRoleLabel: STAFF_ROLE_LABELS[activeStaffRole],
       staffUserId: activeStaffUserId,
+      staffMustChangePassword: Boolean(activeStaffMustChangePassword),
       staffName:
         staffUsers.find((u) => u.id === activeStaffUserId)?.fullName ||
         (scope?.actorName ?? ""),
@@ -1523,6 +1532,8 @@ export async function getWorkspacePayload(
           resolvedAgency.agentSignatureTitle || "Authorized Managing Agent",
         agentSignatureUrl: resolvedAgency.agentSignatureUrl || "",
         whatsappAutoSend: resolvedAgency.whatsappAutoSend !== false,
+        showApprovalStampOnReceipts:
+          resolvedAgency.showApprovalStampOnReceipts === true,
         planTier: resolvedAgency.planTier || "starter_1000",
         subscriptionStatus: resolvedAgency.subscriptionStatus || "active",
         trialStartedAt: resolvedAgency.trialStartedAt || "",

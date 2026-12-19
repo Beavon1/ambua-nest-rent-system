@@ -32,6 +32,7 @@ import {
   MessageSquare,
   Stamp,
   ShieldCheck,
+  KeyRound,
   UserCheck,
   Home,
   Wrench,
@@ -1586,6 +1587,13 @@ export function AmbuaDashboard({
                 <Users className="h-3 w-3" />
                 Office Team &amp; Roles
               </a>
+              <a
+                href="/settings/account"
+                className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
+              >
+                <ShieldCheck className="h-3 w-3" />
+                My Account &amp; Password
+              </a>
 
               {/* Platform-owner-only controls: partner agencies never see these. */}
               {workspace.agency.isPrimary && (
@@ -1982,6 +1990,31 @@ export function AmbuaDashboard({
             {viewRole === "admin" && (
               <>
                 <TrialStatusBanner variant="compact" className="mb-3" />
+
+                {/* Temporary password prompt (set by the CEO in Office Team) */}
+                {workspace.staffMustChangePassword && (
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3">
+                    <div className="flex items-start gap-2">
+                      <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                      <div>
+                        <p className="text-[12px] font-extrabold text-amber-950">
+                          Set a private password
+                        </p>
+                        <p className="text-[11px] leading-relaxed text-amber-800">
+                          You are still using the temporary password the agency owner issued.
+                          Replace it so only you know your login.
+                        </p>
+                      </div>
+                    </div>
+                    <a
+                      href="/settings/account"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-amber-800"
+                    >
+                      <KeyRound className="h-3 w-3" />
+                      Change password
+                    </a>
+                  </div>
+                )}
 
                 {/* ---------- TAB 1: OVERVIEW & LEDGER ---------- */}
                 {activeTab === "overview" && (

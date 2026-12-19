@@ -129,6 +129,18 @@ export default async function A4ReceiptPage({
   const credit = Number(row.payment.creditApplied) || 0;
   const verificationCode = row.payment.verificationCode || "—";
   const agency = row.agency;
+  /**
+   * Configurable approval stamp. The agency opts in from Settings; the reviewer
+   * is the CEO who approved the Maker-Checker submission (stage names cover the
+   * older 3-stage receipts, where `approvedByName` was not stamped yet).
+   */
+  const showApprovalStamp = agency?.showApprovalStampOnReceipts === true;
+  const reviewerName = (
+    row.payment.approvedByName ||
+    row.payment.stage3By ||
+    row.payment.stage2By ||
+    ""
+  ).trim();
   const expectedRent = Number(row.tenant?.monthlyRent) || 0;
   const totalPaid = history.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
   const arrears = Number(row.tenant?.arrearsBroughtForward) || 0;
@@ -222,6 +234,15 @@ export default async function A4ReceiptPage({
               {entry.label} — {entry.by} · {entry.at}
             </p>
           ))
+        )}
+
+        {showApprovalStamp && reviewerName && (
+          <>
+            <div className={dashed} />
+            <p className="thermal-strong text-center text-[9px] font-bold">
+              Approved by {reviewerName}
+            </p>
+          </>
         )}
 
         <div className={dashed} />
@@ -406,6 +427,14 @@ export default async function A4ReceiptPage({
                   : "pending"}
               </p>
             </div>
+            {showApprovalStamp && reviewerName && (
+              <div className="mt-2 rounded-md border border-[#064E3B]/30 bg-emerald-50/60 px-2 py-1.5">
+                <p className="text-[8.5px] font-black uppercase tracking-widest text-[#064E3B]">
+                  Approved by
+                </p>
+                <p className="text-[11px] font-extrabold text-slate-900">{reviewerName}</p>
+              </div>
+            )}
             <p className="mt-2 text-[9px] leading-relaxed text-slate-500">
               Verify this receipt at /verify with code {verificationCode}. Any other code is
               not valid. Voided receipts are excluded from all totals.

@@ -65,6 +65,14 @@ export const agencies = pgTable("agencies", {
     .default("Authorized Managing Agent"),
   agentSignatureUrl: text("agent_signature_url").notNull().default(""),
   whatsappAutoSend: boolean("whatsapp_auto_send").notNull().default(true),
+  /**
+   * Receipt approval stamp. When TRUE every A4 / 80mm receipt prints
+   * `Approved by <reviewer>` beneath the approval trail. Defaults to FALSE so
+   * tenants receive a clean rent slip until the agency opts in.
+   */
+  showApprovalStampOnReceipts: boolean("show_approval_stamp_on_receipts")
+    .notNull()
+    .default(false),
   // Multi-Tenant SaaS / White-Label Subscription Metadata
   planTier: text("plan_tier").notNull().default("starter_1000"),
   subscriptionStatus: text("subscription_status").notNull().default("active"),
@@ -1225,6 +1233,12 @@ export const agencyUsers = pgTable(
     passwordHash: text("password_hash").notNull().default(""),
     /** `active` | `suspended`. */
     status: text("status").notNull().default("active"),
+    /**
+     * TRUE while the account still carries the temporary password the CEO
+     * issued: the staff member is asked to set a private password at
+     * `/settings/account` on first sign-in.
+     */
+    mustChangePassword: boolean("must_change_password").notNull().default(false),
     createdByUserId: text("created_by_user_id").notNull().default(""),
     createdByName: text("created_by_name").notNull().default(""),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),

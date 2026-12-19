@@ -28,6 +28,7 @@ import {
   staffCanSeePlot,
 } from "./staff";
 import { APPROVAL_KIND_LABELS, buildPendingApprovalItem } from "./approvals";
+import { describeRails, loadAgencyRails } from "./payment-rails";
 import { asc, desc, eq, inArray } from "drizzle-orm";
 import {
   compareUnitsNatural,
@@ -1478,6 +1479,31 @@ export async function getWorkspacePayload(
       (item) => item.status === "pending_approval"
     ).length;
 
+    // Receiving rails feed receipts, statements and prompts. A rails read is
+    // never allowed to take the whole workspace down: fall back to the legacy
+    // Paybill line from `paybillNotes` when the table read fails.
+    let agencyRails: {
+      receivingRails: string[];
+      paymentModes: string[];
+      stkEnabled: boolean;
+      collectionModeDefault: string;
+    } = { receivingRails: [], paymentModes: [], stkEnabled: false, collectionModeDefault: "agency_collected_remit" };
+    try {
+      const rails = await loadAgencyRails(activeAgencyId);
+      agencyRails = {
+        // The per-unit reference is printed separately (Prefix), so drop the
+        // "<unit>" placeholder from the generic rail line on receipts.
+        receivingRails: describeRails(rails.rails).map((line) =>
+          line.replace(/ · Account: .*$/, "")
+        ),
+        paymentModes: rails.paymentModes,
+        stkEnabled: rails.stkEnabled,
+        collectionModeDefault: rails.collectionModeDefault,
+      };
+    } catch {
+      // Older deployments without the rails table simply show the legacy text.
+    }
+
     return {
       staffRole: activeStaffRole,
       staffRoleLabel: STAFF_ROLE_LABELS[activeStaffRole],
@@ -1504,6 +1530,12 @@ export async function getWorkspacePayload(
         paybillNumber: resolvedAgency.paybillNumber,
         accountPrefix: resolvedAgency.accountPrefix,
         paybillNotes: resolvedAgency.paybillNotes || "",
+        // Active receiving rails, so receipts and statements print every
+        // account a tenant may pay into (not just the legacy Paybill).
+        receivingRails: agencyRails.receivingRails,
+        paymentModes: agencyRails.paymentModes,
+        stkEnabled: agencyRails.stkEnabled,
+        collectionModeDefault: agencyRails.collectionModeDefault,
         receiptThankYouNote:
           resolvedAgency.receiptThankYouNote ||
           "Thank you for your timely rent payment!",

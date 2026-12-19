@@ -12,6 +12,7 @@ How schema changes reach a database in this project:
 | `drizzle/0004_multi_tenant_saas.sql` | Sprint 5: partner agencies (plans/trials/passwords), `agency_invites`, `portal_access_links`, `maintenance_requests`, compliance columns + platform-owner seed. Additive, idempotent. |
 | `drizzle/0005_multi_staff_approvals.sql` | Multi-staff offices: `agency_users` roles, the approval queue and per-staff capabilities. Additive, idempotent. |
 | `drizzle/0006_staff_password_receipt_stamp.sql` | Self-service staff passwords (`must_change_password`) plus the optional receipt approval stamp. Additive, idempotent. |
+| `drizzle/0008_multi_rail_payments.sql` | Multi-rail payments: `agency_receiving_accounts`, `stk_push_requests` (partial-unique `(agency_id, checkout_request_id)`), `landlord_payout_batches`, `payment_intake_rows`, `receipt_stage_events` (+ `payment_mode` / `receiving_mode` / `charge_type` / split amounts / `collection_mode` columns). Additive, idempotent. |
 | `drizzle/0007_whatsapp_per_agency.sql` | Per-agency WhatsApp: `whatsapp_connections` (encrypted credentials + routing key), `whatsapp_automation`, `whatsapp_opt_outs`, `whatsapp_outbound_queue`, `whatsapp_templates`. Additive, idempotent. |
 
 ## Rules

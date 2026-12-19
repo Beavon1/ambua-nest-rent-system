@@ -19,6 +19,7 @@ import {
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { isFieldAgent } from "@/lib/staff";
+import { paymentModeForRail, type ReceivingMode } from "@/lib/payment-rails";
 import { stageApproval, stagedResponse } from "@/lib/approvals";
 import { formatKES } from "@/lib/format";
 
@@ -27,6 +28,21 @@ export const dynamic = "force-dynamic";
 const createPaymentSchema = z.object({
   tenantId: z.string().trim().min(1, "Tenant is required"),
   amount: z.coerce.number().positive("Payment amount must be greater than 0"),
+  /** Mode of payment (how the money arrived) — see src/lib/payment-rails.ts. */
+  paymentMode: z
+    .enum(["mpesa_send_money", "mpesa_paybill", "mpesa_till", "bank_transfer", "cash", "mpesa_stk_push"])
+    .optional(),
+  /** Mode of receiving (which rail the agency/landlord received on). */
+  receivingMode: z.enum(["paybill", "till", "bank", "cash"]).or(z.literal("")).optional(),
+  chargeType: z.enum(["rent", "water", "power", "penalty", "mixed", "other"]).optional(),
+  /**
+   * Charge split. Only `rentAmount` is commissionable; water/power/penalty are
+   * pass-through utility money.
+   */
+  rentAmount: z.coerce.number().min(0).optional(),
+  waterAmount: z.coerce.number().min(0).optional(),
+  powerAmount: z.coerce.number().min(0).optional(),
+  penaltyAmount: z.coerce.number().min(0).optional(),
   mpesaCode: z.string().trim().max(40).optional().default(""),
   rawMessage: z.string().trim().max(2000).optional().default(""),
   paymentMethod: z
@@ -109,6 +125,50 @@ export async function POST(request: NextRequest) {
     const billingPeriod = /^\d{4}-\d{2}$/.test(parsed.data.billingPeriod)
       ? parsed.data.billingPeriod
       : paymentDate.slice(0, 7) || getCurrentPeriod();
+
+    /**
+     * Resolve the payment/receiving modes and the charge split.
+     *
+     * `paymentMode` wins when sent; otherwise it is derived from the rail. The
+     * split defaults to "the whole amount is rent" so legacy callers keep the
+     * exact behaviour they had before multi-rail existed.
+     */
+    const receivingMode: ReceivingMode | "" = parsed.data.receivingMode ?? "";
+    const paymentMode =
+      parsed.data.paymentMode ??
+      (receivingMode ? paymentModeForRail(receivingMode) : "mpesa_send_money");
+    const split = {
+      rent:
+        parsed.data.rentAmount ??
+        (!parsed.data.waterAmount && !parsed.data.powerAmount && !parsed.data.penaltyAmount
+          ? parsed.data.amount
+          : 0),
+      water: parsed.data.waterAmount ?? 0,
+      power: parsed.data.powerAmount ?? 0,
+      penalty: parsed.data.penaltyAmount ?? 0,
+    };
+    const splitTotal =
+      Math.round((split.rent + split.water + split.power + split.penalty) * 100) / 100;
+    if (Math.abs(splitTotal - parsed.data.amount) > 1) {
+      return Response.json(
+        {
+          error: `The charge split (${splitTotal.toFixed(2)}) must add up to the payment amount (${parsed.data.amount.toFixed(2)}).`,
+          code: "SPLIT_MISMATCH",
+        },
+        { status: 400 }
+      );
+    }
+    const chargeType =
+      parsed.data.chargeType ??
+      (split.water > 0 && split.power > 0
+        ? "mixed"
+        : split.water > 0
+          ? "water"
+          : split.power > 0
+            ? "power"
+            : split.penalty > 0
+              ? "penalty"
+              : "rent");
 
     const result = await withDatabaseReady(async () => {
       const [tenant] = await db
@@ -207,6 +267,13 @@ export async function POST(request: NextRequest) {
           paymentDate,
           billingPeriod,
           notes: parsed.data.notes,
+          paymentMode,
+          receivingMode,
+          chargeType,
+          rentAmount: split.rent,
+          waterAmount: split.water,
+          powerAmount: split.power,
+          penaltyAmount: split.penalty,
           whatsappReceiptStatus: "pending",
           // Direct entry by an owner/office manager: they are both maker and
           // checker, so the audit stamp records the same person twice.

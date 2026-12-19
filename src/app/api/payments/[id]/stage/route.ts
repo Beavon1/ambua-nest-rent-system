@@ -14,6 +14,7 @@ import { requireWriteAccess } from "@/lib/tenant-guard";
 import {
   STAGES,
   advancePaymentStage,
+  rejectPaymentSubmission,
   approvalTrail,
   receiptWatermarks,
   stageDefinition,
@@ -87,6 +88,12 @@ const advanceSchema = z.object({
   stage: z.enum(["under_review", "agency_reviewed", "final_approved", "voided"]),
   note: z.string().trim().max(400).optional().default(""),
   notify: z.boolean().optional().default(true),
+  /** Caretaker submission this receipt came from — part of the dedupe key. */
+  submissionId: z.string().trim().max(80).optional().default(""),
+  /** Reject instead of advance: sends the rejection notice exactly once. */
+  reject: z.boolean().optional().default(false),
+  /** `voided` removes the money; `under_review` sends it back for correction. */
+  outcome: z.enum(["voided", "under_review"]).optional().default("voided"),
 });
 
 /**
@@ -136,10 +143,38 @@ export async function POST(
       if (scopeErr) return scopeErr;
     }
 
+    // Rejection path: one notice, one stage event, no extra ledger change.
+    if (parsed.data.reject) {
+      const rejected = await rejectPaymentSubmission({
+        agencyId: actor.agencyId,
+        paymentId: id,
+        submissionId: parsed.data.submissionId,
+        reason: parsed.data.note,
+        actorRole:
+          actor.role === "landlord" ? "landlord" : actor.role === "caretaker" ? "caretaker" : "admin",
+        actorName: actor.actorName || actor.role,
+        outcome: parsed.data.outcome,
+        notify: parsed.data.notify,
+      });
+      if (!rejected.ok) {
+        return Response.json({ error: rejected.error, code: "REJECTION_FAILED" }, { status: 400 });
+      }
+      return Response.json({
+        ok: true,
+        rejected: true,
+        duplicate: Boolean(rejected.duplicate),
+        outcome: rejected.outcome,
+        message: rejected.duplicate
+          ? "This submission was already rejected — no notice was sent again."
+          : "Rejection recorded and the tenant has been notified.",
+      });
+    }
+
     const result = await advancePaymentStage({
       paymentId: id,
       agencyId: actor.agencyId,
       toStage: parsed.data.stage,
+      submissionId: parsed.data.submissionId,
       actorRole: actor.role === "landlord" ? "landlord" : actor.role === "caretaker" ? "caretaker" : "admin",
       actorName: actor.actorName || actor.role,
       actorScope: actor.sessionId ? `session:${actor.sessionId}` : "",
@@ -168,6 +203,7 @@ export async function POST(
         creditApplied: Number(row.payment.creditApplied) || 0,
       }),
       whatsappOutcome: result.whatsappOutcome,
+      duplicate: Boolean(result.duplicate),
       amountLabel: formatKES(Number(row.payment.amount) || 0),
       trail: approvalTrail({
         ...row.payment,

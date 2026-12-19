@@ -31,6 +31,7 @@ import {
   Receipt,
   MessageSquare,
   MessageCircle,
+  Wallet,
   Stamp,
   ShieldCheck,
   KeyRound,
@@ -1581,6 +1582,15 @@ export function AmbuaDashboard({
                   {workspace.agency.defaultCommissionRate}%
                 </span>
               </div>
+              {workspace.staffRole !== "field_agent" && (
+                <a
+                  href="/settings/payments"
+                  className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
+                >
+                  <Wallet className="h-3 w-3" />
+                  Payments &amp; Rails
+                </a>
+              )}
               <a
                 href="/settings/team"
                 className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"

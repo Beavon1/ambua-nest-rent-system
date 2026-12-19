@@ -75,6 +75,11 @@ auto-submit the code.
 | `WHATSAPP_TEMPLATE_BREACH_NOTICE` | optional | Utility template name for eviction notices, default `tenancy_breach_notice`. |
 | `WHATSAPP_TEMPLATE_WATER_REMINDER` | optional | Utility template name for water reminders, default `water_bill_reminder`. |
 | `MPESA_CALLBACK_TOKEN` | recommended | Shared secret for the Daraja callback (`?token=` or `x-ambua-callback-token`). Unset = callbacks accepted unsigned (Safaricom does not sign C2B). |
+| `MPESA_CONSUMER_KEY` / `MPESA_CONSUMER_SECRET` | for STK Push | Daraja app credentials. **Server-side only** — never exposed to the browser. Unset = every STK attempt returns `MANUAL_FALLBACK` and the office sends the copy-ready WhatsApp prompt instead. |
+| `MPESA_STK_PASSKEY` | for STK Push | Lipa Na M-Pesa Online passkey. |
+| `MPESA_STK_SHORTCODE` / `MPESA_STK_SHORTCODE_TYPE` | for STK Push | The Till/Paybill that collects the prompt (`CustomerPayBillOnline` / `CustomerBuyGoodsOnline`). Defaults to `MPESA_SHORTCODE` / `MPESA_PAYBILL` when unset. |
+| `MPESA_STK_CALLBACK_URL` | for STK Push | Public HTTPS URL of the STK callback, e.g. `https://rent.example.co.ke/api/mpesa/stk-callback`. Append `?token=…` to use `MPESA_CALLBACK_TOKEN`. |
+| `DARAJA_BASE_URL` / `MPESA_ENVIRONMENT` | optional | Defaults to `https://api.safaricom.co.ke`; `sandbox` switches to `https://sandbox.safaricom.co.ke`. |
 | `WHATSAPP_AI_API_KEY` etc. | optional | Outbound WhatsApp AI provider settings (unchanged) |
 | `DATABASE_SSL_CA` | optional | PEM CA bundle; enables certificate verification |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | optional | `true` / `false`, overrides the TLS policy |
@@ -375,6 +380,133 @@ Rules that hold everywhere:
 * **Never in `/super-admin`.** The platform console reads the workspace payload,
   which does not include any WhatsApp connection column.
 
+
+## M-Pesa STK Push & multi-rail payments
+
+Everything in this section is **`agency_id`-scoped**: a rail read, an STK
+request, an intake paste and a payout batch can only ever see the agency that is
+signed in.
+
+### Modes of payment vs modes of receiving
+
+Two different questions, deliberately kept apart on every ledger row:
+
+| | Values | Question it answers |
+| --- | --- | --- |
+| `payment_mode` | `mpesa_send_money`, `mpesa_paybill`, `mpesa_till`, `bank_transfer`, `cash`, `mpesa_stk_push` | **How** did the money arrive? |
+| `receiving_mode` | `paybill`, `till`, `bank`, `cash` | **Where** did the agency (or landlord) receive it? |
+
+The agency owner configures both in **Settings → Payments & Rails**, together
+with the actual account details: Paybill business number + account-reference
+rule (e.g. `HFCB`, so unit 04 pays `HFCB-04`), Till number, bank name/code +
+account, or cash desk. Agencies created before this feature keep working: when no
+rail rows exist the summary is derived from the legacy `paybillNumber` /
+`accountPrefix` / `defaultPaybillBusinessNo` / `tillNumber` / bank columns.
+
+Only the **agency owner (CEO)** can change where tenants send money
+(`staffCan(actor, "edit_paybill")`); office staff can read the rails, field
+agents cannot even open the page. `GET /api/payment-rails` returns the summary,
+`POST` accepts `action: save_rail | set_modes | set_default` and never returns a
+secret.
+
+### STK Push (rent, power, water, penalties)
+
+`POST /api/mpesa/stk-push` with `{ tenantId, chargeType, amount, phone?, destination?, notes? }`.
+`chargeType` is `rent | water | power | penalty | mixed | other` and
+`destination` picks the rail: `paybill` / `till` (agency rails, e.g. the penalty
+Till) or `landlord_number` (a landlord who receives directly).
+
+* Daraja is called server-side only; credentials never reach the client.
+* `checkout_request_id`, `merchant_request_id`, amount, phone and status
+  (`pending | paid | cancelled | timeout | failed`) are persisted in
+  `stk_push_requests`.
+* `POST /api/mpesa/stk-push/:id/query` re-checks Daraja when the callback never
+  arrives (the *STK query* fallback).
+* `POST /api/mpesa/stk-callback` is idempotent: the first `ResultCode: 0` body
+  creates the ledger payment keyed on `MpesaReceiptNumber`; replays return
+  `duplicate: true` and never double-post. Non-zero result codes mark the
+  request `cancelled` / `timeout` / `failed`.
+* **Manual / WhatsApp fallback only:** when Daraja is not configured, or the
+  destination rail cannot be prompted (a bank account, a cash desk, a landlord
+  number with no STK shortcode), the endpoint answers `409 MANUAL_FALLBACK`
+  with `fallbackMode: "manual_whatsapp"` and stores the request as `failed`, so
+  the office sends the copy-ready prompt instead of pretending a prompt went
+  out.
+
+### Collection mode, commission and landlord payouts
+
+Each plot is `agency_collected_remit` (default) or `direct_to_landlord`.
+Commission is charged on **rent only** — water, power and penalties are
+pass-through and never inflate commission:
+
+```
+gross_collected = rent + water + power + penalty collected this period
+commission      = rent_collected × commission_rate%
+net_landlord_payable = gross_collected − commission − approved_expenses
+```
+
+`GET/POST /api/payouts` builds one batch per `(agency, plot, period)`
+(`build` / `build_all`), then `approve` → `mark_paid` with a required
+**reference number** (M-Pesa code, bank ref or cheque no). Approval and
+settlement need `approve_records` (CEO/office) — never a field agent. Approved
+batches are mirrored into `landlord_remittances` so the existing remittance
+views and statements stay correct. `PUT /api/payouts` returns the commission
+settlement for a `direct_to_landlord` plot (what the landlord owes the agency
+after collecting rent themselves).
+
+### Power & water utility billing
+
+`src/lib/utility-billing.ts` keeps the utility side in its own bucket: a tenant
+carries `current_power_bill` + `power_arrears` (+ meter number and optional
+token note), water keeps its existing columns, and a single payment can be split
+by `charge_type` (`rent_amount`, `water_amount`, `power_amount`, …). The split
+must add up to the payment amount (`400 SPLIT_MISMATCH`), which is what stops a
+"rent" payment from silently absorbing a power bill. `receiptBreakdown()`
+renders the per-charge lines used by receipts and prompts, and the
+`billed_to_agency` / `billed_to_landlord` responsibility flag decides who the
+utility is charged against, without touching the commission base.
+
+### Copy-ready prompts
+
+`GET /api/prompts?kind=tenant|caretaker|landlord` returns `{ text, shortText, whatsappUrl }`:
+
+* **tenant** — itemised rent + water + power + arrears + penalty, the total, and
+  every active rail with the *exact* account reference (`HFCB-04`).
+* **landlord** — `direct_to_landlord`: rent received by the landlord, utilities
+  collected on their behalf, commission due and the `COMMISSION` account to send
+  it to. `agency_collected_remit`: the net payable and the batch reference.
+* **caretaker** — the collection sheet for the units they manage.
+
+Nothing in a prompt reveals a credential, and the platform brand line follows the
+white-label setting.
+
+### Bulk paste reconciliation
+
+`POST /api/payments/intake` `action: parse` takes pasted M-Pesa SMS / bank lines
+and labels every row `verified | duplicate | unmatched | mismatch_suspected`:
+
+* repeat payers are auto-matched on the normalised phone **or** the normalised
+  name, preferring an `HFCB-04` style account reference when the SMS carries one;
+* an already-used M-Pesa code is `duplicate`, a re-paste of the same line is
+  `duplicate` too (and is still shown, never silently dropped);
+* an amount that matches nothing, or a payer whose name and phone disagree with
+  the matched tenant, is flagged `mismatch_suspected` with the reason;
+* `action: post` writes the verified rows to the ledger (admin + `direct_write`
+  only). Caretakers may paste and submit; landlords may not post.
+
+The panel lives at **Admin → Settings → Payments & Rails** and is exposed to the
+caretaker and landlord portals through the same API.
+
+### Three-stage receipts
+
+`POST /api/payments/:id/stage` drives the stages
+`under_review` → `agency_reviewed` → `final_approved`, or `voided` with
+`{ reject: true }`. Every transition is recorded in `receipt_stage_events`,
+unique on `(agency_id, payment_id, stage, submission_id)`:
+replaying a stage with the same `submissionId` is a no-op (or `duplicate: true`
+for a rejection), so a caretaker whose phone retries cannot produce two
+provisional receipts or two rejection notices. A rejection notice goes out once
+per submission.
 
 ## Database / migrations
 

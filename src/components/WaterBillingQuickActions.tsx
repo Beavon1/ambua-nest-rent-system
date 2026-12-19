@@ -5,9 +5,12 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  CreditCard,
   Droplets,
   Loader2,
   MessageCircle,
+  Pencil,
+  Save,
   Send,
   X,
 } from "lucide-react";
@@ -16,6 +19,7 @@ import {
   billingMonthLabel,
   formatAmount,
   money,
+  resolveWaterPaybill,
   selectWaterReminderCandidates,
   waterTemplateName,
   waterTotalDue,
@@ -33,6 +37,11 @@ export interface WaterTenantSummary {
   status: string;
   currentWaterBill: number;
   waterArrears: number;
+  /** Unit-level water account override; blank = use the plot default. */
+  waterAccountNo: string;
+  /** The owning plot's water Paybill settings. */
+  plotWaterPaybillBusinessNo: string;
+  plotWaterPaybillAccountNo: string;
 }
 
 export interface WaterAgencyContact {
@@ -100,6 +109,14 @@ function agencyLabel(agency: WaterAgencyContact): string {
     : agency.name;
 }
 
+const PAYBILL_SOURCE_LABELS: Record<string, string> = {
+  tenant: "unit override",
+  plot: "plot default",
+  agency: "agency paybill",
+  unit: "unit number fallback",
+  none: "not set",
+};
+
 function parseAmount(value: string): number {
   const cleaned = (value ?? "").replace(/[^0-9.]/g, "");
   const parsed = Number(cleaned);
@@ -161,12 +178,15 @@ export function WaterBillingModal({
   onClose,
   onSaved,
   onToast,
+  canEditPlotPaybill = true,
 }: {
   tenant: WaterTenantSummary;
   agency: WaterAgencyContact;
   onClose: () => void;
   onSaved?: () => void | Promise<void>;
   onToast: ToastFn;
+  /** Plot-level Paybill edits are admin-only; unit overrides are not. */
+  canEditPlotPaybill?: boolean;
 }) {
   const [currentBill, setCurrentBill] = useState(String(tenant.currentWaterBill || 0));
   const [arrears, setArrears] = useState(String(tenant.waterArrears || 0));
@@ -178,10 +198,42 @@ export function WaterBillingModal({
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState<"whatsapp" | "copied" | null>(null);
   const [windowInfo, setWindowInfo] = useState<WindowStateResponse | null>(null);
+  // Live Paybill values: editable in place so the agent can tweak the account
+  // before copying or sending, without leaving the drawer.
+  const [businessNo, setBusinessNo] = useState(tenant.plotWaterPaybillBusinessNo || "");
+  const [plotAccountNo, setPlotAccountNo] = useState(
+    tenant.plotWaterPaybillAccountNo || ""
+  );
+  const [tenantAccountNo, setTenantAccountNo] = useState(tenant.waterAccountNo || "");
+  const [editingPaybill, setEditingPaybill] = useState(false);
+  const [savingPaybill, setSavingPaybill] = useState(false);
 
   const currentBillValue = parseAmount(currentBill);
   const arrearsValue = parseAmount(arrears);
   const total = waterTotalDue(currentBillValue, arrearsValue);
+
+  const paybill = useMemo(
+    () =>
+      resolveWaterPaybill({
+        plotBusinessNo: businessNo || agency.paybillNumber,
+        plotAccountNo,
+        tenantAccountNo,
+        fallbackAccountLabel: tenant.unitNumber || tenant.fullName,
+      }),
+    [
+      businessNo,
+      plotAccountNo,
+      tenantAccountNo,
+      agency.paybillNumber,
+      tenant.unitNumber,
+      tenant.fullName,
+    ]
+  );
+
+  const paybillDirty =
+    (businessNo || "").trim() !== (tenant.plotWaterPaybillBusinessNo || "").trim() ||
+    (plotAccountNo || "").trim() !== (tenant.plotWaterPaybillAccountNo || "").trim() ||
+    (tenantAccountNo || "").trim() !== (tenant.waterAccountNo || "").trim();
 
   const message = useMemo(
     () =>
@@ -194,6 +246,9 @@ export function WaterBillingModal({
         currentBill: currentBillValue,
         arrears: arrearsValue,
         dueDate,
+        paybillBusinessNo: businessNo,
+        paybillAccountNo: plotAccountNo,
+        tenantAccountNo,
         paybillNumber: agency.paybillNumber,
         agencyName: agency.name,
         agencyPhone: agency.phone,
@@ -207,6 +262,9 @@ export function WaterBillingModal({
       currentBillValue,
       arrearsValue,
       dueDate,
+      businessNo,
+      plotAccountNo,
+      tenantAccountNo,
       agency.paybillNumber,
       agency.name,
       agency.phone,
@@ -238,6 +296,84 @@ export function WaterBillingModal({
     if (onSaved) await onSaved();
   }, [onSaved]);
 
+  /** Saves the tenant account override and/or the plot's Paybill defaults. */
+  const persistPaybillEdits = useCallback(async (): Promise<boolean> => {
+    setSavingPaybill(true);
+    try {
+      const tenantAccountChanged =
+        (tenantAccountNo || "").trim() !== (tenant.waterAccountNo || "").trim();
+      const plotChanged =
+        (businessNo || "").trim() !==
+          (tenant.plotWaterPaybillBusinessNo || "").trim() ||
+        (plotAccountNo || "").trim() !==
+          (tenant.plotWaterPaybillAccountNo || "").trim();
+
+      if (tenantAccountChanged) {
+        const response = await fetch(
+          `/api/tenants/${encodeURIComponent(tenant.id)}/water-balance`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ waterAccountNo: tenantAccountNo }),
+          }
+        );
+        if (!response.ok) {
+          const data = (await response.json().catch(() => ({}))) as { error?: string };
+          onToast("error", data.error || "Could not save the tenant water account.");
+          return false;
+        }
+      }
+
+      if (plotChanged && canEditPlotPaybill) {
+        const response = await fetch(
+          `/api/properties/${encodeURIComponent(tenant.plotId)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              waterPaybillBusinessNo: businessNo,
+              waterPaybillAccountNo: plotAccountNo,
+            }),
+          }
+        );
+        if (!response.ok) {
+          const data = (await response.json().catch(() => ({}))) as { error?: string };
+          onToast("error", data.error || "Could not save the water Paybill settings.");
+          return false;
+        }
+      }
+
+      onToast(
+        "success",
+        `Water Paybill saved — business ${paybill.businessNo || "—"} / account ${
+          paybill.accountNo || "—"
+        }.`
+      );
+      setEditingPaybill(false);
+      if (onSaved) await onSaved();
+      return true;
+    } catch {
+      onToast("error", "Network error while saving the water Paybill.");
+      return false;
+    } finally {
+      setSavingPaybill(false);
+    }
+  }, [
+    tenant.id,
+    tenant.plotId,
+    tenant.waterAccountNo,
+    tenant.plotWaterPaybillBusinessNo,
+    tenant.plotWaterPaybillAccountNo,
+    tenantAccountNo,
+    businessNo,
+    plotAccountNo,
+    canEditPlotPaybill,
+    paybill.businessNo,
+    paybill.accountNo,
+    onToast,
+    onSaved,
+  ]);
+
   const saveBalances = useCallback(async () => {
     setSaving(true);
     try {
@@ -250,6 +386,7 @@ export function WaterBillingModal({
             currentWaterBill: currentBillValue,
             waterArrears: arrearsValue,
             billingMonth,
+            waterAccountNo: tenantAccountNo,
           }),
         }
       );
@@ -278,6 +415,7 @@ export function WaterBillingModal({
     currentBillValue,
     arrearsValue,
     billingMonth,
+    tenantAccountNo,
     total,
     onToast,
     refreshWorkspace,
@@ -285,6 +423,8 @@ export function WaterBillingModal({
 
   const dispatchReminder = useCallback(
     async (channel: "whatsapp" | "copied") => {
+      // Never send a reminder whose Paybill differs from the saved settings.
+      if (paybillDirty && !(await persistPaybillEdits())) return;
       setSending(channel);
       try {
         const response = await fetch("/api/water-reminders", {
@@ -356,6 +496,8 @@ export function WaterBillingModal({
       dueDate,
       currentBillValue,
       arrearsValue,
+      paybillDirty,
+      persistPaybillEdits,
       onToast,
       refreshWorkspace,
     ]
@@ -489,6 +631,103 @@ export function WaterBillingModal({
               </div>
             </div>
 
+            {/* Paybill the tenant will actually pay into */}
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1 text-[10px] font-bold tracking-wide text-sky-800 uppercase">
+                    <CreditCard className="h-3 w-3" />
+                    Water Paybill
+                  </p>
+                  <p className="font-numeric mt-0.5 text-xs font-extrabold text-slate-900">
+                    Business {paybill.businessNo || "—"} · Account{" "}
+                    {paybill.accountNo || "—"}
+                  </p>
+                  <p className="text-[10px] text-slate-500">
+                    Business: {PAYBILL_SOURCE_LABELS[paybill.businessSource] ?? "—"} ·
+                    Account: {PAYBILL_SOURCE_LABELS[paybill.accountSource] ?? "—"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingPaybill((value) => !value)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-sky-200 bg-white px-2 py-1 text-[10px] font-bold text-sky-900 hover:bg-sky-100"
+                >
+                  <Pencil className="h-3 w-3" />
+                  {editingPaybill ? "Close" : "Edit Account / Paybill"}
+                </button>
+              </div>
+
+              {editingPaybill && (
+                <div className="mt-2 space-y-2">
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <label className="block">
+                      <span className="text-[9px] font-bold tracking-wide text-slate-500 uppercase">
+                        Tenant account override
+                      </span>
+                      <input
+                        value={tenantAccountNo}
+                        onChange={(event) =>
+                          setTenantAccountNo(event.target.value.slice(0, 100))
+                        }
+                        placeholder="blank = plot default"
+                        className="font-numeric mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-bold text-slate-900 focus:border-sky-500 focus:outline-none"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[9px] font-bold tracking-wide text-slate-500 uppercase">
+                        Plot business no
+                      </span>
+                      <input
+                        value={businessNo}
+                        onChange={(event) =>
+                          setBusinessNo(event.target.value.slice(0, 50))
+                        }
+                        placeholder={agency.paybillNumber || "522533"}
+                        disabled={!canEditPlotPaybill}
+                        inputMode="numeric"
+                        className="font-numeric mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-bold text-slate-900 focus:border-sky-500 focus:outline-none"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[9px] font-bold tracking-wide text-slate-500 uppercase">
+                        Plot default account
+                      </span>
+                      <input
+                        value={plotAccountNo}
+                        onChange={(event) =>
+                          setPlotAccountNo(event.target.value.slice(0, 100))
+                        }
+                        placeholder="tenant unit if blank"
+                        disabled={!canEditPlotPaybill}
+                        className="font-numeric mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-bold text-slate-900 focus:border-sky-500 focus:outline-none"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[10px] text-slate-500">
+                      {canEditPlotPaybill
+                        ? "Saved to the plot's Paybill settings (and this unit's account). Sending saves automatically."
+                        : "Only the agency admin can change the plot Paybill; the unit account override above is yours to edit. Sending saves automatically."}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void persistPaybillEdits()}
+                      disabled={savingPaybill || !paybillDirty}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#064E3B] px-2.5 py-1 text-[10px] font-bold text-white hover:bg-[#047857] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {savingPaybill ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Save className="h-3 w-3" />
+                      )}
+                      Save Paybill
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-600">
               {channelHint}
               {windowInfo?.expiresAt && windowInfo.withinWindow && (
@@ -578,7 +817,12 @@ export function BulkWaterRemindersPanel({
   onChanged,
 }: {
   tenants: WaterTenantSummary[];
-  plots: { id: string; name: string }[];
+  plots: {
+    id: string;
+    name: string;
+    waterPaybillBusinessNo?: string;
+    waterPaybillAccountNo?: string;
+  }[];
   agency: WaterAgencyContact;
   onToast: ToastFn;
   onChanged?: () => void | Promise<void>;
@@ -739,8 +983,19 @@ export function BulkWaterRemindersPanel({
             Send to {candidates.length} tenant(s) — {selectedPlotName}
           </button>
           <p className="text-[11px] text-slate-500">
-            Each message follows the 24-hour window rule: free-form text inside it,
-            approved template outside it.
+            Paybill:{" "}
+            <span className="font-numeric font-bold text-slate-700">
+              {(plots.find((plot) => plot.id === plotId)?.waterPaybillBusinessNo ||
+                agency.paybillNumber ||
+                "522533")}
+            </span>{" "}
+            · Account:{" "}
+            <span className="font-numeric font-bold text-slate-700">
+              {plots.find((plot) => plot.id === plotId)?.waterPaybillAccountNo ||
+                "each tenant's own / unit number"}
+            </span>
+            . Each message follows the 24-hour window rule: free-form text inside
+            it, approved template outside it.
           </p>
         </div>
       </div>

@@ -12,6 +12,7 @@ import {
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 import { writeAuditLog } from "@/lib/audit";
 import { phoneForStorage } from "@/lib/phone";
+import { normalizePaybillValue } from "@/lib/water-billing";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,10 @@ const updatePlotSchema = z.object({
   commissionRate: z.coerce.number().min(0).max(100).optional(),
   totalUnits: z.coerce.number().int().min(0).max(5000).optional(),
   notes: z.string().trim().max(1000).optional(),
+  /** Water Paybill business number for this property ("properties" = plots). */
+  waterPaybillBusinessNo: z.string().trim().max(50).optional(),
+  /** Default water account number for the property; tenants may override. */
+  waterPaybillAccountNo: z.string().trim().max(100).optional(),
 });
 
 export async function PATCH(
@@ -77,6 +82,22 @@ export async function PATCH(
           ...(parsed.data.caretakerPhone !== undefined
             ? { caretakerPhone: phoneForStorage(parsed.data.caretakerPhone) }
             : {}),
+          ...(parsed.data.waterPaybillBusinessNo !== undefined
+            ? {
+                waterPaybillBusinessNo: normalizePaybillValue(
+                  parsed.data.waterPaybillBusinessNo,
+                  50
+                ),
+              }
+            : {}),
+          ...(parsed.data.waterPaybillAccountNo !== undefined
+            ? {
+                waterPaybillAccountNo: normalizePaybillValue(
+                  parsed.data.waterPaybillAccountNo,
+                  100
+                ),
+              }
+            : {}),
           updatedAt: new Date(),
         })
         .where(eq(plots.id, id))
@@ -86,29 +107,47 @@ export async function PATCH(
         Number(existing.commissionRate) !== Number(row.commissionRate);
       const caretakerChanged =
         (existing.caretakerName || "") !== (row.caretakerName || "");
+      const waterPaybillChanged =
+        (existing.waterPaybillBusinessNo || "") !==
+          (row.waterPaybillBusinessNo || "") ||
+        (existing.waterPaybillAccountNo || "") !==
+          (row.waterPaybillAccountNo || "");
+      const nameChanged = (existing.name || "") !== (row.name || "");
+      const touchedOnlyWaterPaybill =
+        waterPaybillChanged && !commissionChanged && !caretakerChanged && !nameChanged;
 
       await writeAuditLog({
         agencyId: existing.agencyId,
         actor,
-        action: commissionChanged ? "plot_commission_changed" : "plot_updated",
+        action: commissionChanged
+          ? "plot_commission_changed"
+          : touchedOnlyWaterPaybill
+          ? "plot_water_paybill_updated"
+          : "plot_updated",
         entityType: "plot",
         entityId: row.id,
         summary: commissionChanged
           ? `Commission on "${row.name}" changed from ${existing.commissionRate}% to ${row.commissionRate}% (landlord ${row.landlordName}).`
+          : touchedOnlyWaterPaybill
+          ? `Water Paybill on "${row.name}" set to business ${row.waterPaybillBusinessNo || "—"} / account ${row.waterPaybillAccountNo || "—"}.`
           : `Updated plot "${row.name}" (Landlord: ${row.landlordName}, Caretaker: ${row.caretakerName || "None"}, Commission: ${row.commissionRate}%).`,
         before: {
           commissionRate: existing.commissionRate,
           caretakerName: existing.caretakerName,
           landlordPhone: existing.landlordPhone,
           caretakerPhone: existing.caretakerPhone,
+          waterPaybillBusinessNo: existing.waterPaybillBusinessNo,
+          waterPaybillAccountNo: existing.waterPaybillAccountNo,
         },
         after: {
           commissionRate: row.commissionRate,
           caretakerName: row.caretakerName,
           landlordPhone: row.landlordPhone,
           caretakerPhone: row.caretakerPhone,
+          waterPaybillBusinessNo: row.waterPaybillBusinessNo,
+          waterPaybillAccountNo: row.waterPaybillAccountNo,
         },
-        metadata: { commissionChanged, caretakerChanged },
+        metadata: { commissionChanged, caretakerChanged, waterPaybillChanged },
       });
 
       return { plot: row, status: 200 as const };

@@ -154,6 +154,39 @@ figures were ambiguous.
 | PATCH | `/api/tenants/[id]/water-balance` | Enter the month's bill and carried-forward arrears (admin/caretaker) |
 | GET | `/api/whatsapp/window?tenantId=` | Which channel the next message will use |
 
+### Water Paybill routing
+
+Water is usually billed by the water company, not the landlord, so each property
+carries its own Paybill instead of inheriting the rent Paybill:
+
+| Column | Meaning |
+| --- | --- |
+| `plots.water_paybill_business_no` | Paybill business number tenants pay water into (e.g. ELDOWAS) |
+| `plots.water_paybill_account_no` | Default water account for the property |
+| `tenants.water_account_no` | Optional per-unit override (own meter / own account) |
+
+Resolution (`src/lib/water-billing.ts → resolveWaterPaybill`):
+
+| Value | Order |
+| --- | --- |
+| Business number | plot → agency `paybill_number` → `—` |
+| Account number | tenant override → plot default → unit number |
+
+So a reminder is never sent without an account, and a tenant with its own meter
+always pays into that account. Both numbers are editable from the UI (property
+card → *Water Paybill*, the *Water Bills & Arrears* header, or the tenant drawer
+via *Edit Account / Paybill*), and sending a reminder persists any pending edit
+first so the register always matches what the tenant was told.
+
+| Method | Route | Notes |
+| --- | --- | --- |
+| PATCH | `/api/plots/[id]` | Real handler — accepts `waterPaybillBusinessNo`, `waterPaybillAccountNo` (admin) |
+| PATCH | `/api/properties/[id]` | Alias for the same handler, for property-centric clients |
+
+`WHATSAPP_TEMPLATE_WATER_REMINDER_PAYBILL_VARS=true` appends `{{6}}` (business
+number) and `{{7}}` (account number) to the template payload — only set it once
+the approved template actually declares those variables.
+
 ## WhatsApp 24-hour window
 
 Meta accepts free-form text only for 24 hours after the tenant's last inbound

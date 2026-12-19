@@ -96,6 +96,10 @@ export interface PlotSummary {
   commissionRate: number;
   totalUnits: number;
   notes: string;
+  /** Water Paybill business number configured for this property. */
+  waterPaybillBusinessNo: string;
+  /** Default water account for the property (tenants may override). */
+  waterPaybillAccountNo: string;
   activeTenants: number;
   totalTenants: number;
   expectedRent: number;
@@ -155,6 +159,11 @@ export interface TenantLedgerItem {
   waterTotalDue: number;
   /** `YYYY-MM` of the bill held in currentWaterBill. */
   waterBillingMonth: string;
+  /** Unit-level water account override; blank = use the plot default. */
+  waterAccountNo: string;
+  /** The owning plot's water Paybill settings (for the reminder preview). */
+  plotWaterPaybillBusinessNo: string;
+  plotWaterPaybillAccountNo: string;
 }
 
 export interface PaymentItem {

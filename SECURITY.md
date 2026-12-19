@@ -165,6 +165,13 @@ audited as `water_reminder_sent` / `water_reminders_bulk_sent`. Clearing an
 account marks every outstanding reminder `settled`, so an arrears list cannot go
 stale after payment.
 
+**Payment routing is data, not code.** Water Paybill numbers live on the plot and
+per-unit accounts live on the tenant; only an admin may change them
+(`plot_water_paybill_updated`), a caretaker may edit balances and the unit
+account for their own plots (`tenant_water_balance_updated`), and every reminder
+records the resolved business/account in its audit metadata so a payment dispute
+can be traced to the exact account the tenant was told to use.
+
 ## 5. Known limitations (tracked, not fixed here)
 
 1. **Money is `DOUBLE PRECISION`.** Float arithmetic can drift by cents; a move to
@@ -300,6 +307,27 @@ curl -s -b /tmp/cj -X POST -H 'Content-Type: application/json' \
   -d '{"mode":"single","reminderType":"unsettled_arrears","tenantId":"<TENANT_ID>","deliveryChannel":"copied"}' \
   "$BASE/api/water-reminders" | head -c 400
 curl -s -b /tmp/cj "$BASE/api/water-reminders?limit=5" | head -c 300
+
+# 18. Water Paybill settings: admin only, audited, and reflected in reminders
+curl -s -b /tmp/cj -X PATCH -H 'Content-Type: application/json' \
+  -d '{"waterPaybillBusinessNo":"888111","waterPaybillAccountNo":"CHINESE-PLOT"}' \
+  "$BASE/api/properties/<PLOT_ID>" | head -c 300
+curl -s -b /tmp/ck -X PATCH -H 'Content-Type: application/json' \
+  -d '{"waterPaybillBusinessNo":"888111"}' -o /dev/null -w '%{http_code}\n' \
+  "$BASE/api/plots/<PLOT_ID>"              # caretaker → 403
+curl -s -b /tmp/cj "$BASE/api/audit-logs?action=plot_water_paybill_updated&limit=5"
+
+# 19. Per-unit water account override, then a reminder that uses it
+curl -s -b /tmp/cj -X PATCH -H 'Content-Type: application/json' \
+  -d '{"waterAccountNo":"ELD/998877"}' \
+  "$BASE/api/tenants/<TENANT_ID>/water-balance" | head -c 300
+curl -s -b /tmp/cj -X POST -H 'Content-Type: application/json' \
+  -d '{"mode":"single","reminderType":"unsettled_arrears","tenantId":"<TENANT_ID>","deliveryChannel":"copied"}' \
+  "$BASE/api/water-reminders" | grep -o 'Paybill Business No[^"]*' | head -2
+
+# 20. Clearing the override falls back to the plot default
+curl -s -b /tmp/cj -X PATCH -H 'Content-Type: application/json' \
+  -d '{"waterAccountNo":""}' "$BASE/api/tenants/<TENANT_ID>/water-balance" | head -c 300
 ```
 
 ### UI checks

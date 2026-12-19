@@ -792,6 +792,11 @@ async function runSchemaMigrations(): Promise<void> {
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_arrears NUMERIC(12,2) NOT NULL DEFAULT 0`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS current_water_bill NUMERIC(12,2) NOT NULL DEFAULT 0`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_billing_month TEXT NOT NULL DEFAULT ''`,
+      // Per-unit water account (own meter); blank = use the plot's default
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_account_no TEXT NOT NULL DEFAULT ''`,
+      // Water Paybill settings per property (plot)
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS water_paybill_business_no TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS water_paybill_account_no TEXT NOT NULL DEFAULT ''`,
       // Payments deduplication, bank verification & automated WhatsApp receipt status columns
       `ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL DEFAULT 'M-Pesa'`,
       `ALTER TABLE payments ADD COLUMN IF NOT EXISTS raw_message_hash TEXT NOT NULL DEFAULT ''`,

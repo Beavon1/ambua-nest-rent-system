@@ -456,6 +456,9 @@ export async function getWorkspacePayload(
           waterTotalDue:
             (Number(t.currentWaterBill) || 0) + (Number(t.waterArrears) || 0),
           waterBillingMonth: t.waterBillingMonth,
+          waterAccountNo: t.waterAccountNo,
+          plotWaterPaybillBusinessNo: plot?.waterPaybillBusinessNo ?? "",
+          plotWaterPaybillAccountNo: plot?.waterPaybillAccountNo ?? "",
         };
       })
       .sort((a, b) => {
@@ -509,6 +512,8 @@ export async function getWorkspacePayload(
         commissionRate,
         totalUnits: Math.max(plot.totalUnits, activeTenantsList.length),
         notes: plot.notes,
+        waterPaybillBusinessNo: plot.waterPaybillBusinessNo || "",
+        waterPaybillAccountNo: plot.waterPaybillAccountNo || "",
         activeTenants: activeTenantsList.length,
         totalTenants: plotTenants.length,
         expectedRent,

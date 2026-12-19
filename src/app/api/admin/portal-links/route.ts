@@ -85,20 +85,15 @@ export async function GET(request: NextRequest) {
       .orderBy(desc(portalAccessLinks.createdAt))
       .limit(200);
 
-    const plotIds = Array.from(
-      new Set(
-        links.flatMap((link) =>
-          link.role === "landlord" ? parsePlotIds(link.plotIdsJson) : [link.plotId]
-        ).filter(Boolean)
-      )
-    );
-
-    const plotRows = plotIds.length
-      ? await db
-          .select({ id: plots.id, name: plots.name, code: plots.code })
-          .from(plots)
-          .where(and(eq(plots.agencyId, actor.agencyId), inArray(plots.id, plotIds)))
-      : [];
+    // Every plot of the active agency, not just the ones that already have a
+    // link: the "generate link" form needs the full pick-list, so a workspace
+    // with zero links must still get its plots back (otherwise both the
+    // caretaker <select> and the landlord checkboxes render empty).
+    const plotRows = await db
+      .select({ id: plots.id, name: plots.name, code: plots.code })
+      .from(plots)
+      .where(eq(plots.agencyId, actor.agencyId))
+      .orderBy(plots.name);
 
     const plotNameById = new Map(plotRows.map((plot) => [plot.id, plot.name]));
 

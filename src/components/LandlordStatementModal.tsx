@@ -19,6 +19,7 @@ import {
   formatKES,
   formatKESDecimal,
   formatPeriodLabel,
+  formatPlotName,
   formatShortDate,
   getTodayISO,
 } from "@/lib/format";
@@ -160,7 +161,7 @@ function LandlordStatementModalInner({
                 Stamped Landlord Remittance Statement
               </h2>
               <p className="text-[11px] text-slate-500">
-                {plot.name} · {formatPeriodLabel(billingPeriod)}
+                {formatPlotName(plot.name)} · {formatPeriodLabel(billingPeriod)}
               </p>
             </div>
           </div>
@@ -333,8 +334,11 @@ function LandlordStatementModalInner({
                   {agency.address} · {agency.phone}
                 </p>
                 <p className="text-xs text-slate-500">
+                  {agency.email || "eldorethousefinder.helpdesk@gmail.com"}
+                </p>
+                <p className="text-xs text-slate-500">
                   Paybill:{" "}
-                  <span className="font-numeric font-semibold">
+                  <span className="num font-semibold">
                     {agency.paybillNumber}
                   </span>
                 </p>
@@ -350,10 +354,16 @@ function LandlordStatementModalInner({
                 {formatPeriodLabel(billingPeriod)}
               </p>
               <p className="text-xs text-slate-600">
-                Property: <strong>{plot.name}</strong> ({plot.code || "Plot"})
+                Property: <strong>{formatPlotName(plot.name)}</strong> ({plot.code || "Plot"})
               </p>
               <p className="text-xs text-slate-600">
                 Landlord: <strong>{plot.landlordName}</strong>
+              </p>
+              <p className="num mt-1 text-[11px] text-slate-500">
+                Ref: STA-{(plot.code || plot.id || "PLOT").toString().replace(/[^A-Za-z0-9]/g, "").toUpperCase()}-{billingPeriod.replace("-", "")}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Issued: {formatShortDate(getTodayISO())}
               </p>
             </div>
           </div>
@@ -391,39 +401,78 @@ function LandlordStatementModalInner({
             </div>
           )}
 
-          {/* Summary Boxes */}
+          {/* Portfolio totals for the period */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+            <div className="rounded-xl border border-hairline bg-group/60 p-3.5">
               <p className="text-[11px] font-semibold text-slate-500 uppercase">
                 Expected Rent
               </p>
-              <p className="font-numeric mt-1 text-base font-bold text-slate-900">
+              <p className="num mt-1 text-base font-bold text-slate-900">
                 {formatKES(plot.expectedRent, agency.currency)}
               </p>
             </div>
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
-              <p className="text-[11px] font-semibold text-emerald-800 uppercase">
+            <div className="rounded-xl border border-hairline bg-collected-soft/70 p-3.5">
+              <p className="text-[11px] font-semibold text-collected uppercase">
                 Gross Collected
               </p>
-              <p className="font-numeric mt-1 text-base font-bold text-emerald-900">
+              <p className="num mt-1 text-base font-bold text-forest">
                 {formatKES(plot.collectedRent, agency.currency)}
               </p>
             </div>
-            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
-              <p className="text-[11px] font-semibold text-amber-800 uppercase">
-                Mgmt Fee ({plot.commissionRate}%)
+            <div className="rounded-xl border border-hairline bg-card p-3.5">
+              <p className="text-[11px] font-semibold text-slate-500 uppercase">
+                Arrears Pending
               </p>
-              <p className="font-numeric mt-1 text-base font-bold text-amber-900">
-                - {formatKESDecimal(plot.commissionAmount, agency.currency)}
+              <p className="num mt-1 text-base font-bold text-arrears">
+                {formatKES(plot.balanceArrears, agency.currency)}
               </p>
             </div>
-            <div className="rounded-xl border-2 border-emerald-900 bg-emerald-950 p-3.5 text-white">
-              <p className="text-[11px] font-semibold text-emerald-200 uppercase">
-                Net Landlord Payout
+            <div className="rounded-xl border border-hairline bg-card p-3.5">
+              <p className="text-[11px] font-semibold text-slate-500 uppercase">
+                Collection Rate
               </p>
-              <p className="font-numeric mt-1 text-base font-bold">
-                {formatKESDecimal(plot.netLandlordPayable, agency.currency)}
+              <p className="num mt-1 text-base font-bold text-forest">
+                {plot.expectedRent > 0
+                  ? Math.round((plot.collectedRent / plot.expectedRent) * 100)
+                  : 0}
+                %
               </p>
+            </div>
+          </div>
+
+          {/* Commission vs. Net Landlord Payout */}
+          <div className="overflow-hidden rounded-xl border-2 border-forest">
+            <div className="flex items-center justify-between border-b border-hairline bg-forest px-4 py-2">
+              <p className="text-[11px] font-bold tracking-wider text-white uppercase">
+                Commission vs. Net Landlord Payout
+              </p>
+              <p className="num text-[11px] font-bold text-emerald-200">
+                {formatPeriodLabel(billingPeriod)}
+              </p>
+            </div>
+            <div className="grid grid-cols-1 divide-y divide-hairline sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+              <div className="p-4">
+                <p className="text-[11px] font-semibold text-gold uppercase">
+                  Management Commission ({plot.commissionRate}%)
+                </p>
+                <p className="num mt-1 text-lg font-bold text-gold">
+                  - {formatKESDecimal(plot.commissionAmount, agency.currency)}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Charged on gross collected rent
+                </p>
+              </div>
+              <div className="bg-forest/5 p-4">
+                <p className="text-[11px] font-semibold text-forest uppercase">
+                  Net Landlord Payout
+                </p>
+                <p className="num mt-1 text-lg font-extrabold text-forest">
+                  {formatKESDecimal(plot.netLandlordPayable, agency.currency)}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Payable to {plot.landlordName}
+                </p>
+              </div>
             </div>
           </div>
 

@@ -28,7 +28,7 @@ import {
   noticeCountdown,
   statusLabel,
 } from "@/lib/evictions";
-import { formatKES, getTodayISO } from "@/lib/format";
+import { formatKES, formatPlotName, getTodayISO } from "@/lib/format";
 import { copyTextToClipboard } from "./WaterBillingQuickActions";
 
 export interface EvictionTenantOption {
@@ -399,7 +399,7 @@ export function EvictionNoticesTab({
                 <option value="">Select a tenant…</option>
                 {tenants.map((item) => (
                   <option key={item.id} value={item.id}>
-                    {item.unitNumber} — {item.fullName} ({item.plotName})
+                    {item.unitNumber} — {item.fullName} ({formatPlotName(item.plotName)})
                   </option>
                 ))}
               </select>
@@ -412,7 +412,7 @@ export function EvictionNoticesTab({
                     Unit / Property
                   </span>
                   <span className="font-semibold text-slate-800">
-                    {tenant.unitNumber} · {tenant.plotName}
+                    {tenant.unitNumber} · {formatPlotName(tenant.plotName)}
                   </span>
                 </div>
                 <div>
@@ -698,7 +698,7 @@ export function EvictionNoticesTab({
                           {notice.tenantName}
                         </span>
                         <span className="font-numeric text-[11px] text-slate-500">
-                          Unit {notice.unitNumber} · {notice.plotName}
+                          Unit {notice.unitNumber} · {formatPlotName(notice.plotName)}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-slate-600">

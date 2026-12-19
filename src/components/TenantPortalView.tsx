@@ -23,6 +23,7 @@ import {
   buildWhatsAppLink,
   formatKES,
   formatPeriodLabel,
+  formatPlotName,
   formatShortDate,
   generateReceiptNumber,
 } from "@/lib/format";
@@ -125,7 +126,7 @@ export function TenantPortalView({
               Welcome, {tenant.fullName}
             </h2>
             <p className="text-xs text-emerald-100/90">
-              {tenant.plotName} · Unit{" "}
+              {formatPlotName(tenant.plotName)} · Unit{" "}
               <strong className="font-numeric">{tenant.unitNumber}</strong> ·{" "}
               {formatPeriodLabel(billingPeriod)}
             </p>
@@ -152,17 +153,21 @@ export function TenantPortalView({
 
       {/* Balance + Paybill Instructions Grid */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+        <div
+          className={`rounded-2xl border border-hairline border-t-4 bg-card p-5 shadow-card lg:col-span-2 ${
+            tenant.balanceForPeriod > 0 ? "border-t-arrears" : "border-t-collected"
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-bold text-slate-500 uppercase">
                 Rent Account — {formatPeriodLabel(billingPeriod)}
               </p>
               <p
-                className={`font-numeric mt-1 text-3xl font-extrabold ${
+                className={`num mt-1 text-3xl font-extrabold ${
                   tenant.balanceForPeriod > 0
-                    ? "text-red-600"
-                    : "text-emerald-700"
+                    ? "text-arrears"
+                    : "text-collected"
                 }`}
               >
                 {tenant.balanceForPeriod > 0
@@ -174,24 +179,24 @@ export function TenantPortalView({
               </p>
             </div>
             {tenant.balanceForPeriod <= 0 ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-collected-soft px-3 py-1.5 text-xs font-bold text-collected">
+                <CheckCircle2 className="h-4 w-4" />
                 Account Up to Date
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900">
-                <AlertCircle className="h-4 w-4 text-amber-600" />
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-arrears-soft px-3 py-1.5 text-xs font-bold text-arrears">
+                <AlertCircle className="h-4 w-4" />
                 Balance Pending
               </span>
             )}
           </div>
 
-          <div className="mt-5 grid grid-cols-3 gap-3 rounded-xl bg-slate-50 p-3.5 text-xs">
+          <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl bg-group p-3.5 text-xs sm:gap-3">
             <div>
               <p className="text-[10px] font-semibold text-slate-500 uppercase">
                 Monthly Rent
               </p>
-              <p className="font-numeric mt-0.5 text-sm font-bold text-slate-900">
+              <p className="num mt-0.5 text-sm font-bold text-slate-900">
                 {formatKES(tenant.monthlyRent, workspace.agency.currency)}
               </p>
             </div>
@@ -199,19 +204,31 @@ export function TenantPortalView({
               <p className="text-[10px] font-semibold text-slate-500 uppercase">
                 Paid This Month
               </p>
-              <p className="font-numeric mt-0.5 text-sm font-bold text-emerald-700">
+              <p className="num mt-0.5 text-sm font-bold text-collected">
                 {formatKES(tenant.paidForPeriod, workspace.agency.currency)}
               </p>
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-[10px] font-semibold text-slate-500 uppercase">
                 Latest M-Pesa Ref
               </p>
-              <p className="font-numeric mt-0.5 text-sm font-bold text-slate-800">
+              <p className="num mt-0.5 truncate text-sm font-bold text-forest">
                 {tenant.lastMpesaCode || "—"}
               </p>
             </div>
           </div>
+
+          {/* Direct route to the stamped receipt for the latest payment */}
+          {tenant.lastMpesaCode && tenantPayments.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenReceipt(tenantPayments[0], tenant)}
+              className="tap-target mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-hairline bg-card px-4 py-2.5 text-xs font-bold text-forest transition hover:bg-group sm:w-auto"
+            >
+              <Receipt className="h-3.5 w-3.5" />
+              View / Print Latest Receipt ({tenant.lastMpesaCode})
+            </button>
+          )}
 
           {workspace.agency.receiptThankYouNote && tenant.paidForPeriod > 0 && (
             <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-950">
@@ -221,7 +238,7 @@ export function TenantPortalView({
           )}
         </div>
 
-        <div className="flex flex-col justify-between rounded-2xl border border-emerald-200 bg-emerald-50/40 p-5 shadow-xs">
+        <div className="flex flex-col justify-between rounded-2xl border border-hairline bg-collected-soft/60 p-5 shadow-card">
           <div>
             <p className="text-xs font-extrabold tracking-wide text-emerald-900 uppercase">
               M-Pesa Payment Details
@@ -246,7 +263,7 @@ export function TenantPortalView({
             <button
               type="button"
               onClick={() => void copyPaybillDetails()}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-50"
+              className="tap-target inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-hairline bg-card px-3 py-2 text-xs font-bold text-forest hover:bg-group"
             >
               {copiedPaybill ? (
                 <>
@@ -263,7 +280,7 @@ export function TenantPortalView({
             <div className="grid grid-cols-2 gap-2">
               <a
                 href={`tel:${workspace.agency.phone.replace(/\s+/g, "")}`}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                className="tap-target inline-flex items-center justify-center gap-1.5 rounded-xl bg-forest px-3 py-2 text-xs font-bold text-white hover:bg-accent"
               >
                 <Phone className="h-3.5 w-3.5" />
                 Call Office
@@ -275,7 +292,7 @@ export function TenantPortalView({
                 )}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                className="tap-target inline-flex items-center justify-center gap-1.5 rounded-xl bg-collected px-3 py-2 text-xs font-bold text-white hover:bg-accent"
               >
                 <MessageSquare className="h-3.5 w-3.5" />
                 WhatsApp

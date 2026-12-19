@@ -47,6 +47,8 @@ import {
   Gavel,
   Droplets,
   Link2,
+  ChevronDown,
+  DoorOpen,
 } from "lucide-react";
 import type {
   Agency,
@@ -65,6 +67,8 @@ import {
   formatKES,
   formatKESDecimal,
   formatPeriodLabel,
+  formatPhoneDisplay,
+  formatPlotName,
   formatShortDate,
   getCurrentPeriod,
   shiftPeriod,
@@ -210,6 +214,7 @@ export function AmbuaDashboard({
     string | null
   >(null);
   const [statementPlot, setStatementPlot] = useState<PlotSummary | null>(null);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [receiptPayment, setReceiptPayment] = useState<PaymentItem | null>(
     null
   );
@@ -1254,6 +1259,17 @@ export function AmbuaDashboard({
     },
   ];
 
+  /**
+   * Sidebar grouping. Keeps the 21 console tabs readable by giving them a
+   * hierarchy instead of one flat list.
+   */
+  const navSections: { label: string; ids: ActiveTab[] }[] = [
+    { label: "Operations", ids: ["overview", "plots", "tenants", "agreements", "inspections"] },
+    { label: "Payments & Arrears", ids: ["payments", "review", "water", "reminders", "bank"] },
+    { label: "Notices & Field", ids: ["notices", "evictions", "letters"] },
+    { label: "Agency & System", ids: ["ai", "audit", "backup", "portallinks", "settings"] },
+  ];
+
   const renderStatusPill = (status: TenantLedgerItem["paymentStatus"]) => {
     switch (status) {
       case "paid":
@@ -1385,9 +1401,9 @@ export function AmbuaDashboard({
 
   return (
     <>
-      <div className="app-shell-root min-h-screen bg-[#F8FAFC] pb-20 lg:flex lg:pb-0">
+      <div className="app-shell-root min-h-screen bg-canvas pb-20 lg:flex lg:pb-0">
         {/* Desktop Left Sidebar */}
-        <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-slate-200/90 bg-[#064E3B] text-white lg:sticky lg:top-0 lg:flex lg:h-screen">
+        <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-slate-200/90 bg-forest text-white lg:sticky lg:top-0 lg:flex lg:h-screen">
           {/* Primary Top-Left Brand + Overview Anchor */}
           <div className="border-b border-white/10 px-4 py-4">
             <button
@@ -1432,43 +1448,58 @@ export function AmbuaDashboard({
 
           {viewRole === "admin" ? (
             <nav
-              className="flex-1 space-y-0.5 overflow-y-auto px-3 py-3"
+              className="flex-1 overflow-y-auto px-3 pt-1 pb-3"
               aria-label="Primary Navigation"
             >
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
+              {navSections.map((section) => {
+                const sectionItems = section.ids
+                  .map((id) => navItems.find((item) => item.id === id))
+                  .filter((item): item is (typeof navItems)[number] => Boolean(item));
+                if (sectionItems.length === 0) return null;
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[13px] font-semibold transition ${
-                      active
-                        ? "bg-white text-[#064E3B] shadow-sm"
-                        : "text-emerald-100/85 hover:bg-white/10 hover:text-white"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Icon
-                        className={`h-4 w-4 ${
-                          active ? "text-[#064E3B]" : "text-emerald-200"
-                        }`}
-                      />
-                      {item.label}
-                    </span>
-                    {item.badge !== undefined && item.badge > 0 && (
-                      <span
-                        className={`font-numeric rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                          active
-                            ? "bg-emerald-100 text-emerald-900"
-                            : "bg-white/15 text-emerald-100"
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
+                  <div key={section.label} className="mb-1">
+                    <p className="nav-section-label">{section.label}</p>
+                    <div className="space-y-0.5">
+                      {sectionItems.map((item) => {
+                        const Icon = item.icon;
+                        const active = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setActiveTab(item.id)}
+                            aria-current={active ? "page" : undefined}
+                            title={item.label}
+                            className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold transition ${
+                              active
+                                ? "bg-accent text-white shadow-sm"
+                                : "text-emerald-100/85 hover:bg-white/10 hover:text-white"
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2.5">
+                              <Icon
+                                className={`h-4 w-4 shrink-0 ${
+                                  active ? "text-white" : "text-emerald-200"
+                                }`}
+                              />
+                              <span className="truncate">{item.label}</span>
+                            </span>
+                            {item.badge !== undefined && item.badge > 0 && (
+                              <span
+                                className={`num shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                  active
+                                    ? "bg-white/20 text-white"
+                                    : "bg-white/15 text-emerald-100"
+                                }`}
+                              >
+                                {item.badge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 );
               })}
             </nav>
@@ -1496,7 +1527,7 @@ export function AmbuaDashboard({
                   setViewRole("admin");
                   setActiveTab("overview");
                 }}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-white px-3 py-2.5 text-xs font-bold text-[#064E3B] shadow-xs transition hover:bg-emerald-50"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-white px-3 py-2.5 text-xs font-bold text-forest shadow-xs transition hover:bg-accent-soft"
               >
                 <ShieldCheck className="h-4 w-4" />
                 Return to Admin View
@@ -1541,7 +1572,7 @@ export function AmbuaDashboard({
         {/* Main Content Area */}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Top Sticky Header Bar — Anchored with "Overview & Ledger" at Very Top-Left */}
-          <header className="no-print sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
+          <header className="no-print sticky top-0 z-30 border-b border-hairline bg-white/95 backdrop-blur-md">
             <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 sm:px-6">
               {/* TOP-LEFT PRIMARY ANCHOR: Overview & Ledger + Quick Actions */}
               <div className="flex flex-wrap items-center gap-2">
@@ -1597,31 +1628,99 @@ export function AmbuaDashboard({
                   </button>
                 </div>
 
-                {/* Quick Actions (+ Add Plot, + Add Tenant, + Record Payment) */}
+                {/* Secondary creation actions live in one compact menu so the
+                    top bar keeps a single primary CTA: + Record Payment. */}
                 {viewRole === "admin" && (
-                  <div className="hidden items-center gap-1.5 xl:flex">
+                  <div className="relative">
                     <button
                       type="button"
-                      onClick={() => {
-                        setEditingPlot(null);
-                        setPlotModalOpen(true);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+                      onClick={() => setQuickAddOpen((open) => !open)}
+                      aria-haspopup="menu"
+                      aria-expanded={quickAddOpen}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-hairline bg-card px-2.5 py-2 text-xs font-bold text-slate-700 transition hover:bg-group"
                     >
-                      <Plus className="h-3.5 w-3.5 text-emerald-700" />
-                      Add Plot
+                      <Plus className="h-3.5 w-3.5 text-accent" />
+                      <span className="hidden sm:inline">Quick Add</span>
+                      <ChevronDown
+                        className={`h-3 w-3 text-slate-400 transition ${
+                          quickAddOpen ? "rotate-180" : ""
+                        }`}
+                      />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingTenant(null);
-                        setTenantModalOpen(true);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
-                    >
-                      <Plus className="h-3.5 w-3.5 text-emerald-700" />
-                      Add Tenant
-                    </button>
+
+                    {quickAddOpen && (
+                      <>
+                        <div
+                          className="fixed inset-0 z-40"
+                          aria-hidden="true"
+                          onClick={() => setQuickAddOpen(false)}
+                        />
+                        <div
+                          role="menu"
+                          aria-label="Quick add"
+                          className="absolute left-0 z-50 mt-1.5 w-52 overflow-hidden rounded-xl border border-hairline bg-card py-1 shadow-xl"
+                        >
+                          {[
+                            {
+                              label: "Add Plot",
+                              icon: Building2,
+                              onSelect: () => {
+                                setEditingPlot(null);
+                                setPlotModalOpen(true);
+                              },
+                            },
+                            {
+                              label: "Add Tenant",
+                              icon: Users,
+                              onSelect: () => {
+                                setEditingTenant(null);
+                                setTenantModalVacant(false);
+                                setTenantModalOpen(true);
+                              },
+                            },
+                            {
+                              label: "Add Vacant Unit",
+                              icon: DoorOpen,
+                              onSelect: () => {
+                                setEditingTenant(null);
+                                setTenantModalVacant(true);
+                                setTenantModalOpen(true);
+                              },
+                            },
+                            {
+                              label: "Paste M-Pesa",
+                              icon: Smartphone,
+                              onSelect: () => setActiveTab("payments"),
+                              badge: pendingMpesaCount,
+                            },
+                          ].map((action) => {
+                            const Icon = action.icon;
+                            return (
+                              <button
+                                key={action.label}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setQuickAddOpen(false);
+                                  action.onSelect();
+                                }}
+                                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold text-slate-700 transition hover:bg-accent-soft hover:text-forest"
+                              >
+                                <span className="inline-flex items-center gap-2">
+                                  <Icon className="h-3.5 w-3.5 text-accent" />
+                                  {action.label}
+                                </span>
+                                {action.badge !== undefined && action.badge > 0 && (
+                                  <span className="num rounded-full bg-arrears-soft px-1.5 text-[10px] font-bold text-arrears">
+                                    {action.badge}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -1631,7 +1730,7 @@ export function AmbuaDashboard({
                 <PortalMenu session={session} />
                 {/* 4-Role View Switcher (Admin, Caretaker, Landlord, Tenant) */}
                 <div
-                  className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100/90 p-0.5 text-[11px] font-bold"
+                  className="inline-flex items-center rounded-full border border-hairline bg-group p-0.5 text-[11px] font-bold"
                   role="tablist"
                   aria-label="Preview role view"
                   title="Preview a role's view inside this console"
@@ -1657,10 +1756,10 @@ export function AmbuaDashboard({
                         role="tab"
                         aria-selected={active}
                         onClick={() => setViewRole(role.id)}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 transition sm:px-2.5 ${
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-1.5 transition sm:px-2.5 ${
                           active
-                            ? "bg-[#064E3B] text-white shadow-xs"
-                            : "text-slate-600 hover:text-slate-900"
+                            ? "bg-forest text-white shadow-xs"
+                            : "text-slate-600 hover:bg-white/70 hover:text-slate-900"
                         }`}
                       >
                         <Icon className="h-3.5 w-3.5" />
@@ -1750,7 +1849,7 @@ export function AmbuaDashboard({
                       setPaymentTargetTenantId(undefined);
                       setPaymentModalOpen(true);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#047857] sm:px-3.5"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-accent sm:px-3.5"
                   >
                     <Plus className="h-4 w-4" />
                     <span className="hidden sm:inline">Record Payment</span>
@@ -1849,7 +1948,7 @@ export function AmbuaDashboard({
                     {/* Plot Filter Pills Strip */}
                     <section
                       aria-label="Filter by Plot"
-                      className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs"
+                      className="rounded-2xl border border-hairline bg-card p-4 shadow-card"
                     >
                       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                         <div>
@@ -1863,73 +1962,33 @@ export function AmbuaDashboard({
                             </strong>
                           </p>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingPlot(null);
-                              setPlotModalOpen(true);
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            Add Plot
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingTenant(null);
-                              setTenantModalVacant(false);
-                              setTenantModalOpen(true);
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            Add Tenant
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingTenant(null);
-                              setTenantModalVacant(true);
-                              setTenantModalOpen(true);
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-900 transition hover:bg-blue-100"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            Add Vacant Unit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab("payments")}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100"
-                          >
-                            <Smartphone className="h-3.5 w-3.5" />
-                            Paste M-Pesa
-                            {pendingMpesaCount > 0 && (
-                              <span className="font-numeric rounded-full bg-amber-600 px-1.5 text-[10px] font-bold text-white">
-                                {pendingMpesaCount}
-                              </span>
-                            )}
-                          </button>
-                        </div>
+                        {/* Creation actions live in the header's Quick Add menu —
+                            no duplicates here. */}
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("plots")}
+                          className="inline-flex items-center gap-1 self-start rounded-lg px-2 py-1 text-xs font-bold text-accent transition hover:bg-accent-soft"
+                        >
+                          Manage plots &amp; landlords
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
                       </div>
 
                       <div className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1">
                         <button
                           type="button"
                           onClick={() => setSelectedPlotId("all")}
-                          className={`flex shrink-0 flex-col items-start rounded-xl border px-4 py-2.5 text-left transition ${
+                          className={`group relative flex shrink-0 flex-col items-start overflow-hidden rounded-xl border px-4 pt-2.5 pb-3.5 text-left transition ${
                             selectedPlotId === "all"
-                              ? "border-[#064E3B] bg-[#064E3B] text-white shadow-xs"
-                              : "border-slate-200 bg-slate-50/70 text-slate-700 hover:border-slate-300 hover:bg-slate-100"
+                              ? "border-forest bg-forest text-white shadow-xs"
+                              : "border-hairline bg-group/60 text-slate-700 hover:border-hairline-strong hover:bg-group"
                           }`}
                         >
                           <span className="text-xs font-bold">
                             All Plots ({workspace.plots.length})
                           </span>
                           <span
-                            className={`font-numeric mt-0.5 text-[11px] ${
+                            className={`num mt-0.5 text-[11px] ${
                               selectedPlotId === "all"
                                 ? "text-emerald-200"
                                 : "text-slate-500"
@@ -1937,6 +1996,34 @@ export function AmbuaDashboard({
                           >
                             {formatKES(workspace.kpis.totalCollected)} /{" "}
                             {formatKES(workspace.kpis.totalExpected)}
+                          </span>
+                          {/* 4px collection progress rail along the bottom edge */}
+                          <span
+                            aria-hidden="true"
+                            className={`absolute inset-x-0 bottom-0 h-1 ${
+                              selectedPlotId === "all" ? "bg-white/20" : "bg-hairline"
+                            }`}
+                          >
+                            <span
+                              className={`block h-full ${
+                                selectedPlotId === "all" ? "bg-gold" : "bg-collected"
+                              }`}
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  Math.max(
+                                    0,
+                                    workspace.kpis.totalExpected > 0
+                                      ? Math.round(
+                                          (workspace.kpis.totalCollected /
+                                            workspace.kpis.totalExpected) *
+                                            100
+                                        )
+                                      : 0
+                                  )
+                                )}%`,
+                              }}
+                            />
                           </span>
                         </button>
 
@@ -1947,21 +2034,22 @@ export function AmbuaDashboard({
                               key={plot.id}
                               type="button"
                               onClick={() => setSelectedPlotId(plot.id)}
-                              className={`flex min-w-[195px] shrink-0 flex-col items-start rounded-xl border px-4 py-2.5 text-left transition ${
+                              title={plot.name}
+                              className={`group relative flex min-w-[195px] shrink-0 flex-col items-start overflow-hidden rounded-xl border px-4 pt-2.5 pb-3.5 text-left transition ${
                                 active
-                                  ? "border-[#064E3B] bg-[#064E3B] text-white shadow-xs"
-                                  : "border-slate-200 bg-white text-slate-800 hover:border-emerald-300 hover:bg-emerald-50/30"
+                                  ? "border-forest bg-forest text-white shadow-xs"
+                                  : "border-hairline bg-card text-slate-800 hover:border-accent/50 hover:bg-accent-soft/40"
                               }`}
                             >
                               <div className="flex w-full items-center justify-between gap-2">
                                 <span className="truncate text-xs font-bold">
-                                  {plot.name}
+                                  {formatPlotName(plot.name)}
                                 </span>
                                 <span
-                                  className={`font-numeric shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                  className={`num shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
                                     active
                                       ? "bg-white/15 text-emerald-100"
-                                      : "bg-emerald-50 text-emerald-800"
+                                      : "bg-collected-soft text-collected"
                                   }`}
                                 >
                                   {plot.collectionRate}%
@@ -1974,20 +2062,28 @@ export function AmbuaDashboard({
                                     : "text-slate-500"
                                 }`}
                               >
-                                {plot.landlordName} · {plot.commissionRate}% fee
+                                {formatPlotName(plot.landlordName)} ·{" "}
+                                {plot.commissionRate}% fee
                               </span>
-                              <div
-                                className={`mt-2 h-1.5 w-full overflow-hidden rounded-full ${
-                                  active ? "bg-white/20" : "bg-slate-100"
+                              {/* 4px collection progress rail along the bottom edge */}
+                              <span
+                                aria-hidden="true"
+                                className={`absolute inset-x-0 bottom-0 h-1 ${
+                                  active ? "bg-white/20" : "bg-hairline"
                                 }`}
                               >
-                                <div
-                                  className={`h-full rounded-full ${
-                                    active ? "bg-amber-300" : "bg-emerald-600"
+                                <span
+                                  className={`block h-full ${
+                                    active ? "bg-gold" : "bg-collected"
                                   }`}
-                                  style={{ width: `${plot.collectionRate}%` }}
+                                  style={{
+                                    width: `${Math.min(
+                                      100,
+                                      Math.max(0, plot.collectionRate)
+                                    )}%`,
+                                  }}
                                 />
-                              </div>
+                              </span>
                             </button>
                           );
                         })}
@@ -1995,8 +2091,8 @@ export function AmbuaDashboard({
                     </section>
 
                     {/* Tenant Rent Ledger Card — Merged/Grouped Per Plot in Natural Room Order */}
-                    <section className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs">
-                      <div className="space-y-3 border-b border-slate-200 p-4 sm:px-5">
+                    <section className="overflow-hidden rounded-2xl border border-hairline bg-card shadow-card">
+                      <div className="space-y-3 border-b border-hairline p-4 sm:px-5">
                         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                           <div>
                             <h2 className="text-base font-bold text-slate-900">
@@ -2100,7 +2196,7 @@ export function AmbuaDashboard({
                       {/* Desktop Table Grouped Cleanly by Plot */}
                       <div className="hidden overflow-x-auto md:block">
                         <table className="w-full text-left text-sm">
-                          <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold tracking-wide text-slate-500 uppercase">
+                          <thead className="border-b border-hairline bg-group text-[11px] font-bold tracking-wide text-slate-500 uppercase">
                             <tr>
                               <th className="px-5 py-3">Unit / Room</th>
                               <th className="px-4 py-3">Tenant & Contact</th>
@@ -2128,23 +2224,26 @@ export function AmbuaDashboard({
                               groupedTenantsByPlot.map((group) => (
                                 <React.Fragment key={group.plotId}>
                                   {/* Plot Group Divider Banner */}
-                                  <tr className="bg-emerald-50/60">
+                                  <tr className="ledger-group-row">
                                     <td
                                       colSpan={8}
-                                      className="px-5 py-2 text-xs font-extrabold text-emerald-950"
+                                      className="border-y border-hairline px-5 py-2.5 text-xs font-extrabold text-forest"
                                     >
-                                      <div className="flex items-center justify-between">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
                                         <span className="inline-flex items-center gap-2">
-                                          <Building2 className="h-3.5 w-3.5 text-emerald-700" />
-                                          {group.plotName}
-                                          <span className="font-medium text-emerald-800">
-                                            · Landlord: {group.landlordName}
+                                          <Building2 className="h-3.5 w-3.5 text-accent" />
+                                          {formatPlotName(group.plotName)}
+                                          <span className="font-medium text-slate-600">
+                                            · Landlord:{" "}
+                                            {formatPlotName(group.landlordName)}
                                             {group.caretakerName
-                                              ? ` · ${group.caretakerName}`
+                                              ? ` · ${formatPlotName(
+                                                  group.caretakerName
+                                                )}`
                                               : ""}
                                           </span>
                                         </span>
-                                        <span className="font-numeric text-[11px] font-bold text-emerald-800">
+                                        <span className="num text-[11px] font-bold text-slate-600">
                                           {group.tenants.length} unit
                                           {group.tenants.length === 1
                                             ? ""
@@ -2158,12 +2257,12 @@ export function AmbuaDashboard({
                                       key={tenant.id}
                                       className="transition hover:bg-slate-50/80"
                                     >
-                                      <td className="px-5 py-3.5">
-                                        <span className="font-numeric inline-flex rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-extrabold text-slate-900">
+                                      <td className="px-5 py-4">
+                                        <span className="num inline-flex rounded-lg bg-group px-2.5 py-1 text-xs font-extrabold text-forest">
                                           {tenant.unitNumber}
                                         </span>
                                       </td>
-                                      <td className="px-4 py-3.5">
+                                      <td className="px-4 py-4">
                                         <p className="font-semibold text-slate-900">
                                           {tenant.fullName}
                                         </p>
@@ -2179,12 +2278,22 @@ export function AmbuaDashboard({
                                             {tenant.phone}
                                           </a>
                                         ) : (
-                                          <p className="mt-0.5 text-xs text-slate-400">
-                                            No phone
-                                          </p>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setEditingTenant(tenant);
+                                              setTenantModalVacant(false);
+                                              setTenantModalOpen(true);
+                                            }}
+                                            className="mt-0.5 inline-flex items-center gap-0.5 rounded text-xs font-semibold text-accent underline-offset-2 hover:underline"
+                                            title={`Add a phone number for ${tenant.fullName}`}
+                                          >
+                                            <Plus className="h-3 w-3" />
+                                            Add phone
+                                          </button>
                                         )}
                                       </td>
-                                      <td className="font-numeric px-4 py-3.5 text-right text-xs font-semibold text-slate-700">
+                                      <td className="num px-4 py-4 text-right text-xs font-semibold text-slate-700">
                                         {formatKES(tenant.monthlyRent)}
                                         {tenant.arrearsBroughtForward > 0 && (
                                           <span className="block text-[10px] font-medium text-red-600">
@@ -2215,14 +2324,14 @@ export function AmbuaDashboard({
                                           )}
                                         </div>
                                       </td>
-                                      <td className="font-numeric px-4 py-3.5 text-right text-xs font-bold text-emerald-700">
+                                      <td className="num px-4 py-4 text-right text-xs font-bold text-collected">
                                         {formatKES(tenant.paidForPeriod)}
                                       </td>
                                       <td
-                                        className={`font-numeric px-4 py-3.5 text-right text-xs font-bold ${
+                                        className={`num px-4 py-4 text-right text-xs font-bold ${
                                           tenant.balanceForPeriod > 0
-                                            ? "text-red-600"
-                                            : "text-emerald-700"
+                                            ? "text-arrears"
+                                            : "text-collected"
                                         }`}
                                       >
                                         {tenant.balanceForPeriod > 0
@@ -2233,10 +2342,10 @@ export function AmbuaDashboard({
                                             )}`
                                           : "KES 0"}
                                       </td>
-                                      <td className="px-4 py-3.5">
+                                      <td className="px-4 py-4">
                                         {tenant.lastMpesaCode ? (
                                           <div>
-                                            <span className="font-numeric rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-900">
+                                            <span className="num rounded-md bg-collected-soft px-2 py-0.5 text-[11px] font-bold text-collected">
                                               {tenant.lastMpesaCode}
                                             </span>
                                             <p className="mt-0.5 text-[10px] text-slate-400">
@@ -2251,24 +2360,28 @@ export function AmbuaDashboard({
                                           </span>
                                         )}
                                       </td>
-                                      <td className="px-4 py-3.5">
+                                      <td className="px-4 py-4">
                                         {renderStatusPill(tenant.paymentStatus)}
                                       </td>
-                                      <td className="px-5 py-3.5 text-right">
+                                      <td className="px-5 py-4 text-right">
                                         <div className="inline-flex items-center gap-1">
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              openQuickPaymentForTenant(
-                                                tenant.id
-                                              )
-                                            }
-                                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-900 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-800"
-                                          >
-                                            <Smartphone className="h-3.5 w-3.5" />
-                                            Pay
-                                          </button>
-                                          {tenant.paidForPeriod > 0 && (
+                                          {tenant.balanceForPeriod > 0 ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                openQuickPaymentForTenant(
+                                                  tenant.id
+                                                )
+                                              }
+                                              className="inline-flex items-center gap-1 rounded-lg bg-forest px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-accent"
+                                            >
+                                              <Smartphone className="h-3.5 w-3.5" />
+                                              Pay
+                                            </button>
+                                          ) : tenant.paidForPeriod > 0 ? (
+                                            /* Settled unit: the receipt is the
+                                               useful action, so Pay steps back
+                                               to a secondary outline button. */
                                             <button
                                               type="button"
                                               onClick={() =>
@@ -2277,12 +2390,29 @@ export function AmbuaDashboard({
                                                 )
                                               }
                                               title="View / Print Watermarked Stamped Receipt"
-                                              className="rounded-lg border border-emerald-200 bg-emerald-50 p-1.5 text-emerald-800 transition hover:bg-emerald-100"
+                                              className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-semibold text-forest transition hover:bg-group"
                                               aria-label={`Receipt for ${tenant.fullName}`}
                                             >
                                               <Receipt className="h-3.5 w-3.5" />
+                                              Receipt
                                             </button>
-                                          )}
+                                          ) : null}
+                                          {tenant.balanceForPeriod > 0 &&
+                                            tenant.paidForPeriod > 0 && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  openLatestReceiptForTenant(
+                                                    tenant
+                                                  )
+                                                }
+                                                title="View / Print Watermarked Stamped Receipt"
+                                                className="rounded-lg border border-hairline bg-card p-1.5 text-forest transition hover:bg-group"
+                                                aria-label={`Receipt for ${tenant.fullName}`}
+                                              >
+                                                <Receipt className="h-3.5 w-3.5" />
+                                              </button>
+                                            )}
                                           <button
                                             type="button"
                                             onClick={() =>
@@ -2384,21 +2514,36 @@ export function AmbuaDashboard({
                           filteredTenants.map((tenant) => (
                             <div key={tenant.id} className="space-y-3 p-4">
                               <div className="flex items-start justify-between gap-2">
-                                <div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-numeric rounded-md bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-900">
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="num rounded-md bg-group px-2 py-0.5 text-xs font-bold text-forest">
                                       {tenant.unitNumber}
                                     </span>
-                                    <span className="text-xs font-semibold text-emerald-800">
-                                      {tenant.plotName}
+                                    <span className="truncate text-xs font-semibold text-slate-600">
+                                      {formatPlotName(tenant.plotName)}
                                     </span>
                                   </div>
                                   <p className="mt-1 text-sm font-bold text-slate-900">
                                     {tenant.fullName}
                                   </p>
-                                  <p className="font-numeric text-xs text-slate-500">
-                                    {tenant.phone || "No phone"}
-                                  </p>
+                                  {tenant.phone ? (
+                                    <p className="num text-xs text-slate-500">
+                                      {formatPhoneDisplay(tenant.phone)}
+                                    </p>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingTenant(tenant);
+                                        setTenantModalVacant(false);
+                                        setTenantModalOpen(true);
+                                      }}
+                                      className="mt-0.5 inline-flex items-center gap-0.5 text-xs font-semibold text-accent"
+                                    >
+                                      <Plus className="h-3 w-3" />
+                                      Add phone
+                                    </button>
+                                  )}
                                 </div>
                                 {renderStatusPill(tenant.paymentStatus)}
                               </div>
@@ -2439,7 +2584,7 @@ export function AmbuaDashboard({
                               </div>
 
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-numeric text-[11px] text-slate-500">
+                                <span className="num text-[11px] text-slate-500">
                                   {tenant.lastMpesaCode
                                     ? `M-Pesa: ${tenant.lastMpesaCode}`
                                     : "No M-Pesa ref yet"}
@@ -2451,7 +2596,7 @@ export function AmbuaDashboard({
                                       onClick={() =>
                                         openLatestReceiptForTenant(tenant)
                                       }
-                                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-800"
+                                      className="tap-target inline-flex items-center gap-1 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-bold text-forest"
                                     >
                                       <Receipt className="h-3.5 w-3.5" />
                                       Receipt
@@ -2472,16 +2617,18 @@ export function AmbuaDashboard({
                                   >
                                     <MessageSquare className="h-3.5 w-3.5" />
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      openQuickPaymentForTenant(tenant.id)
-                                    }
-                                    className="inline-flex items-center gap-1 rounded-lg bg-[#064E3B] px-3 py-1.5 text-xs font-bold text-white"
-                                  >
-                                    <Smartphone className="h-3.5 w-3.5" />
-                                    Pay
-                                  </button>
+                                  {tenant.balanceForPeriod > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openQuickPaymentForTenant(tenant.id)
+                                      }
+                                      className="tap-target inline-flex items-center gap-1 rounded-lg bg-forest px-3 py-1.5 text-xs font-bold text-white"
+                                    >
+                                      <Smartphone className="h-3.5 w-3.5" />
+                                      Pay
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -2591,7 +2738,7 @@ export function AmbuaDashboard({
                                       : "text-slate-500"
                                   }`}
                                 >
-                                  {l.plotNames.join(" · ")}
+                                  {l.plotNames.map((name) => formatPlotName(name)).join(" · ")}
                                 </p>
                                 <div className="mt-2.5 flex items-center justify-between text-[11px]">
                                   <span
@@ -2660,7 +2807,7 @@ export function AmbuaDashboard({
                                     )}
                                   </div>
                                   <h3 className="mt-2 text-lg font-extrabold text-slate-900">
-                                    {plot.name}
+                                    {formatPlotName(plot.name)}
                                   </h3>
                                 </div>
                                 <div className="flex items-center gap-1">
@@ -2809,7 +2956,7 @@ export function AmbuaDashboard({
                               <div className="space-y-1">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="rounded-md bg-emerald-100 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-900">
-                                    {rem.plotName}
+                                    {formatPlotName(rem.plotName)}
                                   </span>
                                   <span className="text-xs font-bold text-slate-900">
                                     {rem.landlordName}
@@ -3036,7 +3183,7 @@ export function AmbuaDashboard({
                                     </p>
                                   </td>
                                   <td className="px-4 py-3 font-medium text-slate-700">
-                                    {pay.plotName}
+                                    {formatPlotName(pay.plotName)}
                                   </td>
                                   <td className="px-4 py-3">
                                     {pay.bankVerified ? (
@@ -3146,7 +3293,7 @@ export function AmbuaDashboard({
                                     {t.fullName}
                                   </td>
                                   <td className="px-4 py-3 text-slate-600">
-                                    {t.plotName}
+                                    {formatPlotName(t.plotName)}
                                   </td>
                                   <td className="px-4 py-3">
                                     {t.phone ? (
@@ -3359,7 +3506,7 @@ export function AmbuaDashboard({
                                       {agr.tenantName}
                                     </span>
                                     <span className="text-xs font-semibold text-emerald-800">
-                                      · {agr.plotName}
+                                      · {formatPlotName(agr.plotName)}
                                     </span>
                                     <span className="font-numeric rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
                                       v{agr.version}
@@ -3584,7 +3731,7 @@ export function AmbuaDashboard({
                                   {tenant.fullName}
                                 </td>
                                 <td className="px-4 py-2.5 text-slate-600">
-                                  {tenant.plotName}
+                                  {formatPlotName(tenant.plotName)}
                                 </td>
                                 <td className="font-numeric px-4 py-2.5 text-right text-slate-700">
                                   {formatKES(tenant.currentWaterBill)}
@@ -3740,7 +3887,7 @@ export function AmbuaDashboard({
         {viewRole === "admin" && (
           <nav
             aria-label="Mobile Navigation"
-            className="no-print fixed right-0 bottom-0 left-0 z-40 border-t border-slate-200 bg-white/95 px-1.5 py-1.5 backdrop-blur-md lg:hidden"
+            className="no-print safe-bottom fixed right-0 bottom-0 left-0 z-40 border-t border-hairline bg-white/95 px-1.5 py-1.5 backdrop-blur-md lg:hidden"
           >
             <div className="no-scrollbar mx-auto flex max-w-xl items-center gap-1 overflow-x-auto">
               {navItems.map((item) => {
@@ -3751,15 +3898,15 @@ export function AmbuaDashboard({
                     key={item.id}
                     type="button"
                     onClick={() => setActiveTab(item.id)}
-                    className={`flex min-w-[58px] shrink-0 flex-col items-center justify-center rounded-xl px-1.5 py-1.5 text-[10px] font-bold transition ${
+                    className={`tap-target flex min-w-[62px] shrink-0 flex-col items-center justify-center rounded-xl px-1.5 py-1.5 text-[10px] font-bold transition ${
                       active
-                        ? "bg-emerald-50 text-[#064E3B]"
-                        : "text-slate-500 hover:text-slate-900"
+                        ? "bg-accent-soft text-forest"
+                        : "text-slate-500 hover:text-forest"
                     }`}
                   >
                     <Icon
                       className={`h-4 w-4 ${
-                        active ? "text-[#064E3B]" : "text-slate-400"
+                        active ? "text-accent" : "text-slate-400"
                       }`}
                     />
                     <span className="mt-0.5 truncate">{item.shortLabel}</span>

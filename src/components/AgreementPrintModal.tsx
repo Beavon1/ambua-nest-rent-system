@@ -26,7 +26,7 @@ import type {
   TenantLedgerItem,
   ViewRole,
 } from "@/lib/types";
-import { formatKES, formatShortDate } from "@/lib/format";
+import { formatKES, formatPlotName, formatShortDate } from "@/lib/format";
 import { INSPECTION_CONDITION_META } from "@/lib/agreement-template";
 import { BrandLogo } from "./BrandLogo";
 import { OfficialStamp } from "./OfficialStamp";
@@ -235,7 +235,7 @@ function AgreementPrintModalInner({
                 )}
               </div>
               <p className="text-[11px] text-slate-500">
-                {agreement.plotName} — Unit {agreement.unitNumber} (
+                {formatPlotName(agreement.plotName)} — Unit {agreement.unitNumber} (
                 {agreement.tenantName})
               </p>
             </div>
@@ -693,7 +693,7 @@ function AgreementPrintModalInner({
                     {tenant?.idNumber ? ` · ID: ${tenant.idNumber}` : ""}
                   </p>
                   <p className="font-semibold text-emerald-900">
-                    {agreement.plotName} — Unit {agreement.unitNumber}
+                    {formatPlotName(agreement.plotName)} — Unit {agreement.unitNumber}
                   </p>
                 </div>
               </div>

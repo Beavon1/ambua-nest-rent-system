@@ -1,16 +1,91 @@
 @import "tailwindcss";
 
+/* ==========================================================================
+   Ambua Nest Realty — Eldoret House Finder design system
+   --------------------------------------------------------------------------
+   One palette for the console, the portals and every printed document.
+   Utilities are generated from these tokens (bg-forest, text-gold, …), so a
+   component never has to hard-code a hex value again.
+   ========================================================================== */
+
+@theme {
+  /* Brand — forest sidebar and its active state */
+  --color-forest: #143628;
+  --color-forest-deep: #0e2a1f;
+  --color-forest-soft: #1b4633;
+  --color-accent: #1e6b4b;
+  --color-accent-soft: #e8f2ec;
+
+  /* Surfaces */
+  --color-canvas: #f7f6f2;
+  --color-card: #ffffff;
+  --color-group: #f1efea;
+  --color-hairline: #e5e2dc;
+  --color-hairline-strong: #d6d2c9;
+
+  /* Semantic accents */
+  --color-collected: #047857;
+  --color-collected-soft: #ecfdf5;
+  --color-arrears: #b45309;
+  --color-arrears-soft: #fff7ed;
+  --color-gold: #9a6b1e;
+  --color-gold-soft: #fbf3e3;
+
+  /* Radii / shadows kept consistent with the existing cards */
+  --radius-card: 1rem;
+  --shadow-card: 0 1px 2px 0 rgb(20 54 40 / 0.05);
+}
+
 @theme inline {
   --font-sans: var(--font-sans), "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-mono), "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+/* ------------------------------------------------------------------ base --- */
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background-color: var(--color-canvas);
+  color: #0f172a;
+  /* 360px phones: never let a stray wide table push the whole page sideways. */
+  overflow-x: clip;
+}
+
+::selection {
+  background-color: var(--color-accent-soft);
+  color: var(--color-forest);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------- number shapes --- */
+
+/* Every KES amount, percentage, unit count, phone number and M-Pesa code uses
+   tabular figures so columns line up in the ledger and on receipts. */
 .font-numeric {
   font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom subtle scrollbars for filter pills & ledger tables */
+.tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* Alias used by the newer components. */
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* ------------------------------------------------------------- utilities --- */
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -19,10 +94,53 @@
   scrollbar-width: none;
 }
 
+/* Sidebar group label: Operations / Payments & Arrears / Notices & Field … */
+.nav-section-label {
+  padding: 0.9rem 0.75rem 0.35rem;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgb(167 243 208 / 0.55);
+}
+
+/* Hairline separators that match the tokenised border colour */
+.hairline {
+  border-color: var(--color-hairline);
+}
+
+/* Sticky table group header inside the rent ledger */
+.ledger-group-row {
+  background-color: var(--color-group);
+}
+
+/* Touch targets for the mobile portals (WCAG 2.5.5 / Android 48dp guidance) */
+.tap-target {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* Bottom safe-area padding for the fixed mobile action bar */
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* ==========================================================================
+   Print — A4 statements & notices, 80mm thermal receipts
+   ========================================================================== */
+
 @media print {
   @page {
     size: A4 portrait;
     margin: 12mm;
+  }
+
+  /* Named page used by 80mm thermal receipts; browsers that support named
+     pages print the receipt at true roll width, the rest fall back to the
+     80mm-wide block below on A4. */
+  @page thermal {
+    size: 80mm auto;
+    margin: 3mm;
   }
 
   * {
@@ -30,16 +148,18 @@
     print-color-adjust: exact !important;
   }
 
+  html,
   body {
     background: #ffffff !important;
-    color: #0f172a !important;
+    color: #000000 !important;
+    overflow: visible !important;
   }
 
   .no-print {
     display: none !important;
   }
 
-  /* When a printable modal/document is open, hide everything except the printable sheet */
+  /* When a printable modal/document is open, hide everything except the sheet */
   body.printing-document .app-shell-root {
     display: none !important;
   }
@@ -65,8 +185,126 @@
 
   .printable-sheet {
     padding: 0 !important;
-    margin: 0 !important;
+    margin: 0 auto !important;
     box-shadow: none !important;
-    border: none !important;
+    border-color: var(--color-hairline-strong) !important;
   }
+
+  /* Keep tables, signature blocks and totals together */
+  tr,
+  thead,
+  .avoid-break {
+    break-inside: avoid;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  .page-break-before {
+    break-before: page;
+  }
+
+  .print-brand {
+    display: flex !important;
+  }
+
+  /* Drop shadows read as grey mud on paper */
+  .printable-sheet *,
+  .thermal-receipt * {
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+
+  /* -------------------------------------------------- 80mm thermal receipt --- */
+
+  .thermal-receipt {
+    page: thermal;
+    width: 80mm !important;
+    max-width: 80mm !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace !important;
+    font-size: 10.5px !important;
+    line-height: 1.35 !important;
+  }
+
+  /* Monochrome: no fills, no light-on-light greys, 1px rules only */
+  .thermal-receipt [class*="bg-"],
+  .thermal-receipt [class*="from-"],
+  .thermal-receipt [class*="to-"] {
+    background: transparent !important;
+    background-image: none !important;
+    color: #000000 !important;
+  }
+
+  .thermal-receipt [class*="text-"] {
+    color: #000000 !important;
+  }
+
+  .thermal-receipt [class*="border"] {
+    border-color: #000000 !important;
+  }
+
+  .thermal-receipt .thermal-rule {
+    border-top: 1px dashed #000000 !important;
+  }
+
+  .thermal-receipt .thermal-strong {
+    font-weight: 700 !important;
+  }
+
+  /* Thermal typography: 80mm of roll is ~40 characters wide, so headings and
+     multi-column grids collapse instead of clipping. */
+  .thermal-receipt [class*="text-3xl"],
+  .thermal-receipt [class*="text-2xl"],
+  .thermal-receipt [class*="text-xl"] {
+    font-size: 13px !important;
+    line-height: 1.25 !important;
+    font-weight: 700 !important;
+  }
+
+  .thermal-receipt [class*="text-lg"],
+  .thermal-receipt [class*="text-base"] {
+    font-size: 11.5px !important;
+    line-height: 1.3 !important;
+  }
+
+  .thermal-receipt [class*="text-sm"],
+  .thermal-receipt [class*="text-xs"],
+  .thermal-receipt [class*="text-\\[11px\\]"],
+  .thermal-receipt [class*="text-\\[10px\\]"],
+  .thermal-receipt [class*="text-\\[9px\\]"] {
+    font-size: 10px !important;
+  }
+
+  .thermal-receipt [class*="grid-cols-3"],
+  .thermal-receipt [class*="grid-cols-4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .thermal-receipt [class*="gap-"] {
+    gap: 4px !important;
+  }
+
+  /* Thermal paper cannot render the watermark or the colour stamp */
+  .thermal-receipt .thermal-hide {
+    display: none !important;
+  }
+
+  .thermal-receipt .thermal-stamp img,
+  .thermal-receipt .thermal-stamp svg {
+    filter: grayscale(1) contrast(1.6) !important;
+  }
+}
+
+/* Screen preview of the thermal receipt (narrow roll look, still readable) */
+.thermal-receipt {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+  max-width: 80mm;
+  margin-inline: auto;
+  background: #ffffff;
 }

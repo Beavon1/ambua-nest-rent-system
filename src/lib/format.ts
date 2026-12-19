@@ -179,3 +179,111 @@ export function generateReceiptNumber(
     .toUpperCase();
   return `${cleanPrefix}-${datePart}-${idPart || "0001"}`;
 }
+
+/**
+ * Small words that stay lower-case inside a display name ("Benom of Langas"),
+ * except when they open or close it.
+ */
+const TITLE_CASE_MINOR_WORDS = new Set([
+  "of",
+  "and",
+  "the",
+  "de",
+  "la",
+  "wa",
+  "ya",
+  "na",
+  "at",
+  "on",
+  "for",
+  "by",
+]);
+
+/**
+ * Smart display-only Title Case for plot / property names.
+ *
+ * Plots are stored exactly as the agent typed them — `BENOM CHINESE`,
+ * `benom langas kisumu ndogo`, `Benom-Langas` — and that raw value stays the
+ * database identifier everywhere (lookups, M-Pesa matching, exports). Only the
+ * UI and printed documents run it through this formatter, so headers, filter
+ * cards, ledger groups, portals and statements all read the same way:
+ *
+ *   "BENOM CHINESE"                → "Benom Chinese"
+ *   "benom langas kisumu ndogo"    → "Benom Langas Kisumu Ndogo"
+ *   "benom-langas (block a)"       → "Benom-Langas (Block A)"
+ *   "Mwireri 47 of Langas"         → "Mwireri 47 of Langas"
+ *
+ * Words containing digits (`A12`, `47`) and short all-caps acronyms (`EHF`,
+ * `KRA`) are preserved, never re-cased into nonsense.
+ */
+export function toDisplayTitleCase(value: string | undefined | null): string {
+  const raw = (value ?? "").trim();
+  if (!raw) return "";
+  if (raw === raw.toLowerCase() && raw === raw.toUpperCase()) {
+    // No alphabetic content (e.g. "47", "A12") — nothing to case.
+    return raw;
+  }
+
+  const words = raw.split(/(\s+|[-_/])/); // keep separators so spacing survives
+  let letterIndex = 0;
+  return words
+    .map((token) => {
+      if (/^(\s+|[-_/])$/.test(token) || token === "") return token === "_" ? " " : token;
+      if (/\d/.test(token)) return token.toUpperCase() === token ? token : token;
+      // Preserve deliberate acronyms (2–4 capitals with no vowels-only noise).
+      if (/^[A-Z]{2,4}$/.test(token) && !/^[A-Z]{2,4}S$/.test(token)) {
+        return token;
+      }
+      const lower = token.toLowerCase();
+      // A bracket opens a new phrase: "(block a)" → "(Block A)".
+      const isFirst = letterIndex === 0 || /^\(/.test(token);
+      letterIndex += 1;
+      const bare = lower.replace(/^[^a-z]+/, "");
+      if (!isFirst && TITLE_CASE_MINOR_WORDS.has(bare)) {
+        return lower;
+      }
+      return lower
+        .split(/([\u2019'])/)
+        .map((part, index) =>
+          index % 2 === 1
+            ? part
+            : part.replace(
+                /^([^a-zA-Z\u00C0-\u024F]*)([a-zA-Z\u00C0-\u024F])/,
+                (_match, prefix: string, letter: string) =>
+                  prefix + letter.toUpperCase()
+              )
+        )
+        .join("");
+    })
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Display alias used across the console and portals. */
+export function formatPlotName(name: string | undefined | null): string {
+  return toDisplayTitleCase(name);
+}
+
+/**
+ * Kenyan phone number in readable pairs: `254722712935` → `+254 722 712 935`.
+ * Returns the raw value when it is not a recognisable mobile number.
+ */
+export function formatPhoneDisplay(phone: string | undefined | null): string {
+  const raw = (phone ?? "").trim();
+  const digits = raw.replace(/\D+/g, "");
+  if (!digits) return "";
+  const local =
+    digits.startsWith("254") && digits.length === 12
+      ? digits.slice(3)
+      : digits.startsWith("0") && digits.length === 10
+      ? digits.slice(1)
+      : digits;
+  if (local.length !== 9) return raw;
+  return `+254 ${local.slice(0, 3)} ${local.slice(3, 6)} ${local.slice(6)}`;
+}
+
+/** M-Pesa confirmation codes are printed upper-case, never re-spaced. */
+export function formatMpesaReference(code: string | undefined | null): string {
+  return normalizeMpesaCode(code);
+}

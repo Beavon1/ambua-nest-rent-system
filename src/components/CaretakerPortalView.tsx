@@ -20,7 +20,14 @@ import type {
   TenantLedgerItem,
   WorkspacePayload,
 } from "@/lib/types";
-import { formatKES, formatPeriodLabel, formatShortDate } from "@/lib/format";
+import {
+  buildWhatsAppLink,
+  formatKES,
+  formatPeriodLabel,
+  formatPhoneDisplay,
+  formatPlotName,
+  formatShortDate,
+} from "@/lib/format";
 import { buildApiHeaders } from "@/lib/role-headers";
 import { MpesaPasteCard } from "./MpesaPasteCard";
 import { NoticesSection } from "./NoticesSection";
@@ -157,6 +164,21 @@ export function CaretakerPortalView({
     await onRefresh();
   };
 
+  /**
+   * Compact plot summary shown above the tabs: the three numbers a caretaker
+   * actually acts on. Derived from the same scoped tenants as the tables.
+   */
+  const caretakerSummary = useMemo(() => {
+    const occupied = assignedTenants.filter(
+      (t) => t.status === "active" || t.status === "notice"
+    ).length;
+    const paid = assignedTenants.filter(
+      (t) => t.paidForPeriod > 0 && t.balanceForPeriod <= 0
+    ).length;
+    const unpaid = assignedTenants.filter((t) => t.balanceForPeriod > 0).length;
+    return { occupied, paid, unpaid, total: assignedTenants.length };
+  }, [assignedTenants]);
+
   const handleOperationalStatusChange = async (
     tenant: TenantLedgerItem,
     nextStatus: "active" | "notice" | "vacated" | "vacant"
@@ -264,6 +286,79 @@ export function CaretakerPortalView({
         </div>
       ) : (
         <>
+          {/* Compact plot summary — the three numbers a caretaker acts on */}
+          <section
+            aria-label="Assigned plot summary"
+            className="grid grid-cols-2 gap-2.5 sm:grid-cols-4"
+          >
+            {[
+              {
+                label: "Occupied",
+                value: caretakerSummary.occupied,
+                tone: "text-forest",
+                border: "border-t-forest",
+                hint: `${caretakerSummary.total} assigned units`,
+              },
+              {
+                label: "Paid",
+                value: caretakerSummary.paid,
+                tone: "text-collected",
+                border: "border-t-collected",
+                hint: "Cleared this month",
+              },
+              {
+                label: "Unpaid",
+                value: caretakerSummary.unpaid,
+                tone: "text-arrears",
+                border: "border-t-arrears",
+                hint: "Follow up today",
+              },
+            ].map((stat) => (
+              <div
+                key={stat.label}
+                className={`rounded-xl border border-hairline border-t-4 bg-card px-3.5 py-3 shadow-card ${stat.border}`}
+              >
+                <p className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                  {stat.label}
+                </p>
+                <p className={`num mt-1 text-xl font-extrabold ${stat.tone}`}>
+                  {stat.value}
+                </p>
+                <p className="mt-0.5 truncate text-[10px] text-slate-400">
+                  {stat.hint}
+                </p>
+              </div>
+            ))}
+            <div className="col-span-2 rounded-xl border border-hairline bg-card px-3.5 py-3 shadow-card sm:col-span-1">
+              <p className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                Collection
+              </p>
+              <p className="num mt-1 text-xl font-extrabold text-gold">
+                {caretakerSummary.total > 0
+                  ? Math.round(
+                      (caretakerSummary.paid / caretakerSummary.total) * 100
+                    )
+                  : 0}
+                %
+              </p>
+              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-hairline">
+                <div
+                  className="h-full rounded-full bg-collected"
+                  style={{
+                    width: `${
+                      caretakerSummary.total > 0
+                        ? Math.round(
+                            (caretakerSummary.paid / caretakerSummary.total) *
+                              100
+                          )
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          </section>
+
           {/* Caretaker Navigation Tabs */}
           <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
             {(
@@ -324,10 +419,10 @@ export function CaretakerPortalView({
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
+                  className={`tap-target inline-flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
                     active
-                      ? "border-[#064E3B] bg-[#064E3B] text-white shadow-xs"
-                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      ? "border-forest bg-forest text-white shadow-xs"
+                      : "border-hairline bg-card text-slate-700 hover:bg-group"
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
@@ -363,7 +458,7 @@ export function CaretakerPortalView({
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-5 py-3.5">
                       <div>
                         <h3 className="text-sm font-extrabold text-slate-900">
-                          {plot.name}
+                          {formatPlotName(plot.name)}
                         </h3>
                         <p className="text-[11px] text-slate-500">
                           {plot.location || "Assigned Property"} ·{" "}
@@ -376,7 +471,7 @@ export function CaretakerPortalView({
                       </span>
                     </div>
 
-                    <div className="overflow-x-auto">
+                    <div className="hidden overflow-x-auto md:block">
                       <table className="w-full text-left text-xs">
                         <thead className="border-b border-slate-100 bg-white text-[10px] font-bold text-slate-400 uppercase">
                           <tr>
@@ -465,6 +560,101 @@ export function CaretakerPortalView({
                         </tbody>
                       </table>
                     </div>
+
+                    {/* Mobile unit cards — 44px+ targets, zero page overflow at 360px */}
+                    <div className="divide-y divide-hairline md:hidden">
+                      {plotTenants.length === 0 ? (
+                        <p className="px-4 py-6 text-center text-xs text-slate-400">
+                          No units in this plot yet.
+                        </p>
+                      ) : (
+                        plotTenants.map((t) => (
+                          <div key={t.id} className="space-y-2.5 p-4">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="num rounded-md bg-group px-2 py-0.5 text-xs font-bold text-forest">
+                                    {t.unitNumber}
+                                  </span>
+                                  <span className="truncate text-xs font-semibold text-slate-500">
+                                    {formatPlotName(t.plotName)}
+                                  </span>
+                                </div>
+                                <p className="mt-1 truncate text-sm font-bold text-slate-900">
+                                  {t.fullName}
+                                </p>
+                                {t.phone ? (
+                                  <a
+                                    href={`tel:${t.phone.replace(/\s+/g, "")}`}
+                                    className="num inline-flex items-center gap-1 text-xs text-slate-500"
+                                  >
+                                    <Phone className="h-3 w-3 text-accent" />
+                                    {formatPhoneDisplay(t.phone)}
+                                  </a>
+                                ) : (
+                                  <p className="text-xs text-slate-400">
+                                    No phone on file
+                                  </p>
+                                )}
+                              </div>
+                              <div className="text-right">
+                                <p
+                                  className={`num text-sm font-extrabold ${
+                                    t.balanceForPeriod > 0
+                                      ? "text-arrears"
+                                      : "text-collected"
+                                  }`}
+                                >
+                                  {formatKES(
+                                    Math.max(0, t.balanceForPeriod),
+                                    workspace.agency.currency
+                                  )}
+                                </p>
+                                <p className="text-[10px] text-slate-400">
+                                  balance
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {t.phone && (
+                                <>
+                                  <a
+                                    href={`tel:${t.phone.replace(/\s+/g, "")}`}
+                                    className="tap-target inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-hairline bg-card px-3 text-xs font-bold text-forest"
+                                  >
+                                    <Phone className="h-3.5 w-3.5" />
+                                    Call
+                                  </a>
+                                  <a
+                                    href={buildWhatsAppLink(
+                                      t.phone,
+                                      t.balanceForPeriod > 0
+                                        ? `Hello ${t.fullName}, this is ${activeCaretaker || "your caretaker"} for ${formatPlotName(t.plotName)}, Unit ${t.unitNumber}. Your rent balance for ${formatPeriodLabel(billingPeriod)} is ${formatKES(Math.max(0, t.balanceForPeriod), workspace.agency.currency)}. Kindly settle via Paybill ${workspace.agency.paybillNumber}.`
+                                        : `Hello ${t.fullName}, thank you for clearing your ${formatPeriodLabel(billingPeriod)} rent for Unit ${t.unitNumber}. — ${formatPlotName(t.plotName)}`
+                                    )}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="tap-target inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-collected px-3 text-xs font-bold text-white"
+                                  >
+                                    <MessageSquare className="h-3.5 w-3.5" />
+                                    WhatsApp
+                                  </a>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onMessageTenant(t)}
+                                className="tap-target inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-arrears-soft px-3 text-xs font-bold text-arrears"
+                              >
+                                <MessageSquare className="h-3.5 w-3.5" />
+                                Remind
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </section>
                 );
               })}
@@ -473,28 +663,47 @@ export function CaretakerPortalView({
 
           {/* TAB 2: M-Pesa Paste to Admin Approval */}
           {tab === "mpesa" && (
-            <MpesaPasteCard
-              role="caretaker"
-              tenants={assignedTenants}
-              submissions={assignedMpesaSubs}
-              billingPeriod={billingPeriod}
-              currency={workspace.agency.currency}
-              onRefresh={onRefresh}
-              onToast={onToast}
-            />
+            /* Submission drawer: one full-width sheet, thumb-reachable controls */
+            <section
+              aria-label="M-Pesa submission drawer"
+              className="rounded-2xl border border-hairline bg-card p-3 shadow-card sm:p-4"
+            >
+              <div className="mb-2 flex items-center justify-between gap-2 px-1">
+                <h3 className="text-sm font-extrabold text-forest">
+                  Submit M-Pesa Payment
+                </h3>
+                <span className="rounded-full bg-arrears-soft px-2 py-0.5 text-[10px] font-bold text-arrears uppercase">
+                  For Admin approval
+                </span>
+              </div>
+              <MpesaPasteCard
+                role="caretaker"
+                tenants={assignedTenants}
+                submissions={assignedMpesaSubs}
+                billingPeriod={billingPeriod}
+                currency={workspace.agency.currency}
+                onRefresh={onRefresh}
+                onToast={onToast}
+              />
+            </section>
           )}
 
           {/* TAB 3: Move-In / Move-Out House Inspection Photos */}
           {tab === "inspections" && (
-            <InspectionSection
-              agency={workspace.agency}
-              tenants={assignedTenants}
-              agreements={assignedAgreements}
-              inspections={assignedInspections}
-              activeRole="caretaker"
-              onRefresh={onRefresh}
-              onToast={onToast}
-            />
+            <section
+              aria-label="Inspection submission drawer"
+              className="rounded-2xl border border-hairline bg-card p-3 shadow-card sm:p-4"
+            >
+              <InspectionSection
+                agency={workspace.agency}
+                tenants={assignedTenants}
+                agreements={assignedAgreements}
+                inspections={assignedInspections}
+                activeRole="caretaker"
+                onRefresh={onRefresh}
+                onToast={onToast}
+              />
+            </section>
           )}
 
           {/* TAB 4: Tenancy Agreements Step 1 Approval */}
@@ -528,7 +737,7 @@ export function CaretakerPortalView({
                             {agr.tenantName}
                           </span>
                           <span className="text-emerald-800">
-                            · {agr.plotName}
+                            · {formatPlotName(agr.plotName)}
                           </span>
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${

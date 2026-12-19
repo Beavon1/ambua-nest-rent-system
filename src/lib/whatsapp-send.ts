@@ -23,6 +23,13 @@ import {
   recordWhatsAppMessage,
   type WhatsAppRelatedType,
 } from "./whatsapp-log";
+import { resolveWhatsAppConfig } from "./whatsapp-connection";
+import { readOptOutState } from "./whatsapp-automation";
+import {
+  enqueueOutbound,
+  queueKindFromRelated,
+  settleOutbound,
+} from "./whatsapp-queue";
 
 /** Meta error code for "re-engagement required" (24h window closed). */
 export const REENGAGEMENT_ERROR_CODE = 131047;
@@ -70,6 +77,12 @@ export interface SendWhatsAppTextInput {
   relatedType?: WhatsAppRelatedType;
   relatedId?: string;
   templateName?: string;
+  /**
+   * TRUE only for the one-line "you have been unsubscribed" confirmation:
+   * the recipient has just opted out, so the normal suppression guard must not
+   * swallow the message that tells them it worked.
+   */
+  allowOptOutReply?: boolean;
 }
 
 export interface SendWhatsAppTextResult {
@@ -145,8 +158,25 @@ export async function sendWhatsAppText(
   input: SendWhatsAppTextInput
 ): Promise<SendWhatsAppTextResult> {
   const msisdn = msisdnOrError(input.to);
-  const config = getWhatsAppCloudConfig();
+  /**
+   * STRICT TENANT ISOLATION: credentials come from this agency's own WhatsApp
+   * connection. Only the platform owner's workspace may use the deployment
+   * token — an external agency never borrows Ambua Nest's number.
+   */
+  const config = await resolveWhatsAppConfig(input.agencyId);
   const body = input.body ?? "";
+  const queueId = (
+    await enqueueOutbound({
+      agencyId: input.agencyId,
+      kind: queueKindFromRelated(input.relatedType),
+      recipientPhone: msisdn || input.to,
+      bodyPreview: body,
+      templateName: input.templateName,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      credentialSource: config.source,
+    })
+  ).id;
 
   if (!msisdn) {
     const logged = await recordWhatsAppMessage({
@@ -162,6 +192,12 @@ export async function sendWhatsAppText(
       error: "Recipient phone is not a valid Kenyan number.",
       provider: "manual",
     });
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "failed",
+      error: "Recipient phone is not a valid Kenyan number.",
+    });
     return {
       status: "failed",
       waMessageId: "",
@@ -174,7 +210,49 @@ export async function sendWhatsAppText(
     };
   }
 
+  // Opt-out is honoured on every outbound path, before any HTTP call.
+  const optOut = input.allowOptOutReply
+    ? { optedOut: false, reason: "" }
+    : await readOptOutState(input.agencyId, msisdn);
+  if (optOut.optedOut) {
+    const reason =
+      "This recipient opted out of automated WhatsApp messages from this agency.";
+    const logged = await recordWhatsAppMessage({
+      agencyId: input.agencyId,
+      direction: "outbound",
+      waMessageId: `wa-suppressed-${crypto.randomUUID().slice(0, 12)}`,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      recipientPhone: msisdn,
+      templateName: input.templateName,
+      bodyPreview: body,
+      status: "failed",
+      error: reason,
+      provider: "manual",
+    });
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "suppressed",
+      error: reason,
+      credentialSource: config.source,
+    });
+    return {
+      status: "failed",
+      waMessageId: "",
+      logId: logged.id,
+      error: reason,
+      errorCode: 0,
+      provider: "manual",
+      waLinkTo: "",
+      body,
+    };
+  }
+
   if (!config.configured) {
+    const reason =
+      config.reason ||
+      "This agency has not connected its own WhatsApp Business number — send with the wa.me link.";
     const logged = await recordWhatsAppMessage({
       agencyId: input.agencyId,
       direction: "outbound",
@@ -185,14 +263,21 @@ export async function sendWhatsAppText(
       templateName: input.templateName,
       bodyPreview: body,
       status: "queued",
-      error: "WhatsApp Cloud API not configured — send with the wa.me link.",
+      error: reason,
       provider: "manual",
+    });
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "queued",
+      error: reason,
+      credentialSource: config.source,
     });
     return {
       status: "queued",
       waMessageId: "",
       logId: logged.id,
-      error: "WhatsApp Cloud API not configured — send with the wa.me link.",
+      error: reason,
       errorCode: 0,
       provider: "manual",
       waLinkTo: msisdn,
@@ -240,6 +325,13 @@ export async function sendWhatsAppText(
         json.error?.message || `WhatsApp Cloud API HTTP ${response.status}`;
       const errorCode = Number(json.error?.code ?? 0);
       await markMessageFailed(pending.id, error);
+      await settleOutbound({
+        id: queueId,
+        agencyId: input.agencyId,
+        status: "failed",
+        error,
+        credentialSource: config.source,
+      });
       return {
         status: "failed",
         waMessageId: "",
@@ -259,6 +351,13 @@ export async function sendWhatsAppText(
       await markMessageStatus(pending.id, "sent");
     }
 
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "sent",
+      waMessageId,
+      credentialSource: config.source,
+    });
     return {
       status: "sent",
       waMessageId,
@@ -275,6 +374,13 @@ export async function sendWhatsAppText(
         ? error.message
         : "Network error calling the WhatsApp API.";
     await markMessageFailed(pending.id, message);
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "failed",
+      error: message,
+      credentialSource: config.source,
+    });
     return {
       status: "failed",
       waMessageId: "",
@@ -296,12 +402,25 @@ export async function sendWhatsAppTemplate(
   input: SendWhatsAppTemplateInput
 ): Promise<SendWhatsAppTemplateResult> {
   const msisdn = msisdnOrError(input.to);
-  const config = getWhatsAppCloudConfig();
+  /** Templates travel on the agency's own WABA — same isolation rule as text. */
+  const config = await resolveWhatsAppConfig(input.agencyId);
   const languageCode = input.languageCode?.trim() || "en";
   const parameters = input.bodyParameters.map((value) =>
     sanitizeTemplateParameter(value)
   );
   const preview = input.bodyPreview || `[template:${input.templateName}]`;
+  const queueId = (
+    await enqueueOutbound({
+      agencyId: input.agencyId,
+      kind: queueKindFromRelated(input.relatedType),
+      recipientPhone: msisdn || input.to,
+      bodyPreview: preview,
+      templateName: input.templateName,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      credentialSource: config.source,
+    })
+  ).id;
 
   if (!msisdn) {
     const logged = await recordWhatsAppMessage({
@@ -317,6 +436,12 @@ export async function sendWhatsAppTemplate(
       error: "Recipient phone is not a valid Kenyan number.",
       provider: "manual",
     });
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "failed",
+      error: "Recipient phone is not a valid Kenyan number.",
+    });
     return {
       status: "failed",
       waMessageId: "",
@@ -329,7 +454,46 @@ export async function sendWhatsAppTemplate(
     };
   }
 
+  const optOut = await readOptOutState(input.agencyId, msisdn);
+  if (optOut.optedOut) {
+    const reason =
+      "This recipient opted out of automated WhatsApp messages from this agency.";
+    const logged = await recordWhatsAppMessage({
+      agencyId: input.agencyId,
+      direction: "outbound",
+      waMessageId: `wa-suppressed-${crypto.randomUUID().slice(0, 12)}`,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      recipientPhone: msisdn,
+      templateName: input.templateName,
+      bodyPreview: preview,
+      status: "failed",
+      error: reason,
+      provider: "manual",
+    });
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "suppressed",
+      error: reason,
+      credentialSource: config.source,
+    });
+    return {
+      status: "failed",
+      waMessageId: "",
+      logId: logged.id,
+      error: reason,
+      errorCode: 0,
+      provider: "manual",
+      waLinkTo: "",
+      templateName: input.templateName,
+    };
+  }
+
   if (!config.configured) {
+    const reason =
+      config.reason ||
+      "This agency has not connected its own WhatsApp Business number — send with the wa.me link.";
     const logged = await recordWhatsAppMessage({
       agencyId: input.agencyId,
       direction: "outbound",
@@ -340,14 +504,21 @@ export async function sendWhatsAppTemplate(
       templateName: input.templateName,
       bodyPreview: preview,
       status: "queued",
-      error: "WhatsApp Cloud API not configured — send with the wa.me link.",
+      error: reason,
       provider: "manual",
+    });
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "queued",
+      error: reason,
+      credentialSource: config.source,
     });
     return {
       status: "queued",
       waMessageId: "",
       logId: logged.id,
-      error: "WhatsApp Cloud API not configured — send with the wa.me link.",
+      error: reason,
       errorCode: 0,
       provider: "manual",
       waLinkTo: msisdn,
@@ -410,6 +581,13 @@ export async function sendWhatsAppTemplate(
         `WhatsApp Cloud API template HTTP ${response.status}`;
       const errorCode = Number(json.error?.code ?? 0);
       await markMessageFailed(pending.id, error);
+      await settleOutbound({
+        id: queueId,
+        agencyId: input.agencyId,
+        status: "failed",
+        error,
+        credentialSource: config.source,
+      });
       return {
         status: "failed",
         waMessageId: "",
@@ -429,6 +607,13 @@ export async function sendWhatsAppTemplate(
       await markMessageStatus(pending.id, "sent");
     }
 
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "sent",
+      waMessageId,
+      credentialSource: config.source,
+    });
     return {
       status: "sent",
       waMessageId,
@@ -445,6 +630,13 @@ export async function sendWhatsAppTemplate(
         ? error.message
         : "Network error calling the WhatsApp API.";
     await markMessageFailed(pending.id, message);
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "failed",
+      error: message,
+      credentialSource: config.source,
+    });
     return {
       status: "failed",
       waMessageId: "",

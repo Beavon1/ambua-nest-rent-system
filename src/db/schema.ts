@@ -1551,3 +1551,224 @@ export const receiptVerifications = pgTable(
 export type CommissionProofRow = typeof commissionProofs.$inferSelect;
 export type LandlordAgreementRow = typeof landlordAgreements.$inferSelect;
 export type ReceiptVerificationRow = typeof receiptVerifications.$inferSelect;
+
+/**
+ * Per-agency WhatsApp Business connection (multi-tenant).
+ *
+ * One row per `agency_id`. Credentials are stored AES-256-GCM encrypted
+ * (`*_enc` columns, see `src/lib/whatsapp-crypto.ts`) and are NEVER rendered
+ * back to the browser. `webhook_routing_key` is the unguessable path segment
+ * the agency pastes into Meta's Callback URL:
+ *
+ *     https://<host>/api/whatsapp/webhook/<webhook_routing_key>
+ *
+ * Inbound traffic is routed strictly by `phone_number_id` / `waba_id` first and
+ * by this key second — an agency's messages can never be attributed to another
+ * agency (and external agencies never inherit Ambua Nest's platform number).
+ */
+export const whatsappConnections = pgTable(
+  "whatsapp_connections",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull(),
+    /** `meta_cloud` | `twilio` | `custom` */
+    provider: text("provider").notNull().default("meta_cloud"),
+    /** Meta `phone_number_id` — the primary routing key for inbound events. */
+    phoneNumberId: text("phone_number_id").notNull().default(""),
+    /** WhatsApp Business Account id (Meta `entry.id`). */
+    wabaId: text("waba_id").notNull().default(""),
+    /** Human-readable number as shown in WhatsApp Manager (+254 7…). */
+    displayPhoneNumber: text("display_phone_number").notNull().default(""),
+    /** `not_configured` | `pending` | `connected` | `error` | `disabled` */
+    status: text("status").notNull().default("not_configured"),
+    /** Callback routing key — unique per agency, rotates on demand. */
+    webhookRoutingKey: text("webhook_routing_key").notNull().default(""),
+    /** AES-256-GCM ciphertexts. Empty string = not set. */
+    accessTokenEnc: text("access_token_enc").notNull().default(""),
+    appSecretEnc: text("app_secret_enc").notNull().default(""),
+    verifyTokenEnc: text("verify_token_enc").notNull().default(""),
+    apiVersion: text("api_version").notNull().default("v21.0"),
+    /** Last inbound event / last send problem, for the Settings health card. */
+    lastEventAt: timestamp("last_event_at", { withTimezone: true }),
+    lastError: text("last_error").notNull().default(""),
+    verifiedAt: text("verified_at").notNull().default(""),
+    createdByUserId: text("created_by_user_id").notNull().default(""),
+    createdByName: text("created_by_name").notNull().default(""),
+    updatedByUserId: text("updated_by_user_id").notNull().default(""),
+    updatedByName: text("updated_by_name").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_wa_connections_agency").on(table.agencyId),
+    uniqueIndex("uq_wa_connections_phone_number_id")
+      .on(table.phoneNumberId)
+      .where(sql`${table.phoneNumberId} <> ''`),
+    uniqueIndex("uq_wa_connections_routing_key")
+      .on(table.webhookRoutingKey)
+      .where(sql`${table.webhookRoutingKey} <> ''`),
+    index("idx_wa_connections_status").on(table.status),
+  ]
+);
+
+/**
+ * Agency-scoped auto-reply rules for inbound WhatsApp traffic.
+ *
+ * Business hours, after-hours text, fallback text and opt-out keywords are all
+ * per `agency_id`: a message arriving on one agency's number is answered with
+ * that agency's wording only.
+ */
+export const whatsappAutomation = pgTable(
+  "whatsapp_automation",
+  {
+    agencyId: text("agency_id").primaryKey(),
+    autoReplyEnabled: boolean("auto_reply_enabled").notNull().default(true),
+    businessHoursEnabled: boolean("business_hours_enabled").notNull().default(true),
+    /** ISO weekday numbers, 1 = Monday … 7 = Sunday. */
+    businessDays: text("business_days").notNull().default("1,2,3,4,5"),
+    /** `HH:MM` in `timezone`. */
+    businessStart: text("business_start").notNull().default("08:00"),
+    businessEnd: text("business_end").notNull().default("17:00"),
+    timezone: text("timezone").notNull().default("Africa/Nairobi"),
+    afterHoursText: text("after_hours_text")
+      .notNull()
+      .default(
+        "Thank you for your message. Our office is closed right now — we will reply when we open."
+      ),
+    fallbackText: text("fallback_text")
+      .notNull()
+      .default("Thank you for your message. A member of our team will get back to you shortly."),
+    optOutEnabled: boolean("opt_out_enabled").notNull().default(true),
+    /** Comma-separated keywords, matched case-insensitively on the whole text. */
+    optOutKeywords: text("opt_out_keywords").notNull().default("STOP,UNSUBSCRIBE,STOP ALL"),
+    optOutReplyText: text("opt_out_reply_text")
+      .notNull()
+      .default("You have been unsubscribed from automated WhatsApp messages. Reply START to resume."),
+    updatedByUserId: text("updated_by_user_id").notNull().default(""),
+    updatedByName: text("updated_by_name").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [index("idx_wa_automation_agency").on(table.agencyId)]
+);
+
+/** Numbers that asked an agency to stop automated WhatsApp messages. */
+export const whatsappOptOuts = pgTable(
+  "whatsapp_opt_outs",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull(),
+    /** Normalised MSISDN (2547…). */
+    phone: text("phone").notNull(),
+    /** `opt_out` | `opt_in` */
+    state: text("state").notNull().default("opt_out"),
+    reason: text("reason").notNull().default(""),
+    source: text("source").notNull().default("webhook"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_wa_opt_out_agency_phone").on(table.agencyId, table.phone),
+    index("idx_wa_opt_out_state").on(table.agencyId, table.state),
+  ]
+);
+
+/**
+ * Outbound queue: receipts, reminders, notices and chat replies, one row per
+ * attempt, scoped to the sending agency.
+ *
+ * The row is written BEFORE the HTTP call so a crash still leaves a queue entry,
+ * and `whatsapp_messages` remains the delivery log that Meta's status callbacks
+ * advance. `template_status` snapshots the approved-template state at send time
+ * (`not_applicable` for free-form text inside the 24-hour window).
+ */
+export const whatsappOutboundQueue = pgTable(
+  "whatsapp_outbound_queue",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull(),
+    /** receipt | reminder | notice | chat | other */
+    kind: text("kind").notNull().default("other"),
+    recipientPhone: text("recipient_phone").notNull().default(""),
+    bodyPreview: text("body_preview").notNull().default(""),
+    templateName: text("template_name").notNull().default(""),
+    /** `not_applicable` | `unknown` | `pending` | `approved` | `rejected` | `paused` */
+    templateStatus: text("template_status").notNull().default("not_applicable"),
+    /** queued | sending | sent | failed | suppressed | cancelled */
+    status: text("status").notNull().default("queued"),
+    /** Provider config used: `agency` (own WABA) | `platform` | `none`. */
+    credentialSource: text("credential_source").notNull().default("none"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error").notNull().default(""),
+    waMessageId: text("wa_message_id").notNull().default(""),
+    relatedType: text("related_type").notNull().default(""),
+    relatedId: text("related_id").notNull().default(""),
+    createdByName: text("created_by_name").notNull().default(""),
+    processedAt: timestamp("processed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_wa_queue_agency_status").on(table.agencyId, table.status),
+    index("idx_wa_queue_agency_kind").on(table.agencyId, table.kind),
+    index("idx_wa_queue_created").on(table.createdAt),
+  ]
+);
+
+/**
+ * Approved-template registry, per agency.
+ *
+ * Meta approves templates per WABA, so status is tracked per `agency_id` and
+ * surfaced next to every queued message. `unknown` means "not synced yet".
+ */
+export const whatsappTemplates = pgTable(
+  "whatsapp_templates",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull(),
+    name: text("name").notNull(),
+    languageCode: text("language_code").notNull().default("en"),
+    /** `UTILITY` | `MARKETING` | `AUTHENTICATION` */
+    category: text("category").notNull().default("UTILITY"),
+    /** `approved` | `pending` | `rejected` | `paused` | `unknown` */
+    status: text("status").notNull().default("unknown"),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    note: text("note").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_wa_templates_agency_name_lang").on(
+      table.agencyId,
+      table.name,
+      table.languageCode
+    ),
+    index("idx_wa_templates_agency_status").on(table.agencyId, table.status),
+  ]
+);
+
+export type WhatsAppConnectionRow = typeof whatsappConnections.$inferSelect;
+export type WhatsAppAutomationRow = typeof whatsappAutomation.$inferSelect;
+export type WhatsAppOptOutRow = typeof whatsappOptOuts.$inferSelect;
+export type WhatsAppQueueRow = typeof whatsappOutboundQueue.$inferSelect;
+export type WhatsAppTemplateRow = typeof whatsappTemplates.$inferSelect;

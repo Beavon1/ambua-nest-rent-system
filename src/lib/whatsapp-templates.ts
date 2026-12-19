@@ -1,0 +1,197 @@
+/**
+ * Per-agency WhatsApp message templates.
+ *
+ * Meta requires an approved template to message someone outside the 24-hour
+ * window (receipts, reminders, notices). Each agency's templates live on its own
+ * WABA, so the local mirror is keyed by `(agency_id, name, language_code)` and
+ * is refreshed only from that agency's own connection.
+ */
+import { and, asc, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { whatsappTemplates } from "@/db/schema";
+import { loadConnection, resolveWhatsAppConfig } from "./whatsapp-connection";
+import { writeAuditLog } from "./audit";
+
+export type TemplateCategory = "UTILITY" | "MARKETING" | "AUTHENTICATION";
+export type TemplateState = "approved" | "pending" | "rejected" | "paused" | "unknown";
+
+export interface TemplateView {
+  id: string;
+  name: string;
+  languageCode: string;
+  category: TemplateCategory;
+  status: TemplateState;
+  lastSyncedAt: string;
+}
+
+export function normalizeTemplateState(raw: string | null | undefined): TemplateState {
+  const value = (raw ?? "").trim().toLowerCase();
+  if (value === "approved" || value === "pending" || value === "rejected" || value === "paused") {
+    return value;
+  }
+  return "unknown";
+}
+
+function normalizeCategory(raw: string | null | undefined): TemplateCategory {
+  const value = (raw ?? "").trim().toUpperCase();
+  if (value === "MARKETING" || value === "AUTHENTICATION") return value;
+  return "UTILITY";
+}
+
+export async function listTemplates(agencyId: string): Promise<TemplateView[]> {
+  const rows = await db
+    .select()
+    .from(whatsappTemplates)
+    .where(eq(whatsappTemplates.agencyId, agencyId))
+    .orderBy(asc(whatsappTemplates.name), asc(whatsappTemplates.languageCode));
+
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    languageCode: row.languageCode,
+    category: normalizeCategory(row.category),
+    status: normalizeTemplateState(row.status),
+    lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : "",
+  }));
+}
+
+interface GraphTemplate {
+  name?: string;
+  status?: string;
+  category?: string;
+  language?: string;
+}
+
+export interface TemplateSyncResult {
+  ok: boolean;
+  synced: number;
+  error: string;
+  code?: string;
+}
+
+/**
+ * Pulls the template list from the agency's own WABA and mirrors it locally.
+ * Never throws: the settings card shows the error text instead.
+ */
+export async function syncTemplates(input: {
+  agencyId: string;
+  actorName: string;
+}): Promise<TemplateSyncResult> {
+  const config = await resolveWhatsAppConfig(input.agencyId);
+  if (!config.configured || config.source !== "agency") {
+    return {
+      ok: false,
+      synced: 0,
+      error:
+        config.reason ||
+        "Connect this agency's own WhatsApp Business number before syncing templates.",
+      code: "NOT_CONNECTED",
+    };
+  }
+
+  const row = await loadConnection(input.agencyId).catch(() => null);
+  const wabaId = (row?.wabaId ?? "").trim();
+  if (!wabaId) {
+    return {
+      ok: false,
+      synced: 0,
+      error: "Add the WhatsApp Business Account (WABA) id before syncing templates.",
+      code: "NO_WABA",
+    };
+  }
+
+  let payload: { data?: GraphTemplate[]; error?: { message?: string } } = {};
+  try {
+    const url =
+      `https://graph.facebook.com/${config.apiVersion}/${encodeURIComponent(wabaId)}` +
+      `/message_templates?fields=name,status,category,language&limit=200`;
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${config.accessToken}` },
+      cache: "no-store",
+    });
+    payload = (await response.json().catch(() => ({}))) as typeof payload;
+    if (!response.ok) {
+      const error = payload.error?.message || `Graph API HTTP ${response.status}`;
+      return { ok: false, synced: 0, error, code: "GRAPH_ERROR" };
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      synced: 0,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Could not reach the WhatsApp Graph API.",
+      code: "NETWORK",
+    };
+  }
+
+  const templates = Array.isArray(payload.data) ? payload.data : [];
+  const now = new Date();
+  let synced = 0;
+
+  for (const template of templates) {
+    const name = (template.name ?? "").trim();
+    if (!name) continue;
+    const languageCode = (template.language ?? "en").trim() || "en";
+    const status = normalizeTemplateState(template.status);
+    const category = normalizeCategory(template.category);
+    try {
+      await db
+        .insert(whatsappTemplates)
+        .values({
+          id: `wat-${name.slice(0, 24)}-${languageCode}`.replace(/[^a-zA-Z0-9_-]/g, ""),
+          agencyId: input.agencyId,
+          name,
+          languageCode,
+          category,
+          status,
+          lastSyncedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [
+            whatsappTemplates.agencyId,
+            whatsappTemplates.name,
+            whatsappTemplates.languageCode,
+          ],
+          set: { category, status, lastSyncedAt: now, updatedAt: now },
+        });
+      synced += 1;
+    } catch (error) {
+      console.error("[whatsapp-templates] upsert failed:", error);
+    }
+  }
+
+  await writeAuditLog({
+    agencyId: input.agencyId,
+    actorRole: "admin",
+    actorName: input.actorName,
+    action: "whatsapp.templates_synced",
+    entityType: "whatsapp_templates",
+    entityId: input.agencyId,
+    summary: `${input.actorName} synced ${synced} WhatsApp template(s).`,
+  });
+
+  return { ok: true, synced, error: "" };
+}
+
+/** True when this agency has at least one approved template for `name`. */
+export async function hasApprovedTemplate(
+  agencyId: string,
+  name: string
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: whatsappTemplates.id })
+    .from(whatsappTemplates)
+    .where(
+      and(
+        eq(whatsappTemplates.agencyId, agencyId),
+        eq(whatsappTemplates.name, name),
+        eq(whatsappTemplates.status, "approved")
+      )
+    )
+    .limit(1);
+  return Boolean(row);
+}

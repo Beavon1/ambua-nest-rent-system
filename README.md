@@ -66,10 +66,11 @@ auto-submit the code.
 | --- | --- | --- |
 | `DATABASE_URL` | yes | PostgreSQL connection string |
 | `ADMIN_ACCESS_CODE` | recommended | Pins the admin access code (rotate by changing it) |
-| `WHATSAPP_VERIFY_TOKEN` | for webhook | Meta `hub.verify_token`. **In production the webhook refuses to verify when this is unset (503).** |
-| `WHATSAPP_APP_SECRET` | recommended | Enables `X-Hub-Signature-256` HMAC verification of inbound WhatsApp payloads |
-| `WHATSAPP_CLOUD_ACCESS_TOKEN` / `WHATSAPP_TOKEN` | for outbound sends | Cloud API bearer token. Either name works — the first one set wins. |
-| `WHATSAPP_PHONE_NUMBER_ID` | for outbound sends | Sender phone number id from Meta. |
+| `WHATSAPP_CONFIG_KEY` | for per-agency WhatsApp | Encryption key for the credentials agencies store in **Settings → WhatsApp** (AES-256-GCM). Falls back to `SESSION_SECRET` → `AUTH_SECRET` → `ADMIN_ACCESS_CODE`. |
+| `WHATSAPP_VERIFY_TOKEN` | for webhook | Meta `hub.verify_token`. **In production the webhook refuses to verify when this is unset (503).** An agency that stores its own verify token uses that one instead. |
+| `WHATSAPP_APP_SECRET` | recommended | Enables `X-Hub-Signature-256` HMAC verification of inbound WhatsApp payloads. An agency that stores its own app secret uses that one instead. |
+| `WHATSAPP_CLOUD_ACCESS_TOKEN` / `WHATSAPP_TOKEN` | platform owner only | Cloud API bearer token for **the platform owner's own workspace**. External agencies must connect their own number — there is no fallback. |
+| `WHATSAPP_PHONE_NUMBER_ID` | platform owner only | Sender phone number id that belongs to the platform owner's workspace. |
 | `WHATSAPP_API_VERSION` | optional | Graph API version, default `v21.0`. |
 | `WHATSAPP_TEMPLATE_BREACH_NOTICE` | optional | Utility template name for eviction notices, default `tenancy_breach_notice`. |
 | `WHATSAPP_TEMPLATE_WATER_REMINDER` | optional | Utility template name for water reminders, default `water_bill_reminder`. |
@@ -345,6 +346,35 @@ sender uses, so what the agent reads is what the tenant receives.
 from Meta's status callbacks. Inbound messages are deduplicated on
 `wa_message_id` before the AI runs, so a webhook retry never sends a second
 reply.
+
+## Per-agency WhatsApp (each agency brings its own number)
+
+Every agency connects **its own** WhatsApp Business number in
+**Settings → WhatsApp** (`/settings/whatsapp`). Nothing is shared:
+
+| Concern | Where it lives | Isolation rule |
+| --- | --- | --- |
+| Credentials | `whatsapp_connections` | Access token, app secret and verify token are encrypted with AES-256-GCM (`WHATSAPP_CONFIG_KEY`). One row per agency. |
+| Inbound routing | `whatsapp_connections.phone_number_id` / `waba_id` | An event is attributed only to the agency that owns that number — there is **no** "first agency" fallback. Unknown numbers are acknowledged and dropped. |
+| Callback URL | `webhook_routing_key` | `https://<host>/api/whatsapp/webhook/<key>`; the key is unguessable and can be rotated (the old URL dies). The event's `phone_number_id` must match the connection behind the key. |
+| Auto-reply | `whatsapp_automation` | Business days/hours + timezone, after-hours text, fallback text, opt-out keywords. Keyed by `agency_id`. |
+| Opt-out | `whatsapp_opt_outs` | `STOP` / `UNSUBSCRIBE` (configurable) sets `opt_out`; every send to that number on that agency is `suppressed` — except the one-line confirmation. |
+| Outbound queue | `whatsapp_outbound_queue` | `queued → sending → sent / failed / suppressed / cancelled`, with `kind` (`receipt`/`reminder`/`notice`/`chat`), `template_status` and `credential_source`. |
+| Templates | `whatsapp_templates` | Mirrored from the agency's own WABA with its approval status. |
+
+Rules that hold everywhere:
+
+* **No credential fallback.** `resolveWhatsAppConfig(agencyId)` returns the
+  agency's own WABA, or — for the platform owner's workspace only — the
+  deployment env token, or nothing. An external agency with no connection sends
+  nothing: the message is queued with a `wa.me` link the staff can send by hand.
+* **Owner-only edits.** `staffCan(actor, "manage_whatsapp")` is granted to
+  `agency_owner` only. `office_manager` can read the page, `field_agent` cannot
+  reach it at all. Credentials are never rendered back to the browser — only
+  "stored / not stored" flags.
+* **Never in `/super-admin`.** The platform console reads the workspace payload,
+  which does not include any WhatsApp connection column.
+
 
 ## Database / migrations
 

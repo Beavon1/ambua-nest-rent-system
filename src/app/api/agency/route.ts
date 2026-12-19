@@ -11,6 +11,8 @@ import {
 } from "@/lib/rbac";
 
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { forbiddenResponse } from "@/lib/rbac";
+import { staffCan } from "@/lib/staff";
 
 export const dynamic = "force-dynamic";
 
@@ -100,6 +102,19 @@ export async function PATCH(request: NextRequest) {
 
     const writeDenied = await requireWriteAccess(actor);
     if (writeDenied) return writeDenied;
+
+    /**
+     * Staff permissions:
+     *  - field agents never change agency settings (branding, Paybill, stamp…);
+     *  - office managers may save day-to-day settings but not branding, Paybill
+     *    or the commission rate — those stay with the CEO.
+     */
+    if (!staffCan(actor, "edit_branding")) {
+      return forbiddenResponse(
+        "Forbidden: only the agency owner (CEO) can change agency branding, stamp and document settings."
+      );
+    }
+
     const parsed = updateAgencySchema.safeParse(body);
     if (!parsed.success) {
       return Response.json(
@@ -110,6 +125,17 @@ export async function PATCH(request: NextRequest) {
 
     const { agencyId: _ignored, ...restData } = parsed.data;
     void _ignored;
+
+    if (!staffCan(actor, "edit_commission") && restData.defaultCommissionRate !== undefined) {
+      return forbiddenResponse(
+        "Forbidden: the management commission rate can only be changed by the agency owner (CEO)."
+      );
+    }
+    if (!staffCan(actor, "edit_paybill") && restData.paybillNumber !== undefined) {
+      return forbiddenResponse(
+        "Forbidden: the agency Paybill / Till number can only be changed by the agency owner (CEO)."
+      );
+    }
 
     const updated = await withDatabaseReady(async () => {
       // The platform credit is locked on every plan — never plan-gated.

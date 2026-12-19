@@ -27,6 +27,8 @@ import {
   requireActorScope,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { isFieldAgent } from "@/lib/staff";
+import { stageApproval, stagedResponse } from "@/lib/approvals";
 
 export const dynamic = "force-dynamic";
 
@@ -153,6 +155,24 @@ export async function POST(request: NextRequest) {
         "submit M-Pesa messages for this plot"
       );
       if (scopeErr) return { response: scopeErr };
+
+      /**
+       * Maker-Checker: a field agent's M-Pesa paste waits for the CEO. Nothing
+       * is ingested here — no reconciliation event, no submission row, no
+       * ledger entry, no receipt.
+       */
+      if (isFieldAgent(actor)) {
+        const staged = await stageApproval({
+          actor,
+          kind: "payment",
+          source: "/api/mpesa",
+          payload: { ...parsedInput.data },
+          summary: `M-Pesa paste ${mpesaCode} · KES ${amount.toLocaleString()} for ${tenant.fullName} — ${plot.name} Unit ${tenant.unitNumber}, period ${billingPeriod}.`,
+          plotId: plot.id,
+          tenantId: tenant.id,
+        });
+        return { staged };
+      }
 
       // Record the confirmation exactly once. A receipt number (or identical
       // message content) that was already ingested is refused here, before any
@@ -416,6 +436,7 @@ export async function POST(request: NextRequest) {
     });
 
     if ("response" in result && result.response) return result.response;
+    if ("staged" in result && result.staged) return stagedResponse(result.staged);
     if ("error" in result) {
       return Response.json(
         {

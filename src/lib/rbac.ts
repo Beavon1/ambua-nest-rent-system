@@ -4,6 +4,7 @@ import { agencies, plots as plotsTable } from "@/db/schema";
 import { DEFAULT_AGENCY_ID } from "@/db/bootstrap";
 import { asc, desc, eq } from "drizzle-orm";
 import type { ViewRole } from "./types";
+import { staffCanSeePlot } from "./staff";
 import {
   normalizeRole,
   readSessionTokenFromRequest,
@@ -28,6 +29,10 @@ export interface ActorContext {
   authenticated: boolean;
   role: ViewRole;
   agencyId: string;
+  /** `agency_users.id` — empty for legacy access-code / portal sessions. */
+  userId: string;
+  /** `agency_owner` | `office_manager` | `field_agent` ("" = agency owner). */
+  staffRole: string;
   agencyExplicit: boolean;
   landlordName: string;
   caretakerName: string;
@@ -42,6 +47,8 @@ function anonymousActor(): ActorContext {
     authenticated: false,
     role: "admin",
     agencyId: "",
+    userId: "",
+    staffRole: "",
     agencyExplicit: false,
     landlordName: "",
     caretakerName: "",
@@ -57,6 +64,8 @@ function actorFromSession(session: ResolvedSession): ActorContext {
     authenticated: true,
     role: normalizeRole(session.role),
     agencyId: session.agencyId,
+    userId: session.userId ?? "",
+    staffRole: session.staffRole ?? "",
     agencyExplicit: true,
     landlordName: session.landlordName,
     caretakerName: session.caretakerName,
@@ -232,12 +241,16 @@ export function isPlotAccessibleByActor(
     agencyId: string;
     landlordName: string;
     caretakerName: string;
+    /** Optional: per-plot field-agent restriction. */
+    restrictedAgentIds?: string | null;
   }
 ): boolean {
   if (!actor.authenticated) return false;
   if (!actor.agencyId || plot.agencyId !== actor.agencyId) return false;
 
-  if (actor.role === "admin") return true;
+  // Office staff (owner / manager / field agent). Field agents see every plot in
+  // their agency unless the plot names specific agents.
+  if (actor.role === "admin") return staffCanSeePlot(actor, plot);
 
   if (actor.role === "landlord") {
     if (!actor.landlordName) return false;
@@ -269,6 +282,7 @@ export async function getAccessiblePlotIds(
     agencyId: string;
     landlordName: string;
     caretakerName: string;
+    restrictedAgentIds?: string | null;
   }>
 ): Promise<string[]> {
   if (!actor.authenticated || !actor.agencyId) return [];
@@ -281,6 +295,7 @@ export async function getAccessiblePlotIds(
         agencyId: plotsTable.agencyId,
         landlordName: plotsTable.landlordName,
         caretakerName: plotsTable.caretakerName,
+        restrictedAgentIds: plotsTable.restrictedAgentIds,
       })
       .from(plotsTable)
       .where(eq(plotsTable.agencyId, actor.agencyId)));
@@ -295,6 +310,7 @@ export function assertPlotScope(
     name?: string;
     landlordName: string;
     caretakerName: string;
+    restrictedAgentIds?: string | null;
   },
   actionLabel = "access this plot"
 ): Response | null {
@@ -304,7 +320,14 @@ export function assertPlotScope(
   const agErr = assertSameAgency(actor, plot.agencyId, "plot");
   if (agErr) return agErr;
 
-  if (actor.role === "admin") return null;
+  if (actor.role === "admin") {
+    if (!staffCanSeePlot(actor, plot)) {
+      return forbiddenResponse(
+        `Forbidden: plot "${plot.name ?? ""}" is restricted to specific agents by the agency owner.`
+      );
+    }
+    return null;
+  }
 
   if (actor.role === "landlord") {
     if (!actor.landlordName) {

@@ -2,7 +2,8 @@
 
 import React, { useState } from "react";
 import { X, Building2, Save, AlertCircle } from "lucide-react";
-import type { PlotSummary } from "@/lib/types";
+import type { AgencyStaffItem, PlotSummary } from "@/lib/types";
+import { parseRestrictedAgentIds } from "@/lib/staff";
 
 interface PlotModalProps {
   open: boolean;
@@ -10,6 +11,10 @@ interface PlotModalProps {
   editingPlot: PlotSummary | null;
   existingLandlords?: Array<{ name: string; phone: string }>;
   existingCaretakers?: Array<{ name: string; phone: string }>;
+  /** Field agents in this agency (for the optional per-plot restriction). */
+  fieldAgents?: AgencyStaffItem[];
+  /** Only the CEO may change the per-plot agent restriction. */
+  canRestrictAgents?: boolean;
   defaultCommissionRate: number;
   onSave: (payload: {
     id?: string;
@@ -23,6 +28,7 @@ interface PlotModalProps {
     commissionRate: number;
     totalUnits: number;
     notes: string;
+    restrictedAgentIds: string[];
   }) => Promise<void>;
 }
 
@@ -41,6 +47,8 @@ function PlotModalInner({
   editingPlot,
   existingLandlords = [],
   existingCaretakers = [],
+  fieldAgents = [],
+  canRestrictAgents = false,
   defaultCommissionRate,
   onSave,
 }: PlotModalProps) {
@@ -66,6 +74,9 @@ function PlotModalInner({
     String(editingPlot?.totalUnits ?? 10)
   );
   const [notes, setNotes] = useState(editingPlot?.notes ?? "");
+  const [restrictedAgentIds, setRestrictedAgentIds] = useState<string[]>(
+    parseRestrictedAgentIds(editingPlot?.restrictedAgentIds)
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -91,6 +102,7 @@ function PlotModalInner({
         commissionRate: Number(commissionRate) || 5,
         totalUnits: Math.max(0, Math.round(Number(totalUnits) || 0)),
         notes: notes.trim(),
+        restrictedAgentIds,
       });
       onClose();
     } catch (err) {
@@ -308,6 +320,64 @@ function PlotModalInner({
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
             />
           </div>
+
+          {canRestrictAgents && (
+            <section className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <p className="text-[11px] font-extrabold text-slate-800">
+                Field-agent access (optional)
+              </p>
+              <p className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
+                Leave every agent unticked for office-wide visibility — any field agent can
+                cover this plot. Tick specific agents to restrict it to them.
+              </p>
+              {fieldAgents.length === 0 ? (
+                <p className="mt-2 text-[10.5px] text-slate-500">
+                  No field agents in this agency yet. Add them under Office Team.
+                </p>
+              ) : (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {fieldAgents.map((agent) => {
+                    const checked = restrictedAgentIds.includes(agent.id);
+                    return (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        onClick={() =>
+                          setRestrictedAgentIds((prev) =>
+                            checked
+                              ? prev.filter((id) => id !== agent.id)
+                              : [...prev, agent.id]
+                          )
+                        }
+                        className={`rounded-lg border px-2 py-1 text-[10.5px] font-bold transition ${
+                          checked
+                            ? "border-[#064E3B] bg-emerald-50 text-emerald-900"
+                            : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        }`}
+                        title={agent.email}
+                      >
+                        {checked ? "✓ " : ""}
+                        {agent.fullName}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {restrictedAgentIds.length === 0 ? (
+                <p className="mt-2 text-[10px] font-semibold text-emerald-700">
+                  Office-wide visibility (default)
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setRestrictedAgentIds([])}
+                  className="mt-2 text-[10px] font-bold text-[#064E3B] underline"
+                >
+                  Clear restriction — allow every field agent
+                </button>
+              )}
+            </section>
+          )}
 
           <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
             <button

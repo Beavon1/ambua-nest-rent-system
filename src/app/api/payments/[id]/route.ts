@@ -9,6 +9,8 @@ import {
   resolveActorContext,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { forbiddenResponse } from "@/lib/rbac";
+import { staffCan } from "@/lib/staff";
 import { writeAuditLog } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +25,13 @@ export async function DELETE(
 
     const denied = requireRoles(actor, ["admin"], "delete payment records");
     if (denied) return denied;
+
+    // Field agents can never delete a confirmed payment from the ledger.
+    if (!staffCan(actor, "delete_payments")) {
+      return forbiddenResponse(
+        "Forbidden: field agents cannot delete confirmed payments. Ask the agency owner or an office manager to reverse the entry."
+      );
+    }
 
     const subscriptionDenied = await requireWriteAccess(actor);
     if (subscriptionDenied) return subscriptionDenied;

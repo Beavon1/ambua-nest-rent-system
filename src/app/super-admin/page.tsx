@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { agencies } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { getServerSession } from "@/lib/session";
+import { normalizeStaffRole } from "@/lib/staff";
 import { SuperAdminDashboard } from "@/components/SuperAdminDashboard";
 
 export const dynamic = "force-dynamic";
@@ -22,6 +23,12 @@ async function isPlatformOwner(): Promise<boolean> {
   return withDatabaseReady(async () => {
     const session = await getServerSession();
     if (!session || session.role !== "admin" || !session.agencyId) return false;
+    // Field agents and office managers are never platform owners, even inside
+    // the platform agency's own workspace.
+    if (session.userId) return false;
+    if (session.staffRole && normalizeStaffRole(session.staffRole) !== "agency_owner") {
+      return false;
+    }
     const [row] = await db
       .select({ isPlatformOwner: agencies.isPlatformOwner })
       .from(agencies)

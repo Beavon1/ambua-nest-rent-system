@@ -36,6 +36,22 @@ export async function POST(request: NextRequest) {
     const denied = requireRoles(actor, ["admin"], "switch agency workspaces");
     if (denied) return denied;
 
+    /**
+     * STAFF PIN: a staff login (`agency_users`) belongs to exactly one agency.
+     * Switching workspaces would re-mint the session without its staff role,
+     * silently promoting a field agent to full owner of another agency — so
+     * staff sessions are pinned instead.
+     */
+    if (actor.userId || actor.staffRole) {
+      return Response.json(
+        {
+          error: "Staff logins are pinned to their own agency workspace.",
+          code: "WORKSPACE_SCOPE",
+        },
+        { status: 403, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
     const parsed = switchSchema.safeParse(body);
     if (!parsed.success) {
       return Response.json(
@@ -89,6 +105,8 @@ export async function POST(request: NextRequest) {
           role: "admin",
           agencyId: target.id,
           actorName: actor.actorName || "Agency Admin",
+          userId: actor.userId,
+          staffRole: actor.staffRole,
         },
         {
           ip: clientIpFromRequest(request),

@@ -17,7 +17,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-19.3";
+export const BOOTSTRAP_VERSION = "2026-12-19.4";
 
 export interface BootstrapStatus {
   version: string;
@@ -958,6 +958,130 @@ async function runSchemaMigrations(): Promise<void> {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
     `);
+
+    // ---------------------------------------------------------------------
+    // Multi-staff office accounts + Maker-Checker approval queue.
+    // Additive only: new tables and defaulted columns, so an existing
+    // production database upgrades in place. Every statement is
+    // savepoint-guarded by `wrapClientInSavepoints`.
+    // ---------------------------------------------------------------------
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS agency_users (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        full_name TEXT NOT NULL,
+        phone TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT 'field_agent',
+        password_hash TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        created_by_user_id TEXT NOT NULL DEFAULT '',
+        created_by_name TEXT NOT NULL DEFAULT '',
+        last_login_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_agency_users_email ON agency_users(email);
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_agency_users_agency ON agency_users(agency_id);
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_agency_users_role ON agency_users(role);
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS pending_approvals (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending_approval',
+        summary TEXT NOT NULL DEFAULT '',
+        payload TEXT NOT NULL DEFAULT '{}',
+        source TEXT NOT NULL DEFAULT '',
+        target_id TEXT NOT NULL DEFAULT '',
+        plot_id TEXT NOT NULL DEFAULT '',
+        tenant_id TEXT NOT NULL DEFAULT '',
+        submitted_by_user_id TEXT NOT NULL DEFAULT '',
+        submitted_by_name TEXT NOT NULL DEFAULT '',
+        reviewed_by_user_id TEXT NOT NULL DEFAULT '',
+        reviewed_by_name TEXT NOT NULL DEFAULT '',
+        reviewed_at TEXT NOT NULL DEFAULT '',
+        review_note TEXT NOT NULL DEFAULT '',
+        applied_entity_id TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_pending_approvals_agency ON pending_approvals(agency_id);
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_pending_approvals_status ON pending_approvals(status);
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_pending_approvals_kind ON pending_approvals(kind);
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_pending_approvals_submitter ON pending_approvals(submitted_by_user_id);
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_pending_approvals_created ON pending_approvals(created_at);
+    `);
+    await client.query(
+      `ALTER TABLE pending_approvals ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';`
+    );
+
+    // Session → staff user binding (legacy sessions stay valid: the columns
+    // default to '' and an empty staff_role is treated as the agency owner).
+    await client.query(
+      `ALTER TABLE auth_sessions ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
+      `ALTER TABLE auth_sessions ADD COLUMN IF NOT EXISTS staff_role TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
+      `CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);`
+    );
+
+    // Optional per-plot field-agent restriction (empty = office-wide visibility).
+    await client.query(
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS restricted_agent_ids TEXT NOT NULL DEFAULT '';`
+    );
+
+    // Maker-Checker stamps on the ledger tables.
+    await client.query(
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS created_by_user_id TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS created_by_name TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS approved_by_user_id TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS approved_by_name TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT 'approved';`
+    );
+    await client.query(
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS created_by_user_id TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS created_by_name TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS approved_by_user_id TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS approved_by_name TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT 'approved';`
+    );
 
     // ---------------------------------------------------------------------
     // Eviction / notice-to-vacate register and water bill reminder log.

@@ -22,6 +22,8 @@ import {
 } from "@/lib/rbac";
 
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { isFieldAgent } from "@/lib/staff";
+import { stageApproval, stagedResponse } from "@/lib/approvals";
 
 export const dynamic = "force-dynamic";
 
@@ -193,6 +195,23 @@ ${defaultDepositNotes}
 Agency Terms:
 This notice is issued pursuant to the residential tenancy terms managed by ${agencyTitle}. Copies of this signed notice shall be retained by the Tenant, Caretaker, Managing Agent, and Landlord.`;
 
+      /**
+       * Maker-Checker: a field agent's eviction / vacate notice waits for the
+       * CEO. No notice row, notification or dispatch happens before approval.
+       */
+      if (isFieldAgent(actor)) {
+        const staged = await stageApproval({
+          actor,
+          kind: "eviction",
+          source: "/api/notices",
+          payload: { ...parsed.data },
+          summary: `${parsed.data.initiatedBy === "tenant" ? "Tenant vacate notice" : "Eviction / vacate notice"} — ${tenant.fullName}, ${plot.name} Unit ${tenant.unitNumber}, vacate ${vacateDate}.`,
+          plotId: plot.id,
+          tenantId: tenant.id,
+        });
+        return { staged };
+      }
+
       const id = `not-${crypto.randomUUID().slice(0, 12)}`;
       const signToken = `ntc-${crypto.randomBytes(10).toString("hex")}`;
       const now = new Date();
@@ -260,6 +279,9 @@ This notice is issued pursuant to the residential tenancy terms managed by ${age
     if ("response" in result && result.response) return result.response;
     if ("error" in result) {
       return Response.json({ error: result.error }, { status: result.status });
+    }
+    if ("staged" in result && result.staged) {
+      return stagedResponse(result.staged);
     }
 
     return Response.json({ notice: result.notice }, { status: 201 });

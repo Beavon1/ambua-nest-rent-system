@@ -12,6 +12,9 @@ import {
   requireActorScope,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { isFieldAgent, serializeRestrictedAgentIds, staffCan } from "@/lib/staff";
+import { agencyUsers } from "@/db/schema";
+import { stageApproval, stagedResponse } from "@/lib/approvals";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 import { phoneForStorage } from "@/lib/phone";
 
@@ -35,6 +38,7 @@ const createPlotSchema = z.object({
   commissionRate: z.coerce.number().min(0).max(100).optional().default(5),
   totalUnits: z.coerce.number().int().min(0).max(5000).optional().default(0),
   notes: z.string().trim().max(1000).optional().default(""),
+  restrictedAgentIds: z.array(z.string().trim()).optional(),
 });
 
 export async function GET(request: NextRequest) {
@@ -100,6 +104,34 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    /** Maker-Checker: a field agent's new plot waits for the CEO. */
+    if (isFieldAgent(actor)) {
+      const staged = await stageApproval({
+        actor,
+        kind: "plot",
+        source: "/api/plots",
+        payload: { ...parsed.data },
+        summary: `New plot "${parsed.data.name}" — Landlord ${parsed.data.landlordName}, ${parsed.data.totalUnits} unit(s), ${parsed.data.commissionRate}% commission.`,
+      });
+      return stagedResponse(staged);
+    }
+
+    // Only the CEO may scope a brand-new plot to specific field agents; the
+    // ids must belong to this agency or they are silently dropped.
+    let restrictedAgentIds = "";
+    if (parsed.data.restrictedAgentIds?.length && staffCan(actor, "manage_team")) {
+      const known = await withDatabaseReady(() =>
+        db
+          .select({ id: agencyUsers.id })
+          .from(agencyUsers)
+          .where(eq(agencyUsers.agencyId, actor.agencyId))
+      );
+      const allowed = new Set(known.map((row) => row.id));
+      restrictedAgentIds = serializeRestrictedAgentIds(
+        parsed.data.restrictedAgentIds.filter((id) => allowed.has(id))
+      );
+    }
+
     const created = await withDatabaseReady(async () => {
       const id = `plot-${crypto.randomUUID().slice(0, 12)}`;
       const now = new Date();
@@ -123,6 +155,7 @@ export async function POST(request: NextRequest) {
           commissionRate: parsed.data.commissionRate,
           totalUnits: parsed.data.totalUnits,
           notes: parsed.data.notes,
+          restrictedAgentIds,
           createdAt: now,
           updatedAt: now,
         })

@@ -21,6 +21,13 @@ import {
   whatsappAiLogs,
 } from "@/db/schema";
 import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
+import { agencyUsers, pendingApprovals } from "@/db/schema";
+import {
+  STAFF_ROLE_LABELS,
+  normalizeStaffRole,
+  staffCanSeePlot,
+} from "./staff";
+import { APPROVAL_KIND_LABELS, buildPendingApprovalItem } from "./approvals";
 import { asc, desc, eq, inArray } from "drizzle-orm";
 import {
   compareUnitsNatural,
@@ -137,6 +144,10 @@ export interface WorkspaceScopeOptions {
   tenantId?: string;
   /** Display name of the signed-in actor (used to match AI/audit channels). */
   actorName?: string;
+  /** `agency_users.id` of the signed-in staff user ("" for legacy logins). */
+  staffUserId?: string;
+  /** `agency_owner` | `office_manager` | `field_agent`. */
+  staffRole?: string;
 }
 
 export async function getWorkspacePayload(
@@ -476,6 +487,9 @@ export async function getWorkspacePayload(
           waterAccountNo: t.waterAccountNo,
           plotWaterPaybillBusinessNo: plot?.waterPaybillBusinessNo ?? "",
           plotWaterPaybillAccountNo: plot?.waterPaybillAccountNo ?? "",
+          createdByName: t.createdByName || "",
+          approvedByName: t.approvedByName || "",
+          approvalStatus: t.approvalStatus || "approved",
         };
       })
       .sort((a, b) => {
@@ -529,6 +543,7 @@ export async function getWorkspacePayload(
         commissionRate,
         totalUnits: Math.max(plot.totalUnits, activeTenantsList.length),
         notes: plot.notes,
+        restrictedAgentIds: plot.restrictedAgentIds || "",
         waterPaybillBusinessNo: plot.waterPaybillBusinessNo || "",
         waterPaybillAccountNo: plot.waterPaybillAccountNo || "",
         activeTenants: activeTenantsList.length,
@@ -621,6 +636,9 @@ export async function getWorkspacePayload(
         whatsappReceiptError: p.whatsappReceiptError || "",
         whatsappReceiptMessageId: p.whatsappReceiptMessageId || "",
         createdAt: p.createdAt.toISOString(),
+        createdByName: p.createdByName || "",
+        approvedByName: p.approvedByName || "",
+        approvalStatus: p.approvalStatus || "approved",
       };
     });
 
@@ -1077,7 +1095,27 @@ export async function getWorkspacePayload(
 
     // Optional strict server-side role scoping when non-admin role is explicitly requested on /api/workspace
     const activeRole = scope?.role ?? "admin";
-    let finalPlots = enrichedPlots;
+
+    /**
+     * Staff scope (multi-staff offices). A field agent gets office-wide plot
+     * visibility unless a plot names specific agents; the CEO and office
+     * managers always see every plot.
+     */
+    const activeStaffRole = normalizeStaffRole(scope?.staffRole);
+    const activeStaffUserId = (scope?.staffUserId ?? "").trim();
+    const staffActor = {
+      role: activeRole,
+      staffRole: activeStaffRole,
+      userId: activeStaffUserId,
+      agencyId: activeAgencyId,
+    };
+    const visiblePlotsForStaff =
+      activeRole === "admin"
+        ? enrichedPlots.filter((plot) => staffCanSeePlot(staffActor, plot))
+        : enrichedPlots;
+    const visiblePlotIds = new Set(visiblePlotsForStaff.map((p) => p.id));
+
+    let finalPlots = visiblePlotsForStaff;
     let finalTenants = enrichedTenants;
     let finalPayments = enrichedPayments;
     let finalAgreements = enrichedAgreements;
@@ -1280,6 +1318,29 @@ export async function getWorkspacePayload(
     }
 
     /**
+     * Field-agent plot restriction is applied to every derived collection, so a
+     * restricted plot never leaks through tenants, payments, notices or the
+     * landlord rollups.
+     */
+    if (activeRole === "admin" && visiblePlotIds.size !== enrichedPlots.length) {
+      finalPlots = visiblePlotsForStaff;
+      finalTenants = enrichedTenants.filter((t) => visiblePlotIds.has(t.plotId));
+      finalPayments = enrichedPayments.filter((p) => visiblePlotIds.has(p.plotId));
+      finalAgreements = enrichedAgreements.filter((a) => visiblePlotIds.has(a.plotId));
+      finalInspections = enrichedInspections.filter((i) => visiblePlotIds.has(i.plotId));
+      finalNotices = enrichedNotices.filter((n) => visiblePlotIds.has(n.plotId));
+      finalMpesaSubs = enrichedMpesaSubs.filter(
+        (m) => !m.plotId || visiblePlotIds.has(m.plotId)
+      );
+      finalRemittances = enrichedRemittances.filter(
+        (r) => !r.plotId || visiblePlotIds.has(r.plotId)
+      );
+      finalMgmtLetters = finalMgmtLetters.filter(
+        (l) => !l.plotId || visiblePlotIds.has(l.plotId)
+      );
+    }
+
+    /**
      * KPIs are recomputed from the already-scoped collections for portal
      * sessions, so a landlord / caretaker / tenant never receives agency-wide
      * collection figures.
@@ -1343,7 +1404,82 @@ export async function getWorkspacePayload(
             };
           })();
 
+    /**
+     * Staff directory. The CEO and office managers see the whole team; a field
+     * agent only ever receives their own row.
+     */
+    const staffRows =
+      activeRole === "admin"
+        ? await db
+            .select()
+            .from(agencyUsers)
+            .where(eq(agencyUsers.agencyId, activeAgencyId))
+            .orderBy(asc(agencyUsers.fullName))
+        : [];
+    const visibleStaffRows =
+      activeStaffRole === "field_agent"
+        ? staffRows.filter((u) => u.id === activeStaffUserId)
+        : staffRows;
+    const staffUsers = visibleStaffRows.map((u) => ({
+      id: u.id,
+      agencyId: u.agencyId,
+      email: u.email,
+      fullName: u.fullName,
+      phone: u.phone || "",
+      role: normalizeStaffRole(u.role),
+      roleLabel: STAFF_ROLE_LABELS[normalizeStaffRole(u.role)],
+      status: (u.status === "suspended" ? "suspended" : "active") as
+        | "active"
+        | "suspended",
+      createdByName: u.createdByName || "",
+      createdAt: u.createdAt.toISOString(),
+      lastLoginAt: u.lastLoginAt ? u.lastLoginAt.toISOString() : "",
+      isSelf: Boolean(activeStaffUserId) && u.id === activeStaffUserId,
+    }));
+
+    /**
+     * Maker-Checker register. Only the CEO (and office managers, read-only) see
+     * the queue; a field agent sees just their own submissions so they know
+     * what is still waiting.
+     */
+    const approvalRows =
+      activeRole === "admin"
+        ? await db
+            .select()
+            .from(pendingApprovals)
+            .where(eq(pendingApprovals.agencyId, activeAgencyId))
+            .orderBy(desc(pendingApprovals.createdAt))
+            .limit(60)
+        : [];
+    const visibleApprovalRows =
+      activeStaffRole === "field_agent"
+        ? approvalRows.filter(
+            (row) =>
+              Boolean(activeStaffUserId) && row.submittedByUserId === activeStaffUserId
+          )
+        : approvalRows;
+    const plotNameMap = new Map(enrichedPlots.map((p) => [p.id, p.name]));
+    const tenantNameMap = new Map(enrichedTenants.map((t) => [t.id, t.fullName]));
+    const approvalItems = visibleApprovalRows.map((row) =>
+      buildPendingApprovalItem(row as never, {
+        plotName: plotNameMap.get(row.plotId) ?? "",
+        tenantName: tenantNameMap.get(row.tenantId) ?? "",
+      })
+    );
+    const pendingApprovalCount = approvalItems.filter(
+      (item) => item.status === "pending_approval"
+    ).length;
+
     return {
+      staffRole: activeStaffRole,
+      staffRoleLabel: STAFF_ROLE_LABELS[activeStaffRole],
+      staffUserId: activeStaffUserId,
+      staffName:
+        staffUsers.find((u) => u.id === activeStaffUserId)?.fullName ||
+        (scope?.actorName ?? ""),
+      staffUsers,
+      pendingApprovals: approvalItems,
+      pendingApprovalCount,
       billingPeriod,
       agency: {
         id: resolvedAgency.id,

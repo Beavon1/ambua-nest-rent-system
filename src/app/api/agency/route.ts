@@ -52,6 +52,12 @@ const updateAgencySchema = z.object({
   planTier: z.enum(["trial", "starter_1000", "pro"]).optional(),
   subscriptionStatus: z.enum(["trialing", "active", "past_due"]).optional(),
   ownerName: z.string().trim().max(120).optional(),
+  // ---- Kenyan statutory identity, printed on every agency document --------
+  businessRegNo: z.string().trim().max(60).optional(),
+  kraPin: z.string().trim().max(40).optional(),
+  contactEmail: z.string().trim().max(140).optional(),
+  registeredAddress: z.string().trim().max(260).optional(),
+  accountingYearEnd: z.string().trim().max(20).optional(),
 });
 
 export async function GET(request: NextRequest) {
@@ -106,19 +112,10 @@ export async function PATCH(request: NextRequest) {
     void _ignored;
 
     const updated = await withDatabaseReady(async () => {
-      const [existing] = await db
-        .select()
-        .from(agencies)
-        .where(eq(agencies.id, actor.agencyId))
-        .limit(1);
-
-      const effectiveTier =
-        restData.planTier ?? existing?.planTier ?? "starter_1000";
-      const showPoweredBy = effectiveTier !== "pro";
-
+      // The platform credit is locked on every plan — never plan-gated.
       const [row] = await db
         .update(agencies)
-        .set({ ...restData, showPoweredBy, updatedAt: new Date() })
+        .set({ ...restData, showPoweredBy: true, updatedAt: new Date() })
         .where(eq(agencies.id, actor.agencyId))
         .returning();
       return row;

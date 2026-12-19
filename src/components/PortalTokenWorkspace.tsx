@@ -309,11 +309,15 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
     window.print();
   };
 
-  const whatsappLink = `https://wa.me/254722712935?text=${encodeURIComponent(
-    `Hello Ambua Nest Realty, this is ${payload.recipient.name || "a portal user"} for ${payload.plots
-      .map((plot) => plot.name)
-      .join(", ")}.`
-  )}`;
+  // Contact the agency that shared the link — never the platform.
+  const agencyContact = (payload.agency.phone || "").replace(/[^\d]/g, "");
+  const whatsappLink = agencyContact
+    ? `https://wa.me/${agencyContact}?text=${encodeURIComponent(
+        `Hello ${payload.agency.name}, this is ${payload.recipient.name || "a portal user"} for ${payload.plots
+          .map((plot) => plot.name)
+          .join(", ")}.`
+      )}`
+    : "";
 
   return (
     <div className="mx-auto max-w-5xl space-y-3 px-3 py-4 sm:px-5 sm:py-6">
@@ -353,14 +357,16 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
               )}
               Refresh
             </button>
-            <a
-              href={whatsappLink}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold transition hover:bg-white/20"
-            >
-              <MessageCircle className="h-3 w-3" /> Agency
-            </a>
+            {whatsappLink && (
+              <a
+                href={whatsappLink}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold transition hover:bg-white/20"
+              >
+                <MessageCircle className="h-3 w-3" /> Agency
+              </a>
+            )}
             <a
               href="/login"
               className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold transition hover:bg-white/20"
@@ -844,7 +850,6 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
             phone: payload.agency.phone,
             accountingYearEnd: payload.agency.accountingYearEnd,
           }}
-          showPoweredBy={payload.agency.showPoweredBy}
         />
         <p className="mt-1.5 flex items-center justify-center gap-1 text-[9.5px] text-slate-400">
           <CheckCircle2 className="h-3 w-3 text-emerald-500" />

@@ -238,7 +238,7 @@ export default function SignVacateNoticePage() {
                 Online 30-Day Vacate Notice Portal
               </h1>
               <p className="text-[11px] text-slate-500">
-                {agency?.name || "Ambua Nest Realty"} · Secure Online Signing
+                {agency?.name || "The agency"} · Secure Online Signing
               </p>
             </div>
           </div>

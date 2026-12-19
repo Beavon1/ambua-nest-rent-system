@@ -98,15 +98,15 @@ export function buildTenancyAgreementDraft(input: AgreementDraftInput): string {
   const currency = input.currency || "KES";
   const agencyBrand = input.agencyDisplayName
     ? `${input.agencyName} / ${input.agencyDisplayName}`
-    : input.agencyName || "Ambua Nest Realty";
+    : input.agencyName || "";
   const agreementDate = input.agreementDate || getTodayISO();
   const rentDueDay = input.rentDueDay ?? 10;
   const rentDueTime = input.rentDueTime || "5:00 PM";
   const lockoutPenalty = input.lockoutPenalty ?? 1000;
   const agreementFee = input.agreementFee ?? 1000;
   const noticePeriodDays = input.noticePeriodDays ?? 30;
-  const paybill = input.paybillNumber || "522533";
-  const account = `${input.accountPrefix || "AMBUA"}-${input.unitNumber || "UNIT"}`;
+  const paybill = input.paybillNumber || "as advised by the agency";
+  const account = `${input.accountPrefix ? `${input.accountPrefix}-` : ""}${input.unitNumber || "UNIT"}`;
 
   return `RESIDENTIAL TENANCY AGREEMENT
 ${agencyBrand.toUpperCase()}

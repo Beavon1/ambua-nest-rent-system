@@ -84,7 +84,8 @@ export function WhatsAppStatusBadge({
   );
 }
 
-import { complianceFooterHtml } from "./ComplianceFooter";
+import { complianceFooterHtml, PLATFORM_CREDIT } from "./ComplianceFooter";
+import { agencyLogoSrc, brandInitials } from "@/lib/brand-mark";
 
 export function ReceiptModal(props: ReceiptModalProps) {
   if (!props.open || !props.payment) return null;
@@ -140,9 +141,7 @@ function ReceiptModalInner({
     agency.accountPrefix || "ANR"
   );
 
-  const logoSrc = agency.logoUrl?.trim()
-    ? agency.logoUrl
-    : "/images/ambua-logo.png";
+  const logoSrc = agencyLogoSrc(agency.logoUrl);
 
   const expectedForPeriod = tenant
     ? tenant.monthlyRent +
@@ -288,9 +287,7 @@ ${agency.receiptThankYouNote}
   };
 
   const handleDownloadHtml = () => {
-    const resolvedLogo = agency.logoUrl?.trim()
-      ? agency.logoUrl
-      : `${window.location.origin}/images/ambua-logo.png`;
+    const resolvedLogo = agencyLogoSrc(agency.logoUrl);
     const stampHtml =
       agency.stampMode === "image" && agency.stampImageUrl
         ? `<img src="${agency.stampImageUrl}" alt="Official Stamp" style="max-height:110px;opacity:${agency.stampOpacity};transform:rotate(${agency.stampRotation}deg);" />`
@@ -326,11 +323,11 @@ ${agency.receiptThankYouNote}
 </head>
 <body>
   <div class="card">
-    <div class="bg-watermark"><img src="${resolvedLogo}" alt="" /></div>
+    <div class="bg-watermark">${resolvedLogo ? `<img src="${resolvedLogo}" alt="" />` : ""}</div>
     <div class="layer">
       <div class="header">
         <div style="display:flex;align-items:center;gap:14px;">
-          <img src="${resolvedLogo}" alt="Logo" style="width:52px;height:52px;object-fit:contain;border-radius:10px;" />
+          ${resolvedLogo ? `<img src="${resolvedLogo}" alt="Logo" style="width:52px;height:52px;object-fit:contain;border-radius:10px;" />` : `<div style="width:52px;height:52px;border-radius:10px;background:${agency.stampColor || "#064E3B"};color:#fff;font-weight:900;display:flex;align-items:center;justify-content:center;">${brandInitials(agency.name)}</div>`}
           <div>
             <h1 style="margin:0;font-size:20px;color:#064e3b;">${agency.name}</h1>
             <div style="font-size:12px;color:#b45309;font-weight:700;">${agency.displayName || ""}</div>
@@ -377,7 +374,6 @@ ${agency.receiptThankYouNote}
             ${agency.agentSignatureTitle || "Authorized Managing Agent"}
           </div>
           <div style="font-size:10px;color:#64748b;margin-top:6px;">Paybill: <strong>${agency.paybillNumber}</strong> · Prefix: <strong>${agency.accountPrefix}</strong></div>
-          ${agency.showPoweredBy ? `<div style="margin-top:4px;font-size:10px;color:#94a3b8;">Powered by Ambua Nest Realty</div>` : ""}
         </div>
         <div>${stampHtml}</div>
       </div>
@@ -564,12 +560,18 @@ ${agency.receiptThankYouNote}
             aria-hidden="true"
             className="thermal-hide pointer-events-none absolute inset-0 z-0 flex items-center justify-center select-none"
           >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={logoSrc}
-              alt=""
-              className="h-72 w-72 object-contain opacity-[0.08] sm:h-80 sm:w-80"
-            />
+            {logoSrc ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={logoSrc}
+                alt=""
+                className="h-72 w-72 object-contain opacity-[0.08] sm:h-80 sm:w-80"
+              />
+            ) : (
+              <span className="font-numeric text-[190px] font-black leading-none text-[#064E3B] opacity-[0.06]">
+                {brandInitials(agency.name)}
+              </span>
+            )}
           </div>
 
           {stampPos === "center-watermark" && (
@@ -796,11 +798,6 @@ ${agency.receiptThankYouNote}
                     {agency.accountPrefix}
                   </strong>
                 </p>
-                {agency.showPoweredBy && (
-                  <p className="text-[10px] font-semibold text-slate-400">
-                    Powered by Ambua Nest Realty
-                  </p>
-                )}
               </div>
             </div>
 
@@ -813,6 +810,15 @@ ${agency.receiptThankYouNote}
               </div>
             )}
           </div>
+
+          {/*
+           * Locked platform credit — the very last line of the slip, A4 or 80mm.
+           * It is not editable, not plan-gated, and carries no platform phone or
+           * email: the agency's own contacts are the only ones printed above.
+           */}
+          <p className="powered-by relative z-20 mt-4 border-t border-dashed border-slate-300 pt-2 text-center text-[9.5px] font-semibold text-slate-400">
+            {PLATFORM_CREDIT.label}
+          </p>
         </div>
       </div>
     </div>

@@ -143,6 +143,45 @@ Caretaker links never receive rent, collection or statement data — the server
 strips it, not the UI. Revoking sets `is_active = FALSE` and the token returns
 `410 Gone`.
 
+## White-label branding & the platform credit
+
+Every subscribing agency renders **only its own identity**. Agency Settings
+(`PATCH /api/agency`) accepts `name`, `displayName` (trading name), `logoUrl`,
+`businessRegNo`, `kraPin`, `email`, `address`, `phone`, `paybillNumber`,
+`accountPrefix`, `accountingYearEnd` plus the stamp/signature artwork, and those
+values are the only ones printed on receipts, statements, notices, agreements,
+tick sheets and portals. Ambua Nest Realty's own statutory identity
+(`BN-P7SEBWY7`, `A017460595Z`, the Eldoret address, the platform phone/email and
+Paybill `522533`) lives **only** on its own `agencies` row —
+`src/components/ComplianceFooter.tsx` exports it as `PLATFORM_COMPLIANCE` for the
+platform's own surfaces (landing page, signup, agency login, super-admin) and it
+is never used as a render-time fallback for a partner agency.
+
+**The locked credit.** `PLATFORM_CREDIT.label` (`Powered by Ambua Nest Realty`,
+no phone, no email) is non-editable and appears:
+
+| Surface | Where |
+| --- | --- |
+| 80 mm thermal receipt | last line of the slip (`ReceiptModal`, `/print/receipt/[id]`) |
+| A4 receipt / statement / notice / agreement / tick sheet / management letter | bottom footer margin below the agency's own compliance block (`ComplianceFooter`, `.powered-by`) |
+| Caretaker / landlord / tenant / workspace portals | `PortalShell` footer (`PoweredByCredit`) |
+| Admin sidebar | `AmbuaDashboard` footer (`PoweredByCredit tone="dark"`) |
+| Receipt verification page, signed-copy pages | below the agency's own line |
+
+`agencies.show_powered_by` is kept for backwards compatibility but is forced to
+`TRUE` on every write — the credit is not plan-gated and cannot be switched off.
+`BrandLogo` falls back to a monogram built from the agency's own name, never to
+`/images/ambua-logo.png`.
+
+**Privacy wall.** `/super-admin` and `/api/super-admin/*` return subscription and
+billing metadata only — `agency_name`, contact email/phone, `plan`,
+`trial_ends_at`, `subscription_status`, `created_at`. The query touches the
+`agencies` table alone: no plots, units, tenants, payments, M-Pesa pastes or
+portal links. Cross-workspace switching (`POST /api/auth/workspace`) is a
+platform-owner capability; a partner agency receives `403 WORKSPACE_SCOPE` for
+any other agency id and its workspace switcher lists only its own workspace
+(`getWorkspacePayload` filters `agenciesList`).
+
 ## Public landing page, self-serve trial & SEO
 
 The marketing surface is separate from the console: `/` is a static,

@@ -289,7 +289,7 @@ export default function SignAgreementPage() {
               {agency && <BrandLogo agency={agency} baseSizePx={52} />}
               <div>
                 <h2 className="text-xl font-extrabold text-[#064E3B]">
-                  {agency?.name || "Ambua Nest Realty"}
+                  {agency?.name || "the agency"}
                 </h2>
                 <p className="text-xs font-bold text-amber-700">
                   {agency?.displayName}

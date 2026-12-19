@@ -683,7 +683,7 @@ export function WaterBillingModal({
                         onChange={(event) =>
                           setBusinessNo(event.target.value.slice(0, 50))
                         }
-                        placeholder={agency.paybillNumber || "522533"}
+                        placeholder={agency.paybillNumber || "Agency Paybill number"}
                         disabled={!canEditPlotPaybill}
                         inputMode="numeric"
                         className="font-numeric mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-bold text-slate-900 focus:border-sky-500 focus:outline-none"
@@ -987,7 +987,7 @@ export function BulkWaterRemindersPanel({
             <span className="font-numeric font-bold text-slate-700">
               {(plots.find((plot) => plot.id === plotId)?.waterPaybillBusinessNo ||
                 agency.paybillNumber ||
-                "522533")}
+                "not set")}
             </span>{" "}
             · Account:{" "}
             <span className="font-numeric font-bold text-slate-700">

@@ -108,8 +108,8 @@ export default async function InvitedOnboardingPage({
       )}
 
       <p className="mx-auto mt-6 max-w-5xl text-center text-[10px] text-slate-400">
-        Ambua Nest Realty · Reg BN-P7SEBWY7 · KRA PIN
-        A017460595Z · BRS validation is by SMS to 21546.
+        Ambua Nest Realty · Reg BN-P7SEBWY7 · KRA PIN A017460595Z · BRS validation by SMS
+        to 21546. Your 30-day trial starts after this form is submitted.
       </p>
     </main>
   );

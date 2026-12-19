@@ -4,11 +4,12 @@ import { CheckCircle2, ShieldAlert } from "lucide-react";
 import { resolveReceiptVerification } from "@/lib/receipt-verification";
 import { formatKES } from "@/lib/format";
 import { formatEAT } from "@/lib/time-eat";
+import { PLATFORM_CREDIT } from "@/components/ComplianceFooter";
 
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "Verify a receipt — Ambua Nest Realty",
+  title: "Verify a rent receipt",
   robots: { index: false, follow: false },
 };
 
@@ -33,8 +34,9 @@ export default async function VerifyReceiptPage({
           <ShieldAlert className="mx-auto h-8 w-8 text-rose-600" />
           <p className="mt-2 text-sm font-extrabold text-slate-900">Receipt not verified</p>
           <p className="mt-1 text-[12px] leading-relaxed text-slate-600">{resolved.error}</p>
-          <p className="mt-3 text-[11px] text-slate-400">
-            Ambua Nest Realty · +254 722 712 935
+          <p className="mt-3 text-[11px] text-slate-400">Ask the agency that issued the receipt.</p>
+          <p className="powered-by mt-1 text-[10px] font-semibold text-slate-400">
+            {PLATFORM_CREDIT.label}
           </p>
         </div>
       </main>
@@ -63,7 +65,7 @@ export default async function VerifyReceiptPage({
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-[11px] font-black uppercase tracking-[0.18em] text-[#064E3B]">
-              Ambua Nest Realty
+              {receipt.agencyName}
             </p>
             <h1 className="mt-1 flex items-center gap-1.5 text-lg font-extrabold text-slate-900">
               <CheckCircle2 className="h-5 w-5 text-emerald-600" /> Receipt verified
@@ -107,9 +109,11 @@ export default async function VerifyReceiptPage({
           the agency can revoke this link at any time.
         </p>
         <p className="mt-2 text-center text-[10px] text-slate-400">
-          Ambua Nest Realty · BRS BN-P7SEBWY7 · KRA PIN A017460595Z ·{" "}
+          Issued by {receipt.agencyName}
+        </p>
+        <p className="powered-by mt-1 text-center text-[10px] font-semibold text-slate-400">
           <Link href="/" className="underline">
-            ambua-nest-rent-system.onrender.com
+            {PLATFORM_CREDIT.label}
           </Link>
         </p>
       </div>

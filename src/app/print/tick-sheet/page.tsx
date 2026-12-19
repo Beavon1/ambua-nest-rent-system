@@ -3,7 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/db";
-import { payments, plots, tenants } from "@/db/schema";
+import { agencies, payments, plots, tenants } from "@/db/schema";
 import { ComplianceFooter } from "@/components/ComplianceFooter";
 import { PrintActions } from "@/components/PrintActions";
 import { TickSheetToggle } from "@/components/TickSheetToggle";
@@ -14,7 +14,7 @@ import { eatDateISO, formatEAT } from "@/lib/time-eat";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "A4 payment & code-matching tick sheet — Ambua Nest Realty",
+  title: "Payment & code-matching tick sheet",
   robots: { index: false, follow: false },
 };
 
@@ -38,6 +38,11 @@ export default async function TickSheetPage({
   const billingPeriod = /^\d{4}-\d{2}$/.test(period) ? period : undefined;
 
   const plotRows = await db.select().from(plots).where(eq(plots.agencyId, agencyId));
+  const [agency] = await db
+    .select()
+    .from(agencies)
+    .where(eq(agencies.id, agencyId))
+    .limit(1);
   const scopedPlots = plotRows.filter((plot) => {
     if (plotId) return plot.id === plotId;
     if (context.info.role === "landlord") {
@@ -105,7 +110,9 @@ export default async function TickSheetPage({
       <article className="printable-sheet rounded-2xl border border-slate-300 p-6">
         <header className="flex items-start justify-between gap-4 border-b-2 border-[#064E3B] pb-3">
           <div>
-            <p className="text-[18px] font-black tracking-tight text-[#064E3B]">AMBUA NEST REALTY</p>
+            <p className="text-[18px] font-black tracking-tight text-[#064E3B]">
+              {(agency?.name || "Tick sheet").toUpperCase()}
+            </p>
             <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-600">
               Landlord payment &amp; M-Pesa code-matching tick sheet
             </p>
@@ -204,13 +211,13 @@ export default async function TickSheetPage({
             <p className="mt-6 border-t border-slate-400 pt-1 text-slate-500">Name &amp; signature / date</p>
           </div>
           <div>
-            <p className="font-bold">Verified by Ambua Nest Realty</p>
+            <p className="font-bold">Verified by {agency?.name || "the agency"}</p>
             <p className="mt-6 border-t border-slate-400 pt-1 text-slate-500">Stamp &amp; signature / date</p>
           </div>
         </div>
 
         <footer className="mt-4 border-t border-slate-300 pt-2">
-          <ComplianceFooter />
+          <ComplianceFooter agency={agency} />
         </footer>
       </article>
     </main>

@@ -165,12 +165,12 @@ export async function POST(request: NextRequest) {
           ? "pending_caretaker"
           : "pending_agent";
         const draftTerms = buildTenancyAgreementDraft({
-          agencyName: agency?.name || "Ambua Nest Realty",
-          agencyDisplayName: agency?.displayName || "Ambua Nest Realty",
+          agencyName: agency?.name || "",
+          agencyDisplayName: agency?.displayName || agency?.name || "",
           agencyPhone: agency?.phone || "",
           agencyAddress: agency?.address || "",
-          paybillNumber: agency?.paybillNumber || "522533",
-          accountPrefix: agency?.accountPrefix || "AMBUA",
+          paybillNumber: agency?.paybillNumber || "",
+          accountPrefix: agency?.accountPrefix || "",
           currency: agency?.currency || "KES",
           plotName: plot.name,
           plotLocation: plot.location,
@@ -219,7 +219,7 @@ export async function POST(request: NextRequest) {
               version: 1,
               updatedAt: now.toISOString(),
               updatedBy: "System Auto-Draft",
-              note: "Auto-drafted standard Ambua Nest Realty tenancy agreement upon tenant onboarding.",
+              note: "Auto-drafted standard tenancy agreement upon tenant onboarding.",
               monthlyRent: tenant.monthlyRent,
               depositAmount: tenant.depositAmount,
               workflowStage,

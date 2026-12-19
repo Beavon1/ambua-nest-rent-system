@@ -110,6 +110,7 @@ import { CaretakerSubmissionsSection } from "./CaretakerSubmissionsSection";
 import { Phase2OpsSection } from "./Phase2OpsSection";
 import { TrialHeaderPill, TrialStatusBanner } from "./TrialStatusBanner";
 import { BrandLogo } from "./BrandLogo";
+import { PoweredByCredit } from "./ComplianceFooter";
 import { EvictionNoticesTab } from "./EvictionNoticesTab";
 import {
   BulkWaterRemindersPanel,
@@ -1336,14 +1337,10 @@ export function AmbuaDashboard({
   if (!workspace) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#F8FAFC] p-6">
-        <img
-          src="/images/ambua-logo.png"
-          alt="Ambua Nest Realty"
-          className="h-16 w-16 rounded-2xl shadow-md"
-        />
-        <h1 className="mt-4 text-lg font-bold text-slate-900">
-          Ambua Nest Realty
-        </h1>
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#064E3B] text-lg font-black text-white shadow-md">
+          <Building2 className="h-7 w-7" />
+        </div>
+        <h1 className="mt-4 text-lg font-bold text-slate-900">Agency workspace</h1>
         {loadError ? (
           <div className="mt-3 w-full max-w-md rounded-2xl border border-rose-200 bg-white p-4 text-center shadow-sm">
             <p className="text-sm font-extrabold text-rose-700">
@@ -1353,10 +1350,8 @@ export function AmbuaDashboard({
               {loadError}
             </p>
             <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-              The database is being prepared on the server. Retry in a moment —
-              if it keeps failing, check the Render logs for
-              <code className="mx-1 rounded bg-slate-100 px-1">[Ambua Nest Bootstrap]</code>
-              and call +254 722 712 935.
+              The database is being prepared on the server. Retry in a moment — if it
+              keeps failing, contact your platform administrator.
             </p>
             <div className="mt-3 flex flex-wrap justify-center gap-2">
               <button
@@ -1568,22 +1563,29 @@ export function AmbuaDashboard({
                   {workspace.agency.defaultCommissionRate}%
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => setSaasModalOpen(true)}
-                className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 transition hover:bg-amber-500/30"
-              >
-                <Sparkles className="h-3 w-3" />
-                New Agency (30-Day Free)
-              </button>
-              <a
-                href="/super-admin"
-                className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
-              >
-                <ShieldCheck className="h-3 w-3" />
-                Partner Agencies &amp; Trials
-              </a>
+              {/* Platform-owner-only controls: partner agencies never see these. */}
+              {workspace.agency.isPrimary && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSaasModalOpen(true)}
+                    className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 transition hover:bg-amber-500/30"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    New Agency (30-Day Free)
+                  </button>
+                  <a
+                    href="/super-admin"
+                    className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    Partner Agencies &amp; Trials
+                  </a>
+                </>
+              )}
             </div>
+            {/* Locked white-label credit — subtle, non-editable, links to the platform. */}
+            <PoweredByCredit tone="dark" className="mt-3 pb-0.5 text-center text-[9.5px]" />
           </div>
         </aside>
 

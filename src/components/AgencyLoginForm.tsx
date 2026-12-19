@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { AlertCircle, ArrowRight, Loader2, Lock, Mail } from "lucide-react";
-import { PLATFORM_COMPLIANCE } from "./ComplianceFooter";
+import { PLATFORM_CREDIT } from "./ComplianceFooter";
 
 /** Email + password sign-in for agency owners. */
 export function AgencyLoginForm() {
@@ -102,9 +102,10 @@ export function AgencyLoginForm() {
         </p>
       </div>
 
-      <p className="mt-4 border-t border-slate-100 pt-2 text-center text-[9.5px] leading-relaxed text-slate-400">
-        {PLATFORM_COMPLIANCE.legalName} · Reg {PLATFORM_COMPLIANCE.businessRegNo} ·
-        KRA PIN {PLATFORM_COMPLIANCE.kraPin} · {PLATFORM_COMPLIANCE.phone}
+      <p className="powered-by mt-4 border-t border-slate-100 pt-2 text-center text-[9.5px] leading-relaxed text-slate-400">
+        <Link href="/" className="font-semibold hover:underline">
+          {PLATFORM_CREDIT.label}
+        </Link>
       </p>
     </form>
   );

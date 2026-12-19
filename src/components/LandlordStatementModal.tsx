@@ -334,7 +334,7 @@ function LandlordStatementModalInner({
                   {agency.address} · {agency.phone}
                 </p>
                 <p className="text-xs text-slate-500">
-                  {agency.email || "eldorethousefinder.helpdesk@gmail.com"}
+                  {agency.email}
                 </p>
                 <p className="text-xs text-slate-500">
                   Paybill:{" "}
@@ -558,7 +558,7 @@ function LandlordStatementModalInner({
             </div>
           </div>
 
-          <ComplianceFooter agency={agency} showPoweredBy={false} />
+          <ComplianceFooter agency={agency} />
         </div>
       </div>
     </div>

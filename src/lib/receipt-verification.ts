@@ -143,7 +143,8 @@ export async function resolveReceiptVerification(
   }
 
   const stage = stageOf(joined.payment.approvalStage);
-  const definition = stageDefinition(stage);
+  const agencyName = (joined.agency?.name ?? "").trim();
+  const definition = stageDefinition(stage, agencyName);
   const views = (row.viewCount ?? 0) + 1;
 
   await db
@@ -157,7 +158,7 @@ export async function resolveReceiptVerification(
     views,
     expiresAt: row.expiresAt,
     receipt: {
-      agencyName: joined.agency?.name || "Ambua Nest Realty",
+      agencyName: agencyName || "Property agency",
       plotName: joined.plot?.name || "Property",
       unitNumber: joined.tenant?.unitNumber || "",
       tenantName: joined.tenant?.fullName || "Tenant",

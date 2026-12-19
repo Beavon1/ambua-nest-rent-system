@@ -116,7 +116,7 @@ export async function POST(request: NextRequest) {
       return Response.json(
         {
           error:
-            "This workspace is suspended. Contact Ambua Nest Realty (+254 722 712 935).",
+            "This workspace is suspended. Contact your platform administrator.",
           code: "SUBSCRIPTION_SUSPENDED",
         },
         { status: 403, headers: { "Cache-Control": "no-store" } }

@@ -180,7 +180,7 @@ function SettingsSectionInner({
     setSavedNotice(false);
     try {
       await onSaveAgency({
-        name: form.name.trim() || "Ambua Nest Realty",
+        name: form.name.trim(),
         displayName: form.displayName.trim(),
         defaultCommissionRate: Number(form.defaultCommissionRate) || 5,
         currency: form.currency.trim() || "KES",
@@ -188,6 +188,8 @@ function SettingsSectionInner({
         secondaryPhone: form.secondaryPhone.trim(),
         email: form.email.trim(),
         address: form.address.trim(),
+        businessRegNo: (form.businessRegNo ?? "").trim(),
+        kraPin: (form.kraPin ?? "").trim().toUpperCase(),
         paybillNumber: form.paybillNumber.trim(),
         accountPrefix: form.accountPrefix.trim(),
         paybillNotes: form.paybillNotes.trim(),
@@ -196,8 +198,8 @@ function SettingsSectionInner({
         logoScale: Number(form.logoScale) || 100,
         stampMode: form.stampMode,
         stampImageUrl: form.stampImageUrl,
-        stampTitle: form.stampTitle.trim() || "AMBUA NEST REALTY",
-        stampSubtitle: form.stampSubtitle.trim() || "ELDORET • OFFICIAL",
+        stampTitle: form.stampTitle.trim() || form.name.trim().toUpperCase(),
+        stampSubtitle: form.stampSubtitle.trim(),
         stampFooter: form.stampFooter.trim() || "PAID & VERIFIED",
         stampColor: form.stampColor || "#064E3B",
         stampBorderStyle: form.stampBorderStyle,
@@ -648,15 +650,18 @@ function SettingsSectionInner({
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center select-none"
                 >
-                  <img
-                    src={
-                      form.logoUrl?.trim()
-                        ? form.logoUrl
-                        : "/images/ambua-logo.png"
-                    }
-                    alt=""
-                    className="h-32 w-32 object-contain opacity-[0.08]"
-                  />
+                  {agencyLogoSrc(form.logoUrl) ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={agencyLogoSrc(form.logoUrl)}
+                      alt=""
+                      className="h-32 w-32 object-contain opacity-[0.08]"
+                    />
+                  ) : (
+                    <span className="font-numeric text-[110px] font-black leading-none text-[#064E3B] opacity-[0.08]">
+                      {brandInitials(form.name)}
+                    </span>
+                  )}
                 </div>
                 {form.stampPosition === "center-watermark" && (
                   <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-35">
@@ -673,10 +678,10 @@ function SettingsSectionInner({
                     <BrandLogo agency={form} baseSizePx={38} />
                     <div>
                       <p className="text-xs font-extrabold text-[#064E3B]">
-                        {form.name || "Ambua Nest Realty"}
+                        {form.name || "Your agency"}
                       </p>
                       <p className="text-[10px] font-bold text-amber-700">
-                        {form.displayName || "Ambua Nest Realty"}
+                        {form.displayName || form.name || "Your agency"}
                       </p>
                       <p className="font-numeric text-[10px] text-slate-500">
                         {form.phone}
@@ -904,13 +909,13 @@ function SettingsSectionInner({
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Brand Display Name / Alias
+              Trading Name / Brand Alias
             </label>
             <input
               type="text"
               value={form.displayName}
               onChange={(e) => updateField("displayName", e.target.value)}
-              placeholder="Ambua Nest Realty"
+              placeholder="Trading name shown on receipts & documents"
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none"
             />
           </div>
@@ -988,6 +993,35 @@ function SettingsSectionInner({
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
+              BRS / Business Registration No.
+            </label>
+            <input
+              type="text"
+              value={form.businessRegNo ?? ""}
+              onChange={(e) => updateField("businessRegNo", e.target.value.toUpperCase())}
+              placeholder="e.g. BN-XXXXXXX"
+              className="font-numeric w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold uppercase text-slate-900 focus:border-emerald-600 focus:outline-none"
+            />
+            <p className="mt-1 text-[10px] text-slate-500">
+              Printed on your receipts, statements, notices & agreements.
+            </p>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              KRA PIN
+            </label>
+            <input
+              type="text"
+              value={form.kraPin ?? ""}
+              onChange={(e) => updateField("kraPin", e.target.value.toUpperCase())}
+              placeholder="e.g. A012345678Z"
+              className="font-numeric w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold uppercase text-slate-900 focus:border-emerald-600 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
               Office Address
             </label>
             <input
@@ -1032,7 +1066,7 @@ function SettingsSectionInner({
               type="text"
               value={form.paybillNotes}
               onChange={(e) => updateField("paybillNotes", e.target.value)}
-              placeholder="Pay via M-Pesa Paybill 522533 · Account: Unit Number..."
+              placeholder="Pay via M-Pesa Paybill <your number> · Account: Unit Number..."
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
             />
           </div>
@@ -1078,9 +1112,10 @@ function SettingsSectionInner({
               Onboard other Kenyan real estate agencies & independent landlords
               with a <strong>30-day free trial</strong> followed by{" "}
               <strong>KES 1,000/month</strong>. Subscribing agencies customize
-              their own brand, logo, stamp & plots while carrying the{" "}
+              their own brand, logo, stamp & plots while carrying the same
+              non-removable{" "}
               <strong>&ldquo;Powered by Ambua Nest Realty&rdquo;</strong>{" "}
-              attribution on lower-tier plans.
+              attribution on every plan.
             </p>
           </div>
 
@@ -1160,7 +1195,9 @@ function SettingsSectionInner({
               <strong className="text-emerald-800">
                 Powered by Ambua Nest Realty
               </strong>{" "}
-              (active on Trial & KES 1,000/mo tier)
+              <span className="text-slate-400">
+                (locked on every plan — not editable)
+              </span>
             </p>
           </div>
 
@@ -1232,3 +1269,4 @@ function SettingsSectionInner({
     </form>
   );
 }
+import { agencyLogoSrc, brandInitials } from "@/lib/brand-mark";

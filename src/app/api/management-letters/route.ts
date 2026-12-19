@@ -91,13 +91,13 @@ export async function POST(request: NextRequest) {
       const agencyRow = ag ?? null;
 
       const generated = buildManagementRequestLetter({
-        agencyName: agencyRow?.name || "Ambua Nest Realty",
-        agencyDisplayName: agencyRow?.displayName || "Ambua Nest Realty",
+        agencyName: agencyRow?.name || "",
+        agencyDisplayName: agencyRow?.displayName || agencyRow?.name || "",
         agencyPhone: agencyRow?.phone || "",
         agencySecondaryPhone: agencyRow?.secondaryPhone || "",
         agencyEmail: agencyRow?.email || "",
         agencyAddress: agencyRow?.address || "",
-        paybillNumber: agencyRow?.paybillNumber || "522533",
+        paybillNumber: agencyRow?.paybillNumber || "",
         landlordName: parsed.data.landlordName,
         landlordPhone: parsed.data.landlordPhone,
         landlordEmail: parsed.data.landlordEmail,

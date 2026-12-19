@@ -337,9 +337,26 @@ export async function getWorkspacePayload(
       showPoweredBy: true,
       isPrimary: true,
       ownerName: "Ambua Nest Admin",
+      businessRegNo: "BN-P7SEBWY7",
+      kraPin: "A017460595Z",
+      contactEmail: "eldorethousefinder.helpdesk@gmail.com",
+      registeredAddress: "Floor 001, Room 001, Langas Road, Eldoret",
+      accountingYearEnd: "12-31",
     };
 
-    const agenciesList: AgencySummaryItem[] = allAgencyRows.map((a) => ({
+    /**
+     * TRIAL ISOLATION: the workspace switcher must never expose other agencies
+     * to a subscribing agency. Only the platform owner's own session sees the
+     * full list; everyone else sees exactly one entry — theirs.
+     */
+    const requesterIsPlatformOwner = Boolean(
+      agencyRow?.isPlatformOwner || agencyRow?.isPrimary
+    );
+    const visibleAgencyRows = requesterIsPlatformOwner
+      ? allAgencyRows
+      : allAgencyRows.filter((a) => a.id === activeAgencyId);
+
+    const agenciesList: AgencySummaryItem[] = visibleAgencyRows.map((a) => ({
       id: a.id,
       slug: a.slug,
       name: a.name,
@@ -1375,9 +1392,14 @@ export async function getWorkspacePayload(
         trialStartedAt: resolvedAgency.trialStartedAt || "",
         trialEndsAt: resolvedAgency.trialEndsAt || "",
         monthlyPlanPrice: Number(resolvedAgency.monthlyPlanPrice) || 1000,
-        showPoweredBy: resolvedAgency.showPoweredBy !== false,
+        showPoweredBy: true,
         isPrimary: Boolean(resolvedAgency.isPrimary),
         ownerName: resolvedAgency.ownerName || "Agency Admin",
+        businessRegNo: resolvedAgency.businessRegNo || "",
+        kraPin: resolvedAgency.kraPin || "",
+        contactEmail: resolvedAgency.contactEmail || "",
+        registeredAddress: resolvedAgency.registeredAddress || "",
+        accountingYearEnd: resolvedAgency.accountingYearEnd || "12-31",
       },
       agenciesList: finalAgenciesList,
       kpis: scopedKpis,

@@ -6,7 +6,7 @@ import { loadPortalContext, loadPortalWorkspace } from "@/lib/portal-server";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Tenant portal — Ambua Nest Realty",
+  title: "Tenant portal",
 };
 
 export default async function TenantPortalPage({

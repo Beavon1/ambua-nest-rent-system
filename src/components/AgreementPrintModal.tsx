@@ -32,6 +32,7 @@ import { BrandLogo } from "./BrandLogo";
 import { OfficialStamp } from "./OfficialStamp";
 import { AgentSignature } from "./AgentSignature";
 import { InspectionSection } from "./InspectionSection";
+import { PLATFORM_CREDIT } from "./ComplianceFooter";
 
 interface AgreementPrintModalProps {
   open: boolean;
@@ -779,7 +780,7 @@ function AgreementPrintModalInner({
                 </h4>
                 <p className="text-xs leading-relaxed whitespace-pre-wrap text-slate-700">
                   {agreement.terms ||
-                    "Standard residential tenancy terms managed by Ambua Nest Realty."}
+                    `Standard residential tenancy terms managed by ${agency.name}.`}
                 </p>
                 <div className="mt-3 rounded-xl bg-emerald-50/70 p-3 text-xs text-emerald-950">
                   <strong>Official Payment Channel:</strong> M-Pesa Paybill{" "}
@@ -948,11 +949,11 @@ function AgreementPrintModalInner({
                 </div>
               </div>
 
-              {agency.showPoweredBy && (
-                <p className="pt-2 text-center text-[10px] font-semibold text-slate-400">
-                  Powered by Ambua Nest Realty
-                </p>
-              )}
+              {/* Locked platform credit — bottom footer margin, below the
+                  agency's own compliance block and signature stamps. */}
+              <p className="powered-by mt-3 border-t border-slate-200 pt-2 text-center text-[9.5px] font-semibold text-slate-400">
+                {PLATFORM_CREDIT.label}
+              </p>
             </div>
           </>
         )}

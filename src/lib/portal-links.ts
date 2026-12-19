@@ -127,21 +127,22 @@ export function portalWhatsAppMessage(input: {
   url: string;
 }): string {
   const who = input.recipientName ? `Hi ${input.recipientName}, ` : "";
+  const by = input.agencyName ? ` (${input.agencyName})` : "";
   if (input.role === "landlord") {
     return (
       `${who}here is your private landlord portal for ${input.plotLabel} ` +
-      `(${input.agencyName}). You can view rent collected vs arrears, water arrears, ` +
+      `${by}. You can view rent collected vs arrears, water arrears, ` +
       `active notices, maintenance tickets and your monthly statement:\n${input.url}\n\n` +
       `Keep this link private — it is your personal access key. ` +
-      `Powered by Ambua Nest Realty (+254 722 712 935).`
+      `Powered by Ambua Nest Realty.`
     );
   }
   return (
     `${who}here is your private caretaker portal for ${input.plotLabel} ` +
-    `(${input.agencyName}). You can view the tenant roster and occupancy, ` +
+    `${by}. You can view the tenant roster and occupancy, ` +
     `submit monthly water bills and raise maintenance tickets:\n${input.url}\n\n` +
     `Keep this link private — it is your personal access key. ` +
-    `Powered by Ambua Nest Realty (+254 722 712 935).`
+    `Powered by Ambua Nest Realty.`
   );
 }
 

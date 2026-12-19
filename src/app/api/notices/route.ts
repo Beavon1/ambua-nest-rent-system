@@ -158,7 +158,7 @@ export async function POST(request: NextRequest) {
 
       const agencyTitle = agency?.displayName
         ? `${agency.name} (${agency.displayName})`
-        : agency?.name || "Ambua Nest Realty";
+        : agency?.name || "";
 
       const arrears = Math.max(0, Number(parsed.data.arrearsSnapshot) || 0);
       const depositHeld = Number(tenant.depositAmount) || Number(tenant.monthlyRent) || 0;

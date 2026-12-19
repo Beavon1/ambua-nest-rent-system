@@ -14,7 +14,7 @@ import {
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Portals & access — Ambua Nest Realty",
+  title: "Portals & access",
 };
 
 export default async function PortalHubPage() {

@@ -188,11 +188,11 @@ export async function dispatchWhatsAppReceipt(options: {
   const creditBalance = totalPaid > expected ? totalPaid - expected : 0;
 
   const receiptText = buildFormattedWhatsAppReceiptText({
-    agencyName: agency?.name || "Ambua Nest Realty",
-    agencyDisplayName: agency?.displayName || "Ambua Nest Realty",
+    agencyName: agency?.name || "",
+    agencyDisplayName: agency?.displayName || agency?.name || "",
     agencyPhone: agency?.phone || "",
     currency: agency?.currency || "KES",
-    accountPrefix: agency?.accountPrefix || "AMBUA",
+    accountPrefix: agency?.accountPrefix || "",
     thankYouNote: agency?.receiptThankYouNote || "",
     paymentId: payment.id,
     paymentDate: payment.paymentDate,

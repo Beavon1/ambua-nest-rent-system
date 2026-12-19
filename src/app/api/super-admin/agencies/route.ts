@@ -28,13 +28,15 @@ interface AgencyRow {
   is_platform_owner: boolean;
   is_primary: boolean;
   created_at: string;
-  plot_count: string | number;
-  unit_count: string | number;
 }
 
 /**
- * GET /api/super-admin/agencies — every partner agency, its plan, trial days
- * remaining and how much of the workspace it is actually using.
+ * GET /api/super-admin/agencies — subscription & billing metadata only.
+ *
+ * PRIVACY WALL: the platform owner sees billing identity (agency name, contact
+ * email/phone, plan, trial end, subscription status, created date) and nothing
+ * else. No plots, units, tenants, payments, M-Pesa pastes or portal links are
+ * ever selected here — the query touches the `agencies` table alone.
  *
  * Platform owner only (`agencies.is_platform_owner = TRUE`).
  */
@@ -60,16 +62,8 @@ export async function GET(request: NextRequest) {
         a.max_units_limit,
         a.is_platform_owner,
         a.is_primary,
-        a.created_at,
-        COALESCE(p.plot_count, 0) AS plot_count,
-        COALESCE(t.unit_count, 0) AS unit_count
+        a.created_at
       FROM agencies a
-      LEFT JOIN (
-        SELECT agency_id, COUNT(*) AS plot_count FROM plots GROUP BY agency_id
-      ) p ON p.agency_id = a.id
-      LEFT JOIN (
-        SELECT agency_id, COUNT(*) AS unit_count FROM tenants GROUP BY agency_id
-      ) t ON t.agency_id = a.id
       ORDER BY a.is_primary DESC, a.created_at ASC
     `);
 
@@ -108,8 +102,6 @@ export async function GET(request: NextRequest) {
         maxUnitsLimit: Number(row.max_units_limit) || 100,
         isPlatformOwner: Boolean(row.is_platform_owner),
         isPrimary: Boolean(row.is_primary),
-        plotCount: Number(row.plot_count) || 0,
-        unitCount: Number(row.unit_count) || 0,
         createdAt: row.created_at,
         statusLabel:
           evaluation.state === "trialing"
@@ -124,12 +116,11 @@ export async function GET(request: NextRequest) {
 
     const summary = {
       totalAgencies: list.length,
+      paying: list.filter((agency) => agency.state === "active").length,
       trialing: list.filter((agency) => agency.state === "trialing").length,
       active: list.filter((agency) => agency.state === "active").length,
       expired: list.filter((agency) => agency.state === "expired").length,
       suspended: list.filter((agency) => agency.state === "suspended").length,
-      totalPlots: list.reduce((sum, agency) => sum + agency.plotCount, 0),
-      totalUnits: list.reduce((sum, agency) => sum + agency.unitCount, 0),
     };
 
     const platform = list.find((agency) => agency.isPlatformOwner);

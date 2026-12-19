@@ -59,7 +59,7 @@ PROPOSED MANAGEMENT SCOPE & TERMS:
    Our management fee is proposed at ${rate}% of actual gross monthly rent collected — ensuring our incentives remain strictly aligned with your monthly collection performance. No commission is charged on uncollected arrears.
 
 2. RENT COLLECTION, M-PESA TRACKING & BANK VERIFICATION
-   • All monthly rent is due latest by the 10th day of every month at 5:00 PM via official M-Pesa Paybill (${input.paybillNumber || "522533"}) or landlord-designated bank account.
+   • All monthly rent is due latest by the 10th day of every month at 5:00 PM via ${input.paybillNumber ? `the agency's official M-Pesa Paybill (${input.paybillNumber})` : "the official M-Pesa Paybill as advised by the agency"} or landlord-designated bank account.
    • Automated monthly rent reminders are dispatched on the last day of the month, the 5th, and the 10th until cleared.
    • Every tenant receives an official, watermarked & stamped receipt showing both Date of Payment and System Log Timestamp, with bank alert cross-verification and strict M-Pesa deduplication.
 

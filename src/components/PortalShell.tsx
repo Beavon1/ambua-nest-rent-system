@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
+import { PoweredByCredit } from "./ComplianceFooter";
 
 interface PortalShellProps {
   session: SessionInfo;
@@ -60,7 +61,7 @@ export function PortalShell({
             </span>
             <div className="min-w-0">
               <p className="truncate text-sm font-extrabold tracking-tight">
-                {agencyName || "Ambua Nest Realty"}
+                {agencyName || "Workspace"}
               </p>
               <p className="truncate text-[11px] font-medium text-amber-200/95">
                 {agencyDisplayName || session.scopeLabel}
@@ -157,6 +158,11 @@ export function PortalShell({
       </header>
 
       <div className="mx-auto max-w-7xl px-3 py-4 sm:px-4">{children}</div>
+
+      {/* Locked platform credit: subtle, non-editable, links to the landing page. */}
+      <footer className="no-print border-t border-hairline px-4 py-3 text-center">
+        <PoweredByCredit />
+      </footer>
     </div>
   );
 }

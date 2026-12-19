@@ -527,6 +527,8 @@ export function createSampleAmbuaBackupV3(): AmbuaBackupV3 {
       displayName: "Ambua Nest Realty",
       defaultCommissionRate: 5,
       currency: "KES",
+      // Ambua Nest Realty's own demo record — the only place these values live
+      // in code besides the database row and PLATFORM_COMPLIANCE.
       phone: "+254 718 442 910",
       email: "management@ambuanestrealty.co.ke",
       address: "Eldoret CBD, Uasin Gishu County, Kenya",

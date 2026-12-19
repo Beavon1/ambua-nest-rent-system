@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { payments, plots } from "@/db/schema";
+import { agencies, payments, plots } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import {
   assertPlotScope,
@@ -39,9 +39,10 @@ export async function GET(
     if (authErr) return authErr;
 
     const [row] = await db
-      .select({ payment: payments, plot: plots })
+      .select({ payment: payments, plot: plots, agencyName: agencies.name })
       .from(payments)
       .leftJoin(plots, eq(payments.plotId, plots.id))
+      .leftJoin(agencies, eq(payments.agencyId, agencies.id))
       .where(and(eq(payments.id, id), eq(payments.agencyId, actor.agencyId)))
       .limit(1);
 
@@ -58,7 +59,7 @@ export async function GET(
       {
         paymentId: row.payment.id,
         stage,
-        stageLabel: stageDefinition(stage).label,
+        stageLabel: stageDefinition(stage, row.agencyName).label,
         stageIndex: STAGES[stage].index,
         watermark: STAGES[stage].watermark,
         watermarks: receiptWatermarks({
@@ -122,9 +123,10 @@ export async function POST(
     }
 
     const [row] = await db
-      .select({ payment: payments, plot: plots })
+      .select({ payment: payments, plot: plots, agencyName: agencies.name })
       .from(payments)
       .leftJoin(plots, eq(payments.plotId, plots.id))
+      .leftJoin(agencies, eq(payments.agencyId, agencies.id))
       .where(and(eq(payments.id, id), eq(payments.agencyId, actor.agencyId)))
       .limit(1);
 
@@ -159,7 +161,7 @@ export async function POST(
       ok: true,
       stage: result.stage,
       previousStage: result.previousStage,
-      stageLabel: stageDefinition(result.stage).label,
+      stageLabel: stageDefinition(result.stage, row.agencyName).label,
       verificationCode: result.verificationCode,
       watermarks: receiptWatermarks({
         stage: result.stage,

@@ -16,6 +16,7 @@ import {
   Trash2,
   UserRound,
 } from "lucide-react";
+import { formatPlotName } from "@/lib/format";
 
 interface PlotOption {
   id: string;
@@ -41,6 +42,14 @@ interface PortalLinkView {
 
 interface PortalLinksManagerProps {
   onToast: (type: "success" | "error" | "info", text: string) => void;
+  /**
+   * The active workspace's plots, passed down from `AmbuaDashboard`.
+   *
+   * The pick-list never depends on a single endpoint: the modal shows the union
+   * of these plots and whatever `/api/admin/portal-links` returns, and if both
+   * are empty it re-reads `/api/workspace` before giving up.
+   */
+  plots?: PlotOption[];
 }
 
 const PERMISSION_LABELS: Record<string, string> = {
@@ -73,7 +82,10 @@ function formatWhen(iso: string): string {
  * with a ready message, and revokes them. A caretaker link can never be granted
  * rent visibility — that rule is enforced server-side and reflected here.
  */
-export function PortalLinksManager({ onToast }: PortalLinksManagerProps) {
+export function PortalLinksManager({
+  onToast,
+  plots: workspacePlots,
+}: PortalLinksManagerProps) {
   const [links, setLinks] = useState<PortalLinkView[]>([]);
   const [plots, setPlots] = useState<PlotOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -83,11 +95,49 @@ export function PortalLinksManager({ onToast }: PortalLinksManagerProps) {
   const [showForm, setShowForm] = useState(false);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
 
+  /**
+   * The parent rebuilds its plot array on every render, so identity is not a
+   * safe dependency. This memo keys on the *content* instead: it keeps the same
+   * array until a plot is really added, renamed or removed (including a
+   * workspace switch), which stops `load()` from changing identity — and the
+   * initial fetch effect from looping.
+   */
+  const workspacePlotsKey = (workspacePlots ?? [])
+    .map((plot) => `${plot.id}:${plot.name}:${plot.code ?? ""}`)
+    .join("|");
+  const stableWorkspacePlots = useMemo(
+    () => workspacePlots ?? [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on plot content, not array identity
+    [workspacePlotsKey]
+  );
+
   const [role, setRole] = useState<"caretaker" | "landlord">("caretaker");
   const [recipientName, setRecipientName] = useState("");
   const [recipientPhone, setRecipientPhone] = useState("");
   const [plotId, setPlotId] = useState("");
   const [plotIds, setPlotIds] = useState<string[]>([]);
+
+  /**
+   * Dedupe plot sources into one stable, name-sorted pick-list.
+   * Server plots win (they are the freshest), workspace plots fill any gap.
+   */
+  const mergePlots = useCallback(
+    (serverPlots: PlotOption[], fallback: PlotOption[] = []) => {
+      const byId = new Map<string, PlotOption>();
+      for (const plot of [...serverPlots, ...fallback]) {
+        if (!plot?.id || byId.has(plot.id)) continue;
+        byId.set(plot.id, {
+          id: plot.id,
+          name: plot.name || plot.code || plot.id,
+          code: plot.code || "",
+        });
+      }
+      return Array.from(byId.values()).sort((a, b) =>
+        a.name.localeCompare(b.name, "en", { numeric: true })
+      );
+    },
+    []
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -97,13 +147,38 @@ export function PortalLinksManager({ onToast }: PortalLinksManagerProps) {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Could not load portal links.");
       setLinks(json.links ?? []);
-      setPlots(json.plots ?? []);
+
+      const serverPlots = mergePlots(
+        Array.isArray(json.plots) ? json.plots : [],
+        stableWorkspacePlots
+      );
+      if (serverPlots.length > 0) {
+        setPlots(serverPlots);
+        return;
+      }
+
+      // Last resort: the workspace payload is the same source the ledger uses.
+      // This keeps the pick-list populated even if the links endpoint is behind
+      // a stale deployment or returns nothing for an agency with no plots.
+      const workspaceRes = await fetch("/api/workspace", { cache: "no-store" });
+      const workspaceJson = await workspaceRes.json().catch(() => ({}));
+      const workspaceList: PlotOption[] = Array.isArray(workspaceJson?.plots)
+        ? workspaceJson.plots.map((plot: { id: string; name?: string; code?: string }) => ({
+            id: plot.id,
+            name: plot.name ?? "",
+            code: plot.code ?? "",
+          }))
+        : [];
+      setPlots(mergePlots(serverPlots, workspaceList));
     } catch (err) {
+      // A failing links endpoint must not hide the plots we already have.
+      const fallbackPlots = mergePlots([], stableWorkspacePlots);
+      if (fallbackPlots.length > 0) setPlots(fallbackPlots);
       setError(err instanceof Error ? err.message : "Could not load portal links.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [mergePlots, stableWorkspacePlots]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- initial load of the agency's links
@@ -350,58 +425,127 @@ export function PortalLinksManager({ onToast }: PortalLinksManagerProps) {
 
             {role === "caretaker" ? (
               <div>
-                <label className="text-[11px] font-bold text-slate-700">
+                <label
+                  htmlFor="portal-link-plot"
+                  className="text-[11px] font-bold text-slate-700"
+                >
                   Property (one plot)
                 </label>
                 <select
+                  id="portal-link-plot"
                   value={plotId}
                   onChange={(event) => setPlotId(event.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                  disabled={plots.length === 0}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
                 >
-                  <option value="">Select a property</option>
+                  <option value="">
+                    {plots.length === 0 ? "Loading properties…" : "Select a property"}
+                  </option>
                   {plots.map((plot) => (
                     <option key={plot.id} value={plot.id}>
-                      {plot.name}
+                      {formatPlotName(plot.name)}
                       {plot.code ? ` (${plot.code})` : ""}
                     </option>
                   ))}
                 </select>
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <p className="text-[10px] text-slate-500">
+                    {plots.length} propert{plots.length === 1 ? "y" : "ies"} in
+                    this workspace
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void load()}
+                    className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 hover:underline"
+                  >
+                    <RefreshCw className="h-2.5 w-2.5" />
+                    Refresh list
+                  </button>
+                </div>
               </div>
             ) : (
               <div>
-                <label className="text-[11px] font-bold text-slate-700">
-                  Properties (one or more)
-                </label>
-                <div className="mt-1 max-h-32 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-slate-700">
+                    Properties (one or more)
+                  </label>
+                  {plots.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPlotIds(plots.map((plot) => plot.id))}
+                        className="text-[10px] font-bold text-emerald-700 hover:underline"
+                      >
+                        Select all
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPlotIds([])}
+                        className="text-[10px] font-bold text-slate-500 hover:underline"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="mt-1 max-h-40 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-1.5">
                   {plots.length === 0 && (
-                    <p className="px-1 py-1 text-[11px] text-slate-400">
-                      No plots yet — add a plot first.
-                    </p>
+                    <div className="space-y-1 px-1 py-1">
+                      <p className="text-[11px] font-semibold text-rose-600">
+                        No plots loaded yet.
+                      </p>
+                      <p className="text-[10px] text-slate-500">
+                        Properties are read from the active workspace.{" "}
+                        <button
+                          type="button"
+                          onClick={() => void load()}
+                          className="font-bold text-emerald-700 hover:underline"
+                        >
+                          Reload properties
+                        </button>
+                      </p>
+                    </div>
                   )}
                   {plots.map((plot) => {
                     const checked = plotIds.includes(plot.id);
                     return (
                       <label
                         key={plot.id}
-                        className="flex cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50"
+                        className={`flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-[11px] transition ${
+                          checked
+                            ? "bg-emerald-50 font-semibold text-emerald-900"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
                       >
                         <input
                           type="checkbox"
+                          name="portal-link-plots"
+                          value={plot.id}
                           checked={checked}
                           onChange={(event) =>
                             setPlotIds((current) =>
                               event.target.checked
-                                ? [...current, plot.id]
+                                ? Array.from(new Set([...current, plot.id]))
                                 : current.filter((id) => id !== plot.id)
                             )
                           }
-                          className="h-3 w-3 accent-[#064E3B]"
+                          className="h-3.5 w-3.5 accent-[#064E3B]"
                         />
-                        {plot.name}
+                        <span className="min-w-0 flex-1 truncate">
+                          {formatPlotName(plot.name)}
+                        </span>
+                        {plot.code && (
+                          <span className="num shrink-0 rounded bg-slate-100 px-1 text-[9px] font-bold text-slate-500">
+                            {plot.code}
+                          </span>
+                        )}
                       </label>
                     );
                   })}
                 </div>
+                <p className="mt-1 text-[10px] text-slate-500">
+                  {plotIds.length} of {plots.length} selected
+                </p>
               </div>
             )}
           </div>

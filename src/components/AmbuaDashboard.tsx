@@ -3849,7 +3849,14 @@ export function AmbuaDashboard({
 
                 {/* ---------- TAB 9b: CARETAKER & LANDLORD PORTAL LINKS ---------- */}
                 {activeTab === "portallinks" && (
-                  <PortalLinksManager onToast={pushToast} />
+                  <PortalLinksManager
+                    onToast={pushToast}
+                    plots={workspace.plots.map((plot) => ({
+                      id: plot.id,
+                      name: plot.name,
+                      code: plot.code,
+                    }))}
+                  />
                 )}
 
                 {/* ---------- TAB 10: SETTINGS, STAMP & SAAS PLAN ---------- */}

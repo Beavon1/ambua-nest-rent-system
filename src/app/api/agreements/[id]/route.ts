@@ -269,7 +269,7 @@ export async function PATCH(
             status: 400 as const,
           };
         }
-        const actor = parsed.data.actorName || "Ambua Nest Realty Agent";
+        const actor = parsed.data.actorName || "Agency agent";
         updatePatch.agentStampedAt = today;
         updatePatch.agentStampedBy = actor;
         updatePatch.workflowStage = "pending_landlord";
@@ -277,7 +277,7 @@ export async function PATCH(
           version: nextVersion,
           updatedAt: nowIso,
           updatedBy: actor,
-          note: "Agent applied official Ambua Nest Realty stamp.",
+          note: "Agent applied the official agency stamp.",
           monthlyRent: existing.monthlyRent,
           depositAmount: existing.depositAmount,
           workflowStage: "pending_landlord",

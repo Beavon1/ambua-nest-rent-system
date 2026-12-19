@@ -29,6 +29,7 @@ import {
 import { BrandLogo } from "./BrandLogo";
 import { OfficialStamp } from "./OfficialStamp";
 import { ComplianceFooter } from "./ComplianceFooter";
+import { agencyLogoSrc, brandInitials } from "@/lib/brand-mark";
 import { AgentSignature } from "./AgentSignature";
 
 interface ManagementLetterSectionProps {
@@ -306,9 +307,7 @@ export function ManagementLetterSection({
     }, 120);
   };
 
-  const logoSrc = agency.logoUrl?.trim()
-    ? agency.logoUrl
-    : "/images/ambua-logo.png";
+  const logoSrc = agencyLogoSrc(agency.logoUrl);
 
   return (
     <div className="space-y-6">
@@ -585,12 +584,18 @@ export function ManagementLetterSection({
               aria-hidden="true"
               className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center select-none"
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={logoSrc}
-                alt=""
-                className="h-72 w-72 object-contain opacity-[0.06]"
-              />
+              {logoSrc ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={logoSrc}
+                  alt=""
+                  className="h-72 w-72 object-contain opacity-[0.06]"
+                />
+              ) : (
+                <span className="font-numeric text-[190px] font-black leading-none text-[#064E3B] opacity-[0.05]">
+                  {brandInitials(agency.name)}
+                </span>
+              )}
             </div>
 
             <div className="relative z-10 space-y-5">
@@ -617,7 +622,7 @@ export function ManagementLetterSection({
                         : ""}
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      {agency.email || "eldorethousefinder.helpdesk@gmail.com"}
+                      {agency.email}
                     </p>
                   </div>
                 </div>
@@ -665,10 +670,7 @@ export function ManagementLetterSection({
                 />
               </div>
 
-              <ComplianceFooter
-                agency={agency}
-                showPoweredBy={Boolean(agency.showPoweredBy)}
-              />
+              <ComplianceFooter agency={agency} />
             </div>
           </div>
         </div>

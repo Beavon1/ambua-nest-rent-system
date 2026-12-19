@@ -10,7 +10,7 @@ import { PortalTokenWorkspace } from "@/components/PortalTokenWorkspace";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Caretaker portal — Ambua Nest Realty",
+  title: "Caretaker portal",
   robots: { index: false, follow: false },
 };
 
@@ -35,7 +35,10 @@ export default async function CaretakerTokenPortalPage({
           <p className="text-sm font-extrabold text-slate-900">Portal unavailable</p>
           <p className="mt-1 text-[12px] leading-relaxed text-slate-600">{message}</p>
           <p className="mt-3 text-[11px] text-slate-400">
-            Ambua Nest Realty · +254 722 712 935
+            Ask the agency that sent you this link for a fresh one.
+          </p>
+          <p className="powered-by mt-1 text-[10px] font-semibold text-slate-400">
+            Powered by Ambua Nest Realty
           </p>
           <Link
             href="/login"

@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { agencies, payments, plots, tenants } from "@/db/schema";
-import { ComplianceFooter } from "@/components/ComplianceFooter";
+import { ComplianceFooter, PLATFORM_CREDIT } from "@/components/ComplianceFooter";
 import { PrintActions } from "@/components/PrintActions";
 import { loadPortalContext } from "@/lib/portal-server";
 import { formatKES, formatPeriodLabel } from "@/lib/format";
@@ -19,7 +19,7 @@ import {
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "A4 rent receipt — Ambua Nest Realty",
+  title: "Official rent receipt",
   robots: { index: false, follow: false },
 };
 
@@ -118,7 +118,8 @@ export default async function A4ReceiptPage({
     .limit(12);
 
   const stage = stageOf(row.payment.approvalStage);
-  const definition = stageDefinition(stage);
+  const agencyName = (row.agency?.name ?? "").trim();
+  const definition = stageDefinition(stage, agencyName);
   const watermarks = receiptWatermarks({
     stage,
     creditApplied: Number(row.payment.creditApplied) || 0,
@@ -145,11 +146,17 @@ export default async function A4ReceiptPage({
         </div>
 
         <header className="text-center">
-          <p className="thermal-strong text-[13px] font-black tracking-[0.08em]">AMBUA NEST REALTY</p>
-          <p className="text-[8px] uppercase tracking-[0.12em]">Official rent receipt</p>
-          <p className="text-[8px]">
-            BRS {agency?.businessRegNo || "BN-P7SEBWY7"} · PIN {agency?.kraPin || "A017460595Z"}
+          <p className="thermal-strong text-[13px] font-black tracking-[0.08em]">
+            {(agency?.name || "Rent receipt").toUpperCase()}
           </p>
+          <p className="text-[8px] uppercase tracking-[0.12em]">Official rent receipt</p>
+          {(agency?.businessRegNo || agency?.kraPin) && (
+            <p className="text-[8px]">
+              {agency?.businessRegNo ? `BRS ${agency.businessRegNo}` : ""}
+              {agency?.businessRegNo && agency?.kraPin ? " · " : ""}
+              {agency?.kraPin ? `PIN ${agency.kraPin}` : ""}
+            </p>
+          )}
         </header>
 
         <div className={dashed} />
@@ -223,12 +230,22 @@ export default async function A4ReceiptPage({
           <br />
           Any other code is not valid.
         </p>
-        <p className="mt-1 text-center text-[7.5px] leading-[1.4]">
-          {agency?.phone || "+254 722 712 935"} · {agency?.email || "eldorethousefinder.helpdesk@gmail.com"}
-          <br />
-          {agency?.address || "Floor 001, Room 001, Langas Road, Eldoret"}
-        </p>
+        {(agency?.phone || agency?.email || agency?.address) && (
+          <p className="mt-1 text-center text-[7.5px] leading-[1.4]">
+            {[agency?.phone, agency?.email].filter(Boolean).join(" · ")}
+            {agency?.address ? (
+              <>
+                <br />
+                {agency.address}
+              </>
+            ) : null}
+          </p>
+        )}
         <p className="mt-1 text-center text-[7.5px]">Thank you for paying on time.</p>
+        {/* Locked platform credit — very bottom of the 80mm slip, no contacts. */}
+        <p className="powered-by mt-2 border-t border-dashed border-slate-400 pt-1 text-center text-[7.5px] font-semibold text-slate-500">
+          {PLATFORM_CREDIT.label}
+        </p>
       </main>
     );
   }
@@ -272,19 +289,23 @@ export default async function A4ReceiptPage({
         <header className="flex items-start justify-between gap-4 border-b-2 border-[#064E3B] pb-3">
           <div>
             <p className="text-[20px] font-black tracking-tight text-[#064E3B]">
-              AMBUA NEST REALTY
+              {(agency?.name || "Rent receipt").toUpperCase()}
             </p>
             <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-600">
-              Official rent receipt · Eldoret, Kenya
+              Official rent receipt{agency?.address ? ` · ${agency.address}` : ""}
             </p>
-            <p className="mt-1 text-[10px] text-slate-600">
-              BRS {agency?.businessRegNo || "BN-P7SEBWY7"} · KRA PIN{" "}
-              {agency?.kraPin || "A017460595Z"}
-            </p>
-            <p className="text-[10px] text-slate-600">
-              {agency?.email || "eldorethousefinder.helpdesk@gmail.com"} ·{" "}
-              {agency?.phone || "+254 722 712 935"}
-            </p>
+            {(agency?.businessRegNo || agency?.kraPin) && (
+              <p className="mt-1 text-[10px] text-slate-600">
+                {agency?.businessRegNo ? `BRS ${agency.businessRegNo}` : ""}
+                {agency?.businessRegNo && agency?.kraPin ? " · " : ""}
+                {agency?.kraPin ? `KRA PIN ${agency.kraPin}` : ""}
+              </p>
+            )}
+            {(agency?.email || agency?.phone) && (
+              <p className="text-[10px] text-slate-600">
+                {[agency?.email, agency?.phone].filter(Boolean).join(" · ")}
+              </p>
+            )}
           </div>
           <div className="text-right">
             <div className="inline-block rounded-full border-2 border-[#064E3B] px-3 py-1.5">
@@ -393,7 +414,7 @@ export default async function A4ReceiptPage({
         </section>
 
         <footer className="mt-4 border-t border-slate-300 pt-2">
-          <ComplianceFooter />
+          <ComplianceFooter agency={agency} />
         </footer>
       </article>
     </main>

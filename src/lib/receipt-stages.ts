@@ -105,8 +105,26 @@ export function stageOf(value: string | null | undefined): ApprovalStage {
     : "final_approved";
 }
 
-export function stageDefinition(value: string | null | undefined): StageDefinition {
-  return STAGES[stageOf(value)];
+/**
+ * White-label stage copy.
+ *
+ * The stage stamps are printed on a partner agency's receipt, so the agency's
+ * own name is substituted for the platform's. Ambua Nest Realty's record simply
+ * passes its own name and comes out unchanged.
+ */
+export function stageDefinition(
+  value: string | null | undefined,
+  agencyName?: string | null
+): StageDefinition {
+  const definition = STAGES[stageOf(value)];
+  const name = (agencyName ?? "").trim();
+  if (!name) return definition;
+  const upper = name.toUpperCase();
+  return {
+    ...definition,
+    label: definition.label.replaceAll("Ambua Nest Realty", name),
+    stamp: definition.stamp.replaceAll("AMBUA NEST REALTY", upper),
+  };
 }
 
 /**
@@ -169,7 +187,7 @@ export async function loadStageContext(
   const stage = stageOf(row.payment.approvalStage);
   return {
     paymentId: row.payment.id,
-    agencyName: row.agency?.name || "Ambua Nest Realty",
+    agencyName: row.agency?.name || "",
     plotName: row.plot?.name || "Property",
     unitNumber: row.tenant?.unitNumber || "",
     tenantName: row.tenant?.fullName || "Tenant",
@@ -226,7 +244,7 @@ export function buildStageWhatsAppBody(
     return [
       base,
       "",
-      "STAGE 2 — AGENCY REVIEWED (Ambua Nest Realty stamped).",
+      `STAGE 2 — AGENCY REVIEWED (${context.agencyName || "agency"} stamped).`,
       "The agency has verified the payment and it is now awaiting landlord confirmation.",
       "Your final receipt follows after confirmation.",
     ].join("\n");
@@ -239,7 +257,7 @@ export function buildStageWhatsAppBody(
       ? `Credit applied: ${formatKES(context.creditApplied)} (carried to your next bill).`
       : "",
     "Thank you for your patience while we confirmed this payment. We sincerely appreciate you waiting until final confirmation — this is your official rent receipt.",
-    `Issued ${formatEAT(new Date())} · ${context.agencyName} · eldorethousefinder.helpdesk@gmail.com · +254 722 712 935`,
+    `Issued ${formatEAT(new Date())}${context.agencyName ? ` · ${context.agencyName}` : ""} · Powered by Ambua Nest Realty`,
   ]
     .filter(Boolean)
     .join("\n");

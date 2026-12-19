@@ -35,8 +35,6 @@ interface AgencyRow {
   subscriptionEndsAt: string;
   maxUnitsLimit: number;
   isPlatformOwner: boolean;
-  plotCount: number;
-  unitCount: number;
   createdAt: string;
   statusLabel: string;
 }
@@ -59,8 +57,6 @@ interface Summary {
   active: number;
   expired: number;
   suspended: number;
-  totalPlots: number;
-  totalUnits: number;
 }
 
 const PAID_TIERS = ["starter", "pro", "unlimited"] as const;
@@ -277,8 +273,8 @@ export function SuperAdminDashboard() {
         )}
         {summary && (
           <p className="mt-2 text-[10px] text-emerald-100/70">
-            {summary.totalPlots} plots · {summary.totalUnits} units under management
-            across the platform.
+            {summary.totalAgencies} workspaces · subscription metadata only — operational
+            data stays inside each agency&apos;s own workspace.
           </p>
         )}
       </header>
@@ -437,13 +433,12 @@ export function SuperAdminDashboard() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[62rem] text-left text-[11px]">
+            <table className="w-full min-w-[56rem] text-left text-[11px]">
               <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="px-3 py-2">Agency</th>
                   <th className="px-3 py-2">Owner</th>
                   <th className="px-3 py-2">Phone</th>
-                  <th className="px-3 py-2 text-right">Plots / Units</th>
                   <th className="px-3 py-2">Plan</th>
                   <th className="px-3 py-2">Trial</th>
                   <th className="px-3 py-2">Quick actions</th>
@@ -465,9 +460,6 @@ export function SuperAdminDashboard() {
                       <td className="px-3 py-2 text-slate-700">{agency.ownerName || "—"}</td>
                       <td className="px-3 py-2 text-slate-600">
                         {agency.ownerPhone || "—"}
-                      </td>
-                      <td className="px-3 py-2 text-right text-slate-700">
-                        {agency.plotCount} / {agency.unitCount}
                       </td>
                       <td className="px-3 py-2">
                         <span

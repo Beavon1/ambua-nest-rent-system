@@ -16,10 +16,18 @@
  */
 import { addDaysToISO, formatKES, getTodayISO } from "./format";
 
+/**
+ * @deprecated Platform identity lives on Ambua Nest Realty's own agency record.
+ * Notices are rendered from the issuing agency's own details — these constants
+ * exist only for backwards compatibility and must never be used as a fallback.
+ */
 export const AGENCY_LEGAL_NAME = "AMBUA NEST REALTY";
+/** @deprecated see AGENCY_LEGAL_NAME. */
 export const AGENCY_TRADING_NAME = "Ambua Nest Realty";
+/** @deprecated see AGENCY_LEGAL_NAME. */
 export const MANAGING_AGENT_NAME = "Beavon Atambo";
-export const AGENCY_PHONE = "+254 722 712 935";
+/** @deprecated see AGENCY_LEGAL_NAME. */
+export const AGENCY_PHONE = "";
 
 /** Notice reference prefix, e.g. ANR/NTV/2026-001. */
 export const NOTICE_REF_PREFIX = "ANR/NTV";
@@ -302,6 +310,10 @@ export interface EvictionNoticeInput {
   rentArrears: number;
   waterArrears: number;
   agencyName?: string;
+  /** Trading / display name of the issuing agency. */
+  agencyDisplayName?: string;
+  /** Name of the agency's managing agent (printed on the signature block). */
+  managingAgentName?: string;
   agentPhone?: string;
 }
 
@@ -323,13 +335,21 @@ function money(value: number): string {
 export function buildEvictionNoticeBody(input: EvictionNoticeInput): string {
   const category = getBreachCategory(input.breachCategory);
   const details = (input.breachDetails ?? "").trim();
-  const agencyName = input.agencyName?.trim() || AGENCY_LEGAL_NAME;
-  const agentPhone = input.agentPhone?.trim() || AGENCY_PHONE;
+  const agencyName = input.agencyName?.trim() || "";
+  const agencyDisplayName = input.agencyDisplayName?.trim() || "";
+  const managingAgentName = input.managingAgentName?.trim() || "";
+  const agentPhone = input.agentPhone?.trim() || "";
   const lines: string[] = [];
 
-  lines.push(agencyName.toUpperCase());
-  lines.push(`${AGENCY_TRADING_NAME} · Managing Agent: ${MANAGING_AGENT_NAME}`);
-  lines.push(`Tel: ${agentPhone}`);
+  if (agencyName) lines.push(agencyName.toUpperCase());
+  const tradingLine = [
+    agencyDisplayName && agencyDisplayName !== agencyName ? agencyDisplayName : "",
+    managingAgentName ? `Managing Agent: ${managingAgentName}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (tradingLine) lines.push(tradingLine);
+  if (agentPhone) lines.push(`Tel: ${agentPhone}`);
   lines.push("");
   lines.push("NOTICE TO REMEDY BREACH AND/OR VACATE PREMISES");
   lines.push(`Ref: ${input.noticeRef}`);
@@ -391,8 +411,8 @@ export function buildEvictionNoticeBody(input: EvictionNoticeInput): string {
   lines.push("Yours faithfully,");
   lines.push("");
   lines.push("______________________________");
-  lines.push(MANAGING_AGENT_NAME);
-  lines.push(`Managing Agent, ${agencyName}`);
+  if (managingAgentName) lines.push(managingAgentName);
+  if (agencyName) lines.push(`Managing Agent, ${agencyName}`);
   lines.push(`For and on behalf of the Landlord`);
   lines.push(`Tel: ${agentPhone}`);
 

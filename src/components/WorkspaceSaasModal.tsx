@@ -19,8 +19,8 @@ export function WorkspaceSaasModal({
   const [ownerName, setOwnerName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [address, setAddress] = useState("Eldoret, Kenya");
-  const [paybillNumber, setPaybillNumber] = useState("522533");
+  const [address, setAddress] = useState("");
+  const [paybillNumber, setPaybillNumber] = useState("");
   const [defaultCommissionRate, setDefaultCommissionRate] = useState("5");
   const [firstPlotName, setFirstPlotName] = useState("");
   const [saving, setSaving] = useState(false);

@@ -78,9 +78,16 @@ export interface Agency {
   trialStartedAt: string;
   trialEndsAt: string;
   monthlyPlanPrice: number;
+  /** Locked platform attribution — always rendered, never editable. */
   showPoweredBy: boolean;
   isPrimary: boolean;
   ownerName: string;
+  // ---- Kenyan statutory identity (printed on every agency document) -------
+  businessRegNo: string;
+  kraPin: string;
+  contactEmail: string;
+  registeredAddress: string;
+  accountingYearEnd: string;
 }
 
 export interface PlotSummary {

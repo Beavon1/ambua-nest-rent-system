@@ -231,8 +231,8 @@ export function buildWaterReminderMessage(
   const total = waterTotalDue(input.currentBill, input.arrears);
   const month = billingMonthLabel(input.billingMonth);
   const dueDate = input.dueDate?.trim() || defaultWaterDueDate(input.billingMonth);
-  const agency = input.agencyName?.trim() || "AMBUA NEST REALTY";
-  const phone = input.agencyPhone?.trim() || "+254 722 712 935";
+  const agency = input.agencyName?.trim() || "";
+  const phone = input.agencyPhone?.trim() || "";
   const paybill = paybillForReminder(input);
 
   const lines: string[] = [];
@@ -272,8 +272,10 @@ export function buildWaterReminderMessage(
     `Account details: Paybill Business No ${paybill.businessNo || "—"} · Account No ${paybill.accountNo || "—"}.`
   );
   lines.push(
-    `For any query on this bill, contact ${agency} on ${phone}. Thank you for your cooperation.`
+    `For any query on this bill, contact ${[agency, phone].filter(Boolean).join(" on ") || "your managing agency"}. Thank you for your cooperation.`
   );
+  lines.push("");
+  lines.push("Powered by Ambua Nest Realty.");
 
   return lines.join("\n");
 }

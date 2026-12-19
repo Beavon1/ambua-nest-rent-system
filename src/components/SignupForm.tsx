@@ -265,7 +265,7 @@ export function SignupForm() {
             className={inputClass}
             value={form.paybill}
             onChange={update("paybill")}
-            placeholder="Business number, e.g. 522533"
+            placeholder="Your M-Pesa Paybill business number"
             inputMode="numeric"
           />
           <span className="mt-1 block text-[10.5px] text-slate-500">

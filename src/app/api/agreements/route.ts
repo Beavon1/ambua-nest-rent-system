@@ -158,12 +158,12 @@ export async function POST(request: NextRequest) {
       const resolvedTerms =
         parsed.data.terms.trim() ||
         buildTenancyAgreementDraft({
-          agencyName: agency?.name || "Ambua Nest Realty",
-          agencyDisplayName: agency?.displayName || "Ambua Nest Realty",
+          agencyName: agency?.name || "",
+          agencyDisplayName: agency?.displayName || agency?.name || "",
           agencyPhone: agency?.phone || "",
           agencyAddress: agency?.address || "",
-          paybillNumber: agency?.paybillNumber || "522533",
-          accountPrefix: agency?.accountPrefix || "AMBUA",
+          paybillNumber: agency?.paybillNumber || "",
+          accountPrefix: agency?.accountPrefix || "",
           currency: agency?.currency || "KES",
           plotName: plot?.name || "Managed Plot",
           plotLocation: plot?.location || "",

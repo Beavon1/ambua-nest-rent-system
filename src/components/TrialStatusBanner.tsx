@@ -280,11 +280,10 @@ export function TrialStatusBanner({
 
             <div className="mx-5 mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
               <p className="flex items-center gap-1.5 text-[11px] font-extrabold text-slate-800">
-                <Phone className="h-3 w-3 text-[#064E3B]" /> Talk to Beavon Atambo
+                <Phone className="h-3 w-3 text-[#064E3B]" /> Activate with platform billing
               </p>
               <p className="mt-1 text-[11px] text-slate-600">
-                {subscription.contactPhone} · Ambua Nest Realty · Reg BN-P7SEBWY7 ·
-                KRA PIN A017460595Z
+                Platform billing support · {subscription.contactPhone}
               </p>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <a

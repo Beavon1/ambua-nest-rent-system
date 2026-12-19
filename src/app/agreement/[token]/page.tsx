@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { agencies, landlordAgreements } from "@/db/schema";
 import { CheckCircle2 } from "lucide-react";
-import { ComplianceFooter } from "@/components/ComplianceFooter";
+import { ComplianceFooter, PLATFORM_CREDIT } from "@/components/ComplianceFooter";
 import { AgreementSigner } from "@/components/AgreementSigner";
 import { PrintActions } from "@/components/PrintActions";
 import { formatEAT } from "@/lib/time-eat";
@@ -14,7 +14,7 @@ import { formatKES } from "@/lib/format";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "Landlord management agreement — Ambua Nest Realty",
+  title: "Landlord management agreement",
   robots: { index: false, follow: false },
 };
 
@@ -35,11 +35,9 @@ export default async function LandlordAgreementPage({
     .where(eq(landlordAgreements.signTokenHash, tokenHash))
     .limit(1);
 
-  const [agency] = await db
-    .select()
-    .from(agencies)
-    .where(eq(agencies.id, agreement?.agencyId ?? "ambua-nest-agency"))
-    .limit(1);
+  const [agency] = agreement?.agencyId
+    ? await db.select().from(agencies).where(eq(agencies.id, agreement.agencyId)).limit(1)
+    : [];
 
   const signed = agreement?.status === "signed";
 
@@ -49,10 +47,12 @@ export default async function LandlordAgreementPage({
         <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-xl">
           <p className="text-sm font-extrabold text-slate-900">Agreement link not available</p>
           <p className="mt-1 text-[12px] leading-relaxed text-slate-600">
-            This link has already been signed, or the agency re-issued it. Ask Ambua Nest Realty for
-            a fresh link.
+            This link has already been signed, or the agency re-issued it. Ask the agency that sent
+            it for a fresh link.
           </p>
-          <p className="mt-3 text-[11px] text-slate-400">Ambua Nest Realty · +254 722 712 935</p>
+          <p className="powered-by mt-3 text-[10px] font-semibold text-slate-400">
+            {PLATFORM_CREDIT.label}
+          </p>
         </div>
       </main>
     );
@@ -65,15 +65,24 @@ export default async function LandlordAgreementPage({
     <main className="mx-auto max-w-[210mm] bg-slate-50 px-4 py-6 print:bg-white print:px-0 print:py-0">
       <article className="printable-sheet rounded-2xl border border-slate-300 bg-white p-8 text-slate-900">
         <header className="border-b-2 border-[#064E3B] pb-3">
-          <p className="text-[20px] font-black tracking-tight text-[#064E3B]">AMBUA NEST REALTY</p>
+          <p className="text-[20px] font-black tracking-tight text-[#064E3B]">
+            {(agency?.name || "Management agreement").toUpperCase()}
+          </p>
           <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-600">
             Landlord property management agreement
           </p>
-          <p className="mt-1 text-[10px] text-slate-600">
-            BRS {agency?.businessRegNo || "BN-P7SEBWY7"} · KRA PIN {agency?.kraPin || "A017460595Z"} ·{" "}
-            {agency?.contactEmail || "eldorethousefinder.helpdesk@gmail.com"} ·{" "}
-            {agency?.phone || "+254 722 712 935"}
-          </p>
+          {(agency?.businessRegNo || agency?.kraPin || agency?.email || agency?.phone) && (
+            <p className="mt-1 text-[10px] text-slate-600">
+              {[
+                agency?.businessRegNo ? `BRS ${agency.businessRegNo}` : "",
+                agency?.kraPin ? `KRA PIN ${agency.kraPin}` : "",
+                agency?.email ?? "",
+                agency?.phone ?? "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          )}
         </header>
 
         <section className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-[11px]">
@@ -115,7 +124,7 @@ export default async function LandlordAgreementPage({
 
         <section className="mt-4 grid grid-cols-2 gap-6 text-[10px]">
           <div>
-            <p className="font-bold">For Ambua Nest Realty</p>
+            <p className="font-bold">For {agency?.name || "the agency"}</p>
             <p className="mt-8 border-t border-slate-400 pt-1 text-slate-500">Stamp &amp; signature / date</p>
           </div>
           <div>
@@ -145,7 +154,7 @@ export default async function LandlordAgreementPage({
         )}
 
         <footer className="mt-4 border-t border-slate-300 pt-2">
-          <ComplianceFooter />
+          <ComplianceFooter agency={agency} />
         </footer>
       </article>
 

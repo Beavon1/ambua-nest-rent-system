@@ -56,6 +56,31 @@ export async function POST(request: NextRequest) {
       return Response.json({ error: "Workspace not found" }, { status: 404 });
     }
 
+    /**
+     * TRIAL ISOLATION: a subscribing agency may only ever re-issue a session
+     * for its own workspace. Cross-workspace switching is a platform-owner
+     * capability only (Ambua Nest Realty's own account).
+     */
+    if (target.id !== actor.agencyId) {
+      const [ownAgency] = await withDatabaseReady(() =>
+        db
+          .select({ isPlatformOwner: agencies.isPlatformOwner, isPrimary: agencies.isPrimary })
+          .from(agencies)
+          .where(eq(agencies.id, actor.agencyId))
+          .limit(1)
+      );
+      const isPlatformOwner = Boolean(ownAgency?.isPlatformOwner || ownAgency?.isPrimary);
+      if (!isPlatformOwner) {
+        return Response.json(
+          {
+            error: "You can only open your own agency workspace.",
+            code: "WORKSPACE_SCOPE",
+          },
+          { status: 403, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+    }
+
     const previousToken = readSessionTokenFromRequest(request);
 
     const { token, session } = await withDatabaseReady(() =>

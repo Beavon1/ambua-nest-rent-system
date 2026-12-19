@@ -564,7 +564,7 @@ export function NoticesSection({
                       {agency.address} · {agency.phone}
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      {agency.email || "eldorethousefinder.helpdesk@gmail.com"}
+                      {agency.email}
                     </p>
                   </div>
                 </div>

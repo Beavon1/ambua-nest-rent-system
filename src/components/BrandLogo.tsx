@@ -2,6 +2,7 @@
 
 import React from "react";
 import type { Agency } from "@/lib/types";
+import { agencyLogoSrc, brandInitials } from "@/lib/brand-mark";
 
 interface BrandLogoProps {
   agency: Pick<Agency, "name" | "logoUrl" | "logoScale">;
@@ -14,7 +15,7 @@ export function BrandLogo({
   baseSizePx = 44,
   className = "",
 }: BrandLogoProps) {
-  const src = agency.logoUrl?.trim() ? agency.logoUrl : "/images/ambua-logo.png";
+  const src = agencyLogoSrc(agency.logoUrl);
   const scale = Math.min(180, Math.max(50, Number(agency.logoScale) || 100));
   const computedPx = Math.round((baseSizePx * scale) / 100);
 
@@ -26,11 +27,21 @@ export function BrandLogo({
         height: `${computedPx}px`,
       }}
     >
-      <img
-        src={src}
-        alt={`${agency.name || "Ambua Nest Realty"} Logo`}
-        className="h-full w-full object-contain"
-      />
+      {src ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={src}
+          alt={`${agency.name || "Agency"} logo`}
+          className="h-full w-full object-contain"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="font-numeric flex h-full w-full items-center justify-center rounded-xl bg-[#064E3B] text-[0.9em] font-black tracking-tight text-white"
+        >
+          {brandInitials(agency.name)}
+        </span>
+      )}
     </div>
   );
 }

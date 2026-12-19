@@ -234,7 +234,7 @@ export function OnboardingForm({ inviteToken = "", invite = null }: OnboardingFo
             <input
               value={paybill}
               onChange={(event) => setPaybill(event.target.value)}
-              placeholder="e.g. 522533"
+              placeholder="Your M-Pesa Paybill number"
               inputMode="numeric"
               className={inputClass}
             />

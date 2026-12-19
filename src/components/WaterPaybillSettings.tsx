@@ -23,7 +23,7 @@ interface ToastFn {
   (type: "success" | "error" | "info", message: string): void;
 }
 
-const FALLBACK_AGENCY_PAYBILL = "522533";
+const FALLBACK_AGENCY_PAYBILL = "";
 
 /** Saves the water Paybill settings through the property (plot) endpoint. */
 async function saveWaterPaybill(

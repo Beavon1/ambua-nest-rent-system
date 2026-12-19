@@ -4,7 +4,7 @@ import { z } from "zod";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
-import { plots, portalAccessLinks } from "@/db/schema";
+import { agencies, plots, portalAccessLinks } from "@/db/schema";
 import { resolveActorContext, requireRoles } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import {
@@ -224,9 +224,14 @@ export async function POST(request: NextRequest) {
 
     const baseUrl = appBaseUrl(request);
     const url = portalLinkUrl(baseUrl, role, token);
+    const [agencyRow] = await db
+      .select({ name: agencies.name })
+      .from(agencies)
+      .where(eq(agencies.id, actor.agencyId))
+      .limit(1);
     const whatsappMessage = portalWhatsAppMessage({
       role,
-      agencyName: "Ambua Nest Realty",
+      agencyName: agencyRow?.name || "",
       recipientName: parsed.data.recipientName,
       plotLabel,
       url,

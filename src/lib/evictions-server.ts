@@ -128,6 +128,8 @@ export function isUniqueViolation(error: unknown): boolean {
 /** Workspace letterhead details used in the notice footer. */
 export async function loadAgencyLetterhead(agencyId: string): Promise<{
   agencyName: string;
+  agencyDisplayName: string;
+  managingAgentName: string;
   agentPhone: string;
   paybillNumber: string;
 }> {
@@ -137,12 +139,18 @@ export async function loadAgencyLetterhead(agencyId: string): Promise<{
     .where(eq(agencies.id, agencyId))
     .limit(1);
 
-  const agencyName =
-    agency?.displayName?.trim() || agency?.name?.trim() || "Ambua Nest Realty";
-  const agentPhone =
-    agency?.phone?.trim() || agency?.secondaryPhone?.trim() || "+254 722 712 935";
-  const paybillNumber = agency?.paybillNumber?.trim() || "522533";
-  return { agencyName, agentPhone, paybillNumber };
+  const agencyName = agency?.name?.trim() || "";
+  const agencyDisplayName = agency?.displayName?.trim() || "";
+  const managingAgentName = agency?.agentSignatureName?.trim() || "";
+  const agentPhone = agency?.phone?.trim() || agency?.secondaryPhone?.trim() || "";
+  const paybillNumber = agency?.paybillNumber?.trim() || "";
+  return {
+    agencyName,
+    agencyDisplayName,
+    managingAgentName,
+    agentPhone,
+    paybillNumber,
+  };
 }
 
 export interface NoticeDeliveryOutcome {
@@ -181,6 +189,8 @@ export async function deliverEvictionNotice(params: {
       rentArrears: Number(notice.arrearsSnapshot) || 0,
       waterArrears: Number(notice.waterArrearsSnapshot) || 0,
       agencyName: letterhead.agencyName,
+      agencyDisplayName: letterhead.agencyDisplayName,
+      managingAgentName: letterhead.managingAgentName,
       agentPhone: letterhead.agentPhone,
     });
 

@@ -4,3 +4,11 @@
 .env*.local
 node_modules
 .next
+!.env.example
+*.keystore
+*.jks
+*.pem
+*.p12
+signing-key-info
+*.aab
+*.apk

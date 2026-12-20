@@ -1,4 +1,19 @@
-# Security model
+# Security
+
+## Database row-level isolation
+
+RLS is enabled and forced on tenant-scoped public tables for the `ambua_runtime` role. Set these transaction-local PostgreSQL settings before tenant queries; never use session-persistent `SET` on pooled connections:
+
+| GUC | Purpose |
+| --- | --- |
+| `app.current_agency_id` | Agency boundary for tenant-owned rows |
+| `app.portal_role` | Role bound to portal credential access |
+| `app.current_tenant_id` | Tenant identity for tenant-scoped access |
+| `app.allowed_plot_ids` | Comma-separated plot IDs permitted to a plot-scoped portal |
+
+Portal access links and codes, plus `auth_sessions.portal_link_id`, must remain restricted to authorized plot scope. Migrations are additive; do not drop or rename existing columns.
+
+Verify with `npm run check:ddl`, `npm run verify:bootstrap`, and `DATABASE_URL=... npm run verify:rls`. model
 
 This document describes how authorization works after the hardening pass, what to
 verify, and the trade-offs that remain.

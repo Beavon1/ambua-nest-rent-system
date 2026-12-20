@@ -29,6 +29,7 @@ import { parseMpesaMessage } from "./mpesa";
 import { normalizeKenyanPhone, phoneVariants, samePhone } from "./phone";
 import { writeAuditLog } from "./audit";
 import type { PaymentMode } from "./payment-rails";
+import { stampApprovedPayment } from "./receipt-signing";
 
 export type IntakeStatus = "verified" | "duplicate" | "unmatched" | "mismatch_suspected";
 
@@ -556,6 +557,13 @@ export async function postIntakeRows(input: {
       createdAt: now,
       updatedAt: now,
     });
+
+    // A posted intake row is an approved receipt: sign it now.
+    await stampApprovedPayment({
+      agencyId: input.agencyId,
+      paymentId,
+      approvedByRole: "admin",
+    }).catch(() => null);
 
     paymentIds.push(paymentId);
     await db

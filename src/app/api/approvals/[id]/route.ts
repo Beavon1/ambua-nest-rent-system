@@ -29,6 +29,7 @@ import { POST as createPayment } from "../../payments/route";
 import { POST as createPlot } from "../../plots/route";
 import { POST as createNotice } from "../../notices/route";
 import { POST as pasteMpesa } from "../../mpesa/route";
+import { stampApprovedPayment } from "@/lib/receipt-signing";
 
 export const dynamic = "force-dynamic";
 
@@ -390,6 +391,12 @@ export async function POST(
             )
             .returning();
           stampedRecord = (stamped as Record<string, unknown>) ?? null;
+          // Maker-Checker approval is the moment the receipt becomes signed.
+          await stampApprovedPayment({
+            agencyId: actor.agencyId,
+            paymentId: entityId,
+            approvedByRole: actor.staffRole || actor.role,
+          }).catch(() => null);
         } else {
           const [stamped] = await db
             .update(tenants)

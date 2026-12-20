@@ -269,6 +269,21 @@ export interface PaymentItem {
   createdByName: string;
   approvedByName: string;
   approvalStatus: string;
+  // ---- Signed receipts --------------------------------------------------
+  /** When the approver committed it; '' while the receipt is provisional. */
+  approvedAt?: string;
+  approvedByRole?: string;
+  /** Managing agent signature **as it was at approval time** (PNG data URL or typed name). */
+  agencySignatureSnapshot?: string;
+  agencySignerName?: string;
+  agencySignerTitle?: string;
+  /** JSON stamp snapshot used on the receipt ('{}' when none). */
+  agencyStampJson?: string;
+  /** Landlord Stage-3 sign-off snapshot. */
+  landlordSignatureSnapshot?: string;
+  landlordStampJson?: string;
+  landlordSignedAt?: string;
+  landlordSignedByName?: string;
   /**
    * Multi-rail metadata. Optional so cached/imported payloads keep compiling;
    * receipts print the split only when a charge actually carries one.

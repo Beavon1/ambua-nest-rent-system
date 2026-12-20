@@ -6,6 +6,8 @@ import { db } from "@/db";
 import { agencies, payments, plots, tenants } from "@/db/schema";
 import { ComplianceFooter, PLATFORM_CREDIT } from "@/components/ComplianceFooter";
 import { PrintActions } from "@/components/PrintActions";
+import { DigitalStamp } from "@/components/DigitalStamp";
+import { parseStampJson, stampIsVisible } from "@/lib/signature-types";
 import { loadPortalContext } from "@/lib/portal-server";
 import { formatKES, formatPeriodLabel } from "@/lib/format";
 import { formatEAT } from "@/lib/time-eat";
@@ -128,7 +130,23 @@ export default async function A4ReceiptPage({
   const amount = Number(row.payment.amount) || 0;
   const credit = Number(row.payment.creditApplied) || 0;
   const verificationCode = row.payment.verificationCode || "—";
-  const agency = row.agency;
+  /**
+   * White-label guard: an external agency that never set its own number
+   * inherits the seeded platform default, and Ambua Nest Realty's line must
+   * never print on somebody else's receipt.
+   */
+  const platformDefaultPhones = new Set([
+    "+254 718 442 910",
+    "+254718442910",
+    "0718442910",
+    "+254 722 712 935",
+  ]);
+  const agency =
+    row.agency &&
+    !row.agency.isPlatformOwner &&
+    platformDefaultPhones.has((row.agency.phone || "").trim())
+      ? { ...row.agency, phone: "", secondaryPhone: "" }
+      : row.agency;
   /**
    * Configurable approval stamp. The agency opts in from Settings; the reviewer
    * is the CEO who approved the Maker-Checker submission (stage names cover the
@@ -141,6 +159,28 @@ export default async function A4ReceiptPage({
     row.payment.stage2By ||
     ""
   ).trim();
+  /**
+   * Signed receipts: the signature is the one snapshotted at approval time, so a
+   * reprinted receipt keeps the signature that actually approved it. Provisional
+   * slips print a PROVISIONAL banner instead.
+   */
+  const isApproved = (row.payment.approvalStatus || "approved") === "approved";
+  const signatureSnapshot = isApproved ? (row.payment.agencySignatureSnapshot || "").trim() : "";
+  const signerName = (
+    row.payment.agencySignerName ||
+    row.agency?.agentSignatureName ||
+    ""
+  ).trim();
+  const signerTitle = (
+    row.payment.agencySignerTitle ||
+    row.agency?.agentSignatureTitle ||
+    "Authorized Managing Agent"
+  ).trim();
+  const approvedAtText = row.payment.approvedAt ? formatEAT(row.payment.approvedAt) : "";
+  const receiptStamp = parseStampJson(row.payment.agencyStampJson);
+  const landlordStamp = parseStampJson(row.payment.landlordStampJson);
+  const landlordSigned = Boolean((row.payment.landlordSignatureSnapshot || "").trim());
+
   const expectedRent = Number(row.tenant?.monthlyRent) || 0;
   const totalPaid = history.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
   const arrears = Number(row.tenant?.arrearsBroughtForward) || 0;
@@ -234,6 +274,44 @@ export default async function A4ReceiptPage({
               {entry.label} — {entry.by} · {entry.at}
             </p>
           ))
+        )}
+
+        <div className={dashed} />
+        {!isApproved ? (
+          <p className="thermal-strong text-center text-[9px] font-black">
+            *** PROVISIONAL — PENDING APPROVAL ***
+          </p>
+        ) : (
+          <div className="text-center">
+            {signatureSnapshot.startsWith("data:image/") ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={signatureSnapshot}
+                alt={`${signerName || "Managing Agent"} signature`}
+                className="mx-auto max-h-12 object-contain mix-blend-multiply"
+              />
+            ) : signatureSnapshot ? (
+              <p
+                className="text-[15px] italic text-[#064E3B]"
+                style={{
+                  fontFamily:
+                    '"Brush Script MT", "Segoe Script", "Snell Roundhand", Georgia, serif',
+                }}
+              >
+                {signatureSnapshot}
+              </p>
+            ) : null}
+            <p className="thermal-strong text-[8.5px] font-bold uppercase">
+              {signerName || reviewerName || "Authorized Managing Agent"}
+            </p>
+            <p className="text-[7.5px]">{signerTitle}</p>
+            {approvedAtText && <p className="text-[7.5px]">Approved {approvedAtText}</p>}
+            {landlordSigned && (
+              <p className="mt-0.5 text-[7.5px] font-bold">
+                Landlord: {row.payment.landlordSignedByName || "signed"}
+              </p>
+            )}
+          </div>
         )}
 
         {showApprovalStamp && reviewerName && (
@@ -435,6 +513,68 @@ export default async function A4ReceiptPage({
                 <p className="text-[11px] font-extrabold text-slate-900">{reviewerName}</p>
               </div>
             )}
+
+            {/* Managing Agent signature — approved receipts only */}
+            <div className="mt-3 border-t border-slate-300 pt-2">
+              {!isApproved ? (
+                <p className="rounded border border-dashed border-amber-400 bg-amber-50 px-2 py-1 text-[9px] font-black uppercase tracking-wider text-amber-900">
+                  Provisional — pending approval
+                </p>
+              ) : (
+                <div className="flex items-end justify-between gap-2">
+                  <div>
+                    <div className="flex min-h-[38px] items-end">
+                      {signatureSnapshot.startsWith("data:image/") ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={signatureSnapshot}
+                          alt={`${signerName || "Managing Agent"} signature`}
+                          className="max-h-11 max-w-[170px] object-contain mix-blend-multiply"
+                        />
+                      ) : signatureSnapshot ? (
+                        <span
+                          className="text-xl italic text-[#064E3B]"
+                          style={{
+                            fontFamily:
+                              '"Brush Script MT", "Segoe Script", "Snell Roundhand", Georgia, serif',
+                          }}
+                        >
+                          {signatureSnapshot}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] italic text-slate-400">No signature saved</span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 min-w-[160px] border-t border-slate-400 pt-0.5 text-[9px] font-extrabold uppercase text-slate-800">
+                      {signerName || reviewerName || "Authorized Managing Agent"}
+                    </p>
+                    <p className="text-[8.5px] text-slate-500">
+                      {signerTitle}
+                      {approvedAtText ? ` · Approved ${approvedAtText}` : ""}
+                    </p>
+                  </div>
+                  {showApprovalStamp && stampIsVisible(receiptStamp) && (
+                    <DigitalStamp
+                      stamp={receiptStamp}
+                      dateText={formatEAT(row.payment.paymentDate)}
+                      size={96}
+                    />
+                  )}
+                  {landlordSigned && (
+                    <div className="text-center">
+                      <DigitalStamp
+                        stamp={landlordStamp}
+                        dateText={formatEAT(row.payment.landlordSignedAt || row.payment.paymentDate)}
+                        size={80}
+                      />
+                      <p className="text-[8px] font-bold uppercase text-slate-600">
+                        {row.payment.landlordSignedByName || "Landlord"}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
             <p className="mt-2 text-[9px] leading-relaxed text-slate-500">
               Verify this receipt at /verify with code {verificationCode}. Any other code is
               not valid. Voided receipts are excluded from all totals.

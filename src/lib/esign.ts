@@ -19,6 +19,7 @@
 import crypto from "crypto";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
+import { agencyPublicPhone } from "./platform-contact";
 import {
   agencies,
   agreements,
@@ -166,16 +167,7 @@ export function buildDocumentPayload(input: BuildPayloadInput): DocumentPayload 
    * agency that never set its own number must not print Ambua Nest Realty's
    * line on its agreement. Only the platform owner keeps the default.
    */
-  const platformDefaultPhones = new Set([
-    "+254 718 442 910",
-    "+254718442910",
-    "0718442910",
-    "+254 722 712 935",
-  ]);
-  const agencyPhone =
-    !agency.isPlatformOwner && platformDefaultPhones.has(agency.phone.trim())
-      ? ""
-      : agency.phone;
+  const agencyPhone = agencyPublicPhone(agency.phone, agency.isPlatformOwner);
 
   const agencyParty: DocumentParty = {
     name: agency.name,

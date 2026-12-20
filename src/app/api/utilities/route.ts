@@ -17,6 +17,8 @@ import {
   buildTenantUtilityDispatch,
   chargeSummary,
   attachUtilityPaymentProof,
+  loadUtilityTokenLogs,
+  logUtilityToken,
   isPowerBillingMode,
   isWaterBillingMode,
   loadPlotUtilityPeriods,
@@ -72,8 +74,10 @@ const bodySchema = z.object({
       "set_modes",
       "set_unit_modes",
       "save_shared_bill",
+      "save_shared_token",
       "save_unit_reading",
       "set_prepaid_reference",
+      "log_token",
       "parse_kplc_sms",
       "attach_payment_proof",
       "dispatch_bill",
@@ -107,6 +111,16 @@ const bodySchema = z.object({
   // ---- shared: due date + raw KPLC/water SMS -----------------------------
   dueDate: z.string().trim().max(20).optional(),
   rawSms: z.string().trim().max(4000).optional(),
+  // ---- shared prepaid token meter ----------------------------------------
+  /** Which master meter a shared POWER capture belongs to. */
+  powerSharedMode: z.enum(["shared_token_split", "shared_postpaid_split"]).optional(),
+  tokenRef: z.string().trim().max(400).optional(),
+  tokenUnits: z.number().finite().nonnegative().optional(),
+  // ---- KPLC prepaid token log -------------------------------------------
+  tokenNo: z.string().trim().max(60).optional(),
+  unitsKwh: z.number().finite().nonnegative().optional(),
+  purchasedAt: z.string().trim().max(20).optional(),
+  notes: z.string().trim().max(400).optional(),
   // ---- payment proof -----------------------------------------------------
   expectedAmount: z.number().finite().nonnegative().optional(),
   // ---- dispatch ----------------------------------------------------------
@@ -146,6 +160,47 @@ function parseWeights(raw: string | undefined): Record<string, number> | undefin
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Builds the itemized tenant bill message for every unit a capture just
+ * touched, so saving/splitting a bill hands the office the exact WhatsApp text
+ * immediately (the same builder the dispatch launcher uses — one code path,
+ * so the preview can never drift from what gets sent).
+ */
+async function dispatchPreviews(
+  agencyId: string,
+  tenantIds: string[],
+  billingPeriod: string
+): Promise<
+  Array<{
+    tenantId: string;
+    message: string;
+    templateParameters: string[];
+    totalDue: number;
+  }>
+> {
+  const previews: Array<{
+    tenantId: string;
+    message: string;
+    templateParameters: string[];
+    totalDue: number;
+  }> = [];
+  for (const tenantId of tenantIds.slice(0, 120)) {
+    const built = await buildTenantUtilityDispatch({
+      agencyId,
+      tenantId,
+      billingPeriod,
+    }).catch(() => null);
+    if (!built?.ok || !built.dispatch) continue;
+    previews.push({
+      tenantId,
+      message: built.dispatch.message,
+      templateParameters: built.dispatch.templateParameters,
+      totalDue: built.dispatch.totalDue,
+    });
+  }
+  return previews;
 }
 
 /** The Utility template used outside the 24-hour window (env-overridable). */
@@ -289,7 +344,7 @@ export async function GET(request: NextRequest) {
         )
         .orderBy(asc(tenants.unitNumber));
 
-      const [periods, unitBills, dispatches] = await Promise.all([
+      const [periods, unitBills, dispatches, tokenLogs] = await Promise.all([
         loadPlotUtilityPeriods({ agencyId: actor.agencyId, plotId, billingPeriod }),
         loadPlotUnitBills({ agencyId: actor.agencyId, plotId, billingPeriod }),
         loadUtilityDispatches({
@@ -297,6 +352,7 @@ export async function GET(request: NextRequest) {
           tenantIds: rows.map((row) => row.id),
           billingPeriod,
         }),
+        loadUtilityTokenLogs({ agencyId: actor.agencyId, plotId, billingPeriod }),
       ]);
 
       const bills = await Promise.all(
@@ -360,6 +416,8 @@ export async function GET(request: NextRequest) {
           },
           periods: { water: periods.water, power: periods.power },
           units,
+          /** KPLC prepaid token purchases logged for this plot + period. */
+          tokenLogs,
           billingPeriod,
           billingPeriodLabel: formatPeriodLabel(billingPeriod),
           modeLabels: UTILITY_BILLING_MODE_LABELS,
@@ -629,7 +687,8 @@ export async function POST(request: NextRequest) {
       return Response.json({ ok: true, action: "set_unit_modes" });
     }
 
-    if (input.action === "save_shared_bill") {
+    if (input.action === "save_shared_bill" || input.action === "save_shared_token") {
+      const sharedTokenCapture = input.action === "save_shared_token";
       if (!input.plotId || !input.kind) {
         return Response.json(
           { error: "plotId and kind (water|power) are required.", code: "INVALID_INPUT" },
@@ -643,15 +702,28 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      if (sharedTokenCapture && input.kind !== "power") {
+        return Response.json(
+          {
+            error: "A shared prepaid token meter is electricity only — water uses the shared master meter or submeters.",
+            code: "INVALID_INPUT",
+          },
+          { status: 400 }
+        );
+      }
+
       const plotCheck = await scopedPlot(actor, input.plotId, "capture a shared utility bill");
       if ("response" in plotCheck) return plotCheck.response;
+
+      const billingPeriod =
+        input.billingPeriod || input.billingMonth || getCurrentPeriod();
 
       const result = await withDatabaseReady(() =>
         saveSharedUtilityBill({
           agencyId: actor.agencyId,
           plotId: input.plotId,
           kind: input.kind as UtilityKind,
-          billingPeriod: input.billingPeriod || input.billingMonth || getCurrentPeriod(),
+          billingPeriod,
           masterTotal: input.masterTotal!,
           masterPrevReading: input.masterPrevReading ?? null,
           masterCurrReading: input.masterCurrReading ?? null,
@@ -659,6 +731,11 @@ export async function POST(request: NextRequest) {
           weights: parseWeights(input.weightsJson),
           kplcAccountNo: input.accountNo,
           kplcMeterNo: input.meterNo,
+          tokenRef: input.tokenRef,
+          tokenUnits: input.tokenUnits ?? null,
+          powerSharedMode: sharedTokenCapture
+            ? "shared_token_split"
+            : input.powerSharedMode,
           dueDate: input.dueDate,
           rawSms: input.rawSms,
           source: input.rawSms ? "sms" : "manual",
@@ -672,13 +749,24 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
+
+      // Instant tenant messages for every unit that just received a share.
+      const previews = await withDatabaseReady(() =>
+        dispatchPreviews(
+          actor.agencyId,
+          (result.shares ?? []).map((share) => share.tenantId),
+          billingPeriod
+        )
+      );
+
       return Response.json({
         ok: true,
-        action: "save_shared_bill",
+        action: sharedTokenCapture ? "save_shared_token" : "save_shared_bill",
         period: result.period,
         shares: result.shares,
         formula: result.formula,
         excluded: result.excluded ?? [],
+        dispatches: previews,
       });
     }
 
@@ -692,12 +780,15 @@ export async function POST(request: NextRequest) {
       const tenantCheck = await scopedTenant(actor, input.tenantId);
       if ("response" in tenantCheck) return tenantCheck.response;
 
+      const readingPeriod =
+        input.billingPeriod || input.billingMonth || getCurrentPeriod();
+
       const result = await withDatabaseReady(() =>
         saveUnitUtilityReading({
           agencyId: actor.agencyId,
           tenantId: input.tenantId,
           kind: input.kind as UtilityKind,
-          billingPeriod: input.billingPeriod || input.billingMonth || getCurrentPeriod(),
+          billingPeriod: readingPeriod,
           prevReading: input.prevReading ?? null,
           currReading: input.currReading ?? null,
           ratePerUnit: input.ratePerUnit,
@@ -715,12 +806,64 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
+      // Instant tenant message for exactly this reading.
+      const previews = await withDatabaseReady(() =>
+        dispatchPreviews(actor.agencyId, [input.tenantId!], readingPeriod)
+      );
+
       return Response.json({
         ok: true,
         action: "save_unit_reading",
         unitBill: result.unitBill,
         snapshot: result.snapshot ? snapshotPayload(result.snapshot) : null,
+        dispatches: previews,
       });
+    }
+
+    if (input.action === "log_token") {
+      if (!input.plotId) {
+        return Response.json(
+          { error: "plotId is required to log a token.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+      const plotCheck = await scopedPlot(actor, input.plotId, "log a KPLC token");
+      if ("response" in plotCheck) return plotCheck.response;
+
+      if (input.tenantId) {
+        const tenantCheck = await scopedTenant(actor, input.tenantId);
+        if ("response" in tenantCheck) return tenantCheck.response;
+        if (tenantCheck.tenant.plotId !== input.plotId) {
+          return Response.json(
+            { error: "That tenant is not on this plot.", code: "INVALID_INPUT" },
+            { status: 400 }
+          );
+        }
+      }
+
+      const result = await withDatabaseReady(() =>
+        logUtilityToken({
+          agencyId: actor.agencyId,
+          plotId: input.plotId,
+          tenantId: input.tenantId || "",
+          meterNo: input.meterNo ?? "",
+          tokenNo: input.tokenNo ?? "",
+          amount: input.amount,
+          unitsKwh: input.unitsKwh,
+          billingPeriod: input.billingPeriod || input.billingMonth,
+          purchasedAt: input.purchasedAt,
+          notes: input.notes,
+          actorName: actor.actorName,
+          actorRole: actor.role,
+        })
+      );
+      if (!result.ok) {
+        return Response.json(
+          { error: result.error ?? "Failed to log the token", code: result.code ?? "FAILED" },
+          { status: result.code === "NOT_FOUND" ? 404 : 400 }
+        );
+      }
+      return Response.json({ ok: true, action: "log_token", token: result.token });
     }
 
     if (input.action === "set_prepaid_reference") {
@@ -795,6 +938,9 @@ export async function POST(request: NextRequest) {
         action: "attach_payment_proof",
         status: result.status,
         statusLabel: proofStatusLabel(result.status ?? "verified_full"),
+        destinationLabel: result.destinationLabel ?? "",
+        tokenNo: result.tokenNo ?? "",
+        warning: result.warning ?? "",
         unitBill: result.unitBill,
       });
     }

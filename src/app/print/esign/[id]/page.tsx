@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { agencies } from "@/db/schema";
+import { PLATFORM_DEFAULT_PHONES } from "@/lib/platform-contact";
 import { ComplianceFooter, PLATFORM_CREDIT } from "@/components/ComplianceFooter";
 import { PrintActions } from "@/components/PrintActions";
 import { DigitalStamp } from "@/components/DigitalStamp";
@@ -61,12 +62,7 @@ export default async function A4EsignDocumentPage({
    * that never set its own number inherits the seeded platform default, and
    * Ambua Nest Realty's line must never print on somebody else's agreement.
    */
-  const platformDefaultPhones = new Set([
-    "+254 718 442 910",
-    "+254718442910",
-    "0718442910",
-    "+254 722 712 935",
-  ]);
+  const platformDefaultPhones = PLATFORM_DEFAULT_PHONES;
   const footerAgency =
     agency &&
     !agency.isPlatformOwner &&

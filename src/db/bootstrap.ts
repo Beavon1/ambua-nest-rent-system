@@ -17,7 +17,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-22.2";
+export const BOOTSTRAP_VERSION = "2026-12-23.1";
 
 export interface BootstrapStatus {
   version: string;
@@ -2973,11 +2973,23 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
     const utilityBillingDdl: string[] = [
       // Per-plot metering modes (units may override per tenant).
       `ALTER TABLE plots ADD COLUMN IF NOT EXISTS water_mode TEXT NOT NULL DEFAULT 'individual_submeter'`,
-      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS power_mode TEXT NOT NULL DEFAULT 'postpaid_individual'`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS power_mode TEXT NOT NULL DEFAULT 'individual_postpaid'`,
+      // Canonical power-mode vocabulary (migration 0010): the column default
+      // moves with the four supported modes and legacy plot values are
+      // backfilled. Every statement is idempotent.
+      `ALTER TABLE plots ALTER COLUMN power_mode SET DEFAULT 'individual_postpaid'`,
+      `UPDATE plots SET power_mode = 'individual_token' WHERE power_mode = 'prepaid_token'`,
+      `UPDATE plots SET power_mode = 'individual_postpaid' WHERE power_mode = 'postpaid_individual'`,
+      `UPDATE plots SET power_mode = 'shared_postpaid_split' WHERE power_mode = 'postpaid_shared_split'`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_mode_override TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS power_mode_override TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_meter_no TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS power_account_no TEXT NOT NULL DEFAULT ''`,
+      // Unit overrides + stored bill modes follow the same vocabulary. Order
+      // matters: these run once the columns above exist.
+      `UPDATE tenants SET power_mode_override = 'individual_token' WHERE power_mode_override = 'prepaid_token'`,
+      `UPDATE tenants SET power_mode_override = 'individual_postpaid' WHERE power_mode_override = 'postpaid_individual'`,
+      `UPDATE tenants SET power_mode_override = 'shared_postpaid_split' WHERE power_mode_override = 'postpaid_shared_split'`,
       `CREATE TABLE IF NOT EXISTS utility_bill_periods (
         id TEXT PRIMARY KEY,
         agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
@@ -2991,6 +3003,8 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
         split_method TEXT NOT NULL DEFAULT 'equal',
         kplc_account_no TEXT NOT NULL DEFAULT '',
         kplc_meter_no TEXT NOT NULL DEFAULT '',
+        token_ref TEXT NOT NULL DEFAULT '',
+        token_units NUMERIC(14,3) NOT NULL DEFAULT 0,
         due_date TEXT NOT NULL DEFAULT '',
         source TEXT NOT NULL DEFAULT 'manual',
         raw_sms TEXT NOT NULL DEFAULT '',
@@ -3014,6 +3028,8 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
         mode TEXT NOT NULL DEFAULT '',
         meter_no TEXT NOT NULL DEFAULT '',
         account_no TEXT NOT NULL DEFAULT '',
+        token_no TEXT NOT NULL DEFAULT '',
+        token_units NUMERIC(14,3) NOT NULL DEFAULT 0,
         prev_reading NUMERIC(14,3),
         curr_reading NUMERIC(14,3),
         units_consumed NUMERIC(14,3) NOT NULL DEFAULT 0,
@@ -3025,6 +3041,7 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
         paid_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
         tx_code TEXT NOT NULL DEFAULT '',
         destination_account TEXT NOT NULL DEFAULT '',
+        destination_label TEXT NOT NULL DEFAULT '',
         payer_name TEXT NOT NULL DEFAULT '',
         paid_at TEXT NOT NULL DEFAULT '',
         proof_status TEXT NOT NULL DEFAULT '',
@@ -3050,6 +3067,9 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
         amount NUMERIC(12,2) NOT NULL DEFAULT 0,
         payer_name TEXT NOT NULL DEFAULT '',
         destination_account TEXT NOT NULL DEFAULT '',
+        destination_label TEXT NOT NULL DEFAULT '',
+        token_no TEXT NOT NULL DEFAULT '',
+        token_units NUMERIC(14,3) NOT NULL DEFAULT 0,
         paid_at TEXT NOT NULL DEFAULT '',
         raw_sms TEXT NOT NULL DEFAULT '',
         message_hash TEXT NOT NULL DEFAULT '',
@@ -3084,6 +3104,43 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
         ON utility_bill_dispatches(agency_id, tenant_id, billing_period)`,
       `CREATE INDEX IF NOT EXISTS idx_utility_dispatch_plot
         ON utility_bill_dispatches(plot_id, billing_period)`,
+      // ---- 0010: shared token split + token logs + proof destinations -----
+      // Stored bill modes carry the canonical vocabulary too (the tables exist
+      // by now, so these backfills can never reference a missing table).
+      `UPDATE utility_unit_bills SET mode = 'individual_token' WHERE mode = 'prepaid_token'`,
+      `UPDATE utility_unit_bills SET mode = 'individual_postpaid' WHERE mode = 'postpaid_individual'`,
+      `UPDATE utility_unit_bills SET mode = 'shared_postpaid_split' WHERE mode = 'postpaid_shared_split'`,
+      `UPDATE utility_bill_periods SET mode = 'shared_postpaid_split' WHERE mode = 'postpaid_shared_split'`,
+      `ALTER TABLE utility_bill_periods ADD COLUMN IF NOT EXISTS token_ref TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE utility_bill_periods ADD COLUMN IF NOT EXISTS token_units NUMERIC(14,3) NOT NULL DEFAULT 0`,
+      `ALTER TABLE utility_unit_bills ADD COLUMN IF NOT EXISTS token_no TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE utility_unit_bills ADD COLUMN IF NOT EXISTS token_units NUMERIC(14,3) NOT NULL DEFAULT 0`,
+      `ALTER TABLE utility_unit_bills ADD COLUMN IF NOT EXISTS destination_label TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE utility_payment_proofs ADD COLUMN IF NOT EXISTS destination_label TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE utility_payment_proofs ADD COLUMN IF NOT EXISTS token_no TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE utility_payment_proofs ADD COLUMN IF NOT EXISTS token_units NUMERIC(14,3) NOT NULL DEFAULT 0`,
+      `CREATE TABLE IF NOT EXISTS utility_token_logs (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        plot_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL DEFAULT 'individual_token',
+        meter_no TEXT NOT NULL DEFAULT '',
+        token_no TEXT NOT NULL DEFAULT '',
+        amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        units_kwh NUMERIC(14,3) NOT NULL DEFAULT 0,
+        billing_period TEXT NOT NULL DEFAULT '',
+        purchased_at TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_utility_token_log
+        ON utility_token_logs(agency_id, token_no) WHERE token_no <> ''`,
+      `CREATE INDEX IF NOT EXISTS idx_utility_token_logs_plot
+        ON utility_token_logs(plot_id, billing_period)`,
+      `CREATE INDEX IF NOT EXISTS idx_utility_token_logs_tenant
+        ON utility_token_logs(tenant_id)`,
     ];
     for (const statement of utilityBillingDdl) {
       await client.query(statement);

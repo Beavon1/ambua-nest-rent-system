@@ -501,9 +501,15 @@ unit with `tenants.*_mode_override`; office/owner only via `set_modes` /
 | --- | --- |
 | `shared_master_meter` (water) | Capture the **master plot bill total** (+ optional master readings, billing period, split method) and split it across the units on the shared meter: equal, or custom occupant weights. The exact formula (`KES 12,000 ÷ 4 occupied units = KES 3,000 per unit`, rounding reconciled to the cent) is persisted on every unit bill and shown to the tenant. |
 | `individual_submeter` (water) | Per-unit **Meter Number, Previous/Current Reading, Units Consumed, Rate per Unit** (or a direct bill amount) + billing period. |
-| `prepaid_token` (power) | **KPLC token meter number stored as a reference ONLY** — excluded from monthly electricity billing, utility arrears and payment-proof collection. |
-| `postpaid_individual` (power) | End-of-month per-unit KPLC bill: **Account No. & Meter No., Previous/Current readings, units, rate/amount**, billing period. |
-| `postpaid_shared_split` (power) | End-of-month **master KPLC bill total** + account/meter split across the units on the shared KPLC account with the exact `Total ÷ Units = Share` breakdown. |
+| `individual_token` (power) | Each unit has its **own KPLC prepaid token meter**. Meter number is stored as a reference and the **20-digit tokens are logged** (amount, kWh, purchase date) in `utility_token_logs` — reference only: excluded from monthly electricity billing, arrears and payment-proof collection, and the tenant responsibility flag means it never auto-bills unless the agency charges it. |
+| `shared_token_split` (power) | One **shared prepaid token meter** for the plot: capture the period's **total token spend**, the token reference notes and the kWh bought, and split that spend across the units on the shared meter with the exact `Total ÷ Units = Share` formula. |
+| `individual_postpaid` (power) | End-of-month per-unit KPLC bill: **Account No. & Meter No., Previous/Current readings, units, rate/amount**, billing period and due date. |
+| `shared_postpaid_split` (power) | End-of-month **master KPLC bill total** + account/meter split across the units on the shared KPLC account with the exact `Total ÷ Units = Share` breakdown. |
+
+Legacy mode names (`prepaid_token`, `postpaid_individual`,
+`postpaid_shared_split`) are still accepted and normalise onto the four
+canonical power modes; migration **0010** backfills stored rows, so nothing is
+ever written under a legacy name again.
 
 **Shared captures honour per-unit overrides.** Only units whose *effective*
 mode is the shared mode take a share: a unit overridden to its own submeter /
@@ -517,9 +523,16 @@ direct `set_power` amount too): shared money only ever enters through the
 master capture.
 
 `POST /api/utilities` actions: `set_power`, `set_responsibility`, `set_modes`,
-`set_unit_modes`, `save_shared_bill`, `save_unit_reading`,
-`set_prepaid_reference`, `parse_kplc_sms`, `attach_payment_proof`,
-`dispatch_bill`, `dispatch_all`.
+`set_unit_modes`, `save_shared_bill`, `save_shared_token`,
+`save_unit_reading`, `set_prepaid_reference`, `log_token`, `parse_kplc_sms`,
+`attach_payment_proof`, `dispatch_bill`, `dispatch_all`.
+
+**Token log (`log_token`).** A prepaid purchase is recorded against the shared
+plot meter (`tenantId` omitted) or a unit's own meter: 20-digit token, amount,
+kWh, purchase date and notes. Tokens are **references, never charges** — the
+shared meter's period total is what gets split — and duplicates are rejected by
+the partial unique index `uq_utility_token_log`. `GET /api/utilities` returns
+`tokenLogs` for the plot + period.
 
 **KPLC SMS paste — no portal scraping.** `parse_kplc_sms` parses a pasted
 KPLC monthly bill message (`src/lib/kplc-sms.ts`) and auto-fills account
@@ -529,23 +542,38 @@ KPLC account/meter with one-tap copy for `*977#` / KPLC self-service lookup
 and its previous reading; entering the current reading calculates consumption
 and the charge automatically.
 
-**Payment-proof paste (water & postpaid power only).** `attach_payment_proof`
-parses a forwarded M-Pesa confirmation SMS (`src/lib/utility-payment-proof.ts`)
-for `tx_code`, amount, destination account (KPLC `888888` + account, ELDOWAS /
-water Paybill, or the agency utility rail), payer and timestamp, verifies it
-against the billed amount (`verified_full | partial_payment | overpaid |
-amount_mismatch`), rejects duplicate `tx_code`s workspace-wide (partial unique
-index `uq_utility_payment_proof_tx`), and saves the destination account +
-M-Pesa code on the bill as proof. Prepaid units are rejected.
+**Payment-proof paste (water & postpaid/token-split power).**
+`attach_payment_proof` parses a forwarded M-Pesa confirmation SMS
+(`src/lib/utility-payment-proof.ts`) for `tx_code`, amount, payer, timestamp and
+the **destination** — recognising KPLC Prepaid `888880`, KPLC Postpaid `888888`,
+ELDOWAS `174377` / `555700` and named rails in the text, falling back to the
+agency/landlord utility account. It also lifts the **KPLC token + kWh** when the
+message carries them.
 
-**Instant tenant dispatch.** Once bills are saved/split, `dispatch_bill`
-builds the itemized tenant message (shared bills show the total plot bill,
-the split formula and the tenant's share; individual bills show account/meter,
-readings, units and amount, plus exact payment instructions) and
-`dispatch_all` is the batch "Send All Plot Utility Bills" launcher. Status is
-tracked per tenant per billing period in `utility_bill_dispatches`
-(`unsent` → `sent` → `resent`); each tenant row offers preview / copy /
-one-click WhatsApp send.
+Each proof is verified against the billed amount
+(`verified_full | partial_payment | overpaid | amount_mismatch`); duplicate
+`tx_code`s are rejected workspace-wide (partial unique index
+`uq_utility_payment_proof_tx`), and the destination account, destination name
+and M-Pesa code are saved on the bill row as proof (and echoed in the tenant
+message). A proof paid to the wrong rail for the bill raises an advisory
+warning; a KPLC token found on a shared token meter is filed in the token log
+(a token that is already logged is reported, never stored twice). Individual
+prepaid-reference units are still rejected — they have no bill to settle.
+
+**Instant tenant dispatch.** Saving or splitting a bill builds the itemized
+tenant message there and then: `save_shared_bill`, `save_shared_token` and
+`save_unit_reading` return a `dispatches` preview for every unit they touched
+(the editor names how many messages are ready). Each message shows the **total
+plot bill that arrived**, **how it was split** (`Total ÷ Units = Share`) and the
+tenant's exact share for shared bills; meter/account, readings, units and amount
+for individual bills; token spend, token notes and kWh for a shared prepaid
+meter; and exact payment instructions (KPLC `888888` + account, the plot's water
+Paybill such as ELDOWAS, or the agency's utility rail — never KPLC's paybill for
+a shared token share). `dispatch_bill` (one tenant) and `dispatch_all` (the
+"Send All Plot Utility Bills" launcher) send or return the same text for
+copy/WhatsApp. Status is tracked per tenant per billing period in
+`utility_bill_dispatches` (`unsent` → `sent` → `resent`); each tenant row offers
+preview / copy / one-click WhatsApp send.
 
 Caretakers and office staff may set bills and readings (they read the meters);
 field agents may not. Only the owner/office can change **who** a utility is

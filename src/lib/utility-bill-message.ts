@@ -33,7 +33,11 @@ export type UtilityMessageKind = "water" | "power";
 
 export interface UtilityBillSectionInput {
   kind: UtilityMessageKind;
-  /** Effective mode: shared_master_meter | individual_submeter | postpaid_*. */
+  /**
+   * Effective mode: shared_master_meter | individual_submeter |
+   * individual_token | shared_token_split | individual_postpaid |
+   * shared_postpaid_split.
+   */
   mode: string;
   /** This period's charge (share of the split, or the reading-based bill). */
   amount: number;
@@ -45,6 +49,10 @@ export interface UtilityBillSectionInput {
   masterTotal?: number;
   /** Exact persisted formula, e.g. `KES 12,000 ÷ 4 units = KES 3,000 each`. */
   splitFormula?: string;
+  /** Shared prepaid token meter: kWh the period's tokens bought. */
+  tokenUnits?: number;
+  /** Shared prepaid token meter: token reference notes (e.g. `Token 1234…`). */
+  tokenRef?: string;
   // ---- individual reading ------------------------------------------------
   accountNo?: string;
   meterNo?: string;
@@ -75,6 +83,8 @@ export interface UtilityBillMessageInput {
   proof?: {
     txCode: string;
     destinationAccount: string;
+    /** `KPLC Postpaid 888888`, `KPLC Prepaid 888880`, `ELDOWAS`, agency rail. */
+    destinationLabel?: string;
     amount: number;
     paidAt: string;
   };
@@ -85,15 +95,29 @@ function reading(value: number | null | undefined): string {
   return new Intl.NumberFormat("en-KE", { maximumFractionDigits: 3 }).format(value);
 }
 
+/** Mirrors `isSharedPowerMode`/water shared on the pure-message side. */
 function isSharedMode(mode: string): boolean {
-  return mode === "shared_master_meter" || mode === "postpaid_shared_split";
+  return (
+    mode === "shared_master_meter" ||
+    mode === "shared_postpaid_split" ||
+    mode === "postpaid_shared_split" ||
+    mode === "shared_token_split"
+  );
+}
+
+function isTokenSplitMode(mode: string): boolean {
+  return mode === "shared_token_split";
 }
 
 function sectionHeading(section: UtilityBillSectionInput): string {
   if (section.kind === "water") return "WATER BILL";
-  return section.mode === "prepaid_token"
-    ? "ELECTRICITY (PREPAID — REFERENCE ONLY)"
-    : "ELECTRICITY BILL (KPLC POSTPAID)";
+  if (section.mode === "individual_token" || section.mode === "prepaid_token") {
+    return "ELECTRICITY (PREPAID — REFERENCE ONLY)";
+  }
+  if (isTokenSplitMode(section.mode)) {
+    return "ELECTRICITY BILL (PREPAID TOKEN — SHARED METER)";
+  }
+  return "ELECTRICITY BILL (KPLC POSTPAID)";
 }
 
 /** The per-section charge breakdown the tenant reads. */
@@ -108,6 +132,13 @@ function sectionLines(section: UtilityBillSectionInput): string[] {
     const masterTotal = Math.max(0, Number(section.masterTotal) || 0);
     lines.push("");
     lines.push(`Total plot bill received: ${waterMoney(masterTotal)}`);
+    if (isTokenSplitMode(section.mode)) {
+      lines.push("Meter: shared prepaid token meter (KPLC)");
+      if ((section.tokenUnits ?? 0) > 0) {
+        lines.push(`Token units bought: ${reading(section.tokenUnits)} kWh`);
+      }
+      if (section.tokenRef) lines.push(`Tokens: ${section.tokenRef}`);
+    }
     lines.push(
       `Split: ${section.splitFormula || `${waterMoney(masterTotal)} ÷ occupied units = share`}`
     );
@@ -173,6 +204,24 @@ function paymentLines(section: UtilityBillSectionInput, agencyPhone: string): st
     });
   }
 
+  // A shared prepaid meter is topped up with a token, so the tenant cannot pay
+  // KPLC directly: they reimburse their share through the agency's own rail.
+  if (isTokenSplitMode(section.mode)) {
+    const lines = [
+      "PAYMENT INSTRUCTIONS",
+      section.paybillBusinessNo && section.paybillAccountNo
+        ? `1. Paybill ${section.paybillBusinessNo}, Account ${section.paybillAccountNo} (agency utility account)`
+        : "1. Pay to the managing agency's utility account (M-Pesa Paybill / Send Money)",
+      `2. Amount: ${waterMoney(amount)}`,
+    ];
+    lines.push(
+      agencyPhone
+        ? `Then send the M-Pesa confirmation SMS to ${agencyPhone} so your share is marked as paid.`
+        : "Then send the M-Pesa confirmation SMS to the Managing Agent so your share is marked as paid."
+    );
+    return lines;
+  }
+
   const accountNo = section.paybillAccountNo || section.accountNo || "—";
   const lines = [
     "PAYMENT INSTRUCTIONS",
@@ -221,11 +270,13 @@ export function buildUtilityBillMessage(input: UtilityBillMessageInput): string 
   if (input.proof && input.proof.txCode) {
     lines.push("");
     lines.push("PAYMENT RECEIVED (M-Pesa proof):");
+    const destination =
+      input.proof.destinationLabel && input.proof.destinationAccount
+        ? `${input.proof.destinationLabel} (${input.proof.destinationAccount})`
+        : input.proof.destinationAccount || input.proof.destinationLabel || "";
     lines.push(
       `${waterMoney(input.proof.amount)} · M-Pesa code ${input.proof.txCode}` +
-        (input.proof.destinationAccount
-          ? ` · paid to ${input.proof.destinationAccount}`
-          : "") +
+        (destination ? ` · paid to ${destination}` : "") +
         (input.proof.paidAt ? ` · ${input.proof.paidAt}` : "")
     );
   }

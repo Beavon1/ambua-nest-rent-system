@@ -115,6 +115,8 @@ interface PeriodRow {
   dueDate: string;
   source: string;
   rawSms: string;
+  tokenRef: string;
+  tokenUnits: number;
 }
 
 interface PlotInfo {
@@ -166,7 +168,24 @@ interface SharedEntry {
   accountNo: string;
   meterNo: string;
   rawSms: string;
+  /** Shared prepaid token meter: token reference notes + kWh bought. */
+  tokenRef: string;
+  tokenUnits: string;
   weights: Record<string, string>;
+}
+
+interface TokenLogRow {
+  id: string;
+  tenantId: string;
+  mode: string;
+  meterNo: string;
+  tokenNo: string;
+  amount: number;
+  unitsKwh: number;
+  billingPeriod: string;
+  purchasedAt: string;
+  notes: string;
+  createdBy: string;
 }
 
 interface ReadingEntry {
@@ -189,10 +208,45 @@ const WATER_MODE_OPTIONS = [
   { value: "shared_master_meter", label: "Shared master meter (split)" },
 ];
 const POWER_MODE_OPTIONS = [
-  { value: "postpaid_individual", label: "Postpaid individual" },
-  { value: "postpaid_shared_split", label: "Postpaid shared (split)" },
-  { value: "prepaid_token", label: "Prepaid token (reference only)" },
+  { value: "individual_token", label: "Prepaid token — own meter (reference)" },
+  { value: "shared_token_split", label: "Prepaid token — shared meter (split)" },
+  { value: "individual_postpaid", label: "Postpaid individual" },
+  { value: "shared_postpaid_split", label: "Postpaid shared (split)" },
 ];
+
+/**
+ * The four canonical power modes are mirrored here (a client component must
+ * never import the server billing lib). Legacy names map onto them so an old
+ * saved override or an API response from before migration 0010 still compares
+ * correctly.
+ */
+const LEGACY_POWER_MODE_MAP: Record<string, string> = {
+  prepaid_token: "individual_token",
+  postpaid_individual: "individual_postpaid",
+  postpaid_shared_split: "shared_postpaid_split",
+};
+
+function normPowerMode(raw: string | null | undefined): string {
+  const value = (raw ?? "").trim();
+  if (!value) return "individual_postpaid";
+  return LEGACY_POWER_MODE_MAP[value] ?? value;
+}
+
+/** Own prepaid token meter — reference only, never billed. */
+function isIndividualTokenMode(raw: string | null | undefined): boolean {
+  return normPowerMode(raw) === "individual_token";
+}
+
+/** The plot's shared prepaid token meter — the period spend is split. */
+function isSharedTokenMode(raw: string | null | undefined): boolean {
+  return normPowerMode(raw) === "shared_token_split";
+}
+
+/** Any shared master mode (postpaid bill or prepaid token spend). */
+function isSharedPowerModeUi(raw: string | null | undefined): boolean {
+  const mode = normPowerMode(raw);
+  return mode === "shared_postpaid_split" || mode === "shared_token_split";
+}
 
 function money(value: number) {
   const n = Number(value) || 0;
@@ -310,7 +364,7 @@ export function UtilityBillsPanel() {
   const [responsibility, setResponsibility] = useState({ water: "", power: "" });
   const [modes, setModes] = useState({
     water: "individual_submeter",
-    power: "postpaid_individual",
+    power: "individual_postpaid",
   });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
@@ -336,6 +390,8 @@ export function UtilityBillsPanel() {
       accountNo: "",
       meterNo: "",
       rawSms: "",
+      tokenRef: "",
+      tokenUnits: "",
       weights: {},
     },
     power: {
@@ -347,6 +403,8 @@ export function UtilityBillsPanel() {
       accountNo: "",
       meterNo: "",
       rawSms: "",
+      tokenRef: "",
+      tokenUnits: "",
       weights: {},
     },
   });
@@ -363,6 +421,10 @@ export function UtilityBillsPanel() {
     busy: boolean;
     result: string;
     status: string;
+    /** Destination the money reached, read from the SMS (`KPLC Postpaid` …). */
+    destination: string;
+    /** Non-fatal advisory — e.g. paid to the wrong rail for this bill. */
+    warning: string;
   } | null>(null);
 
   const [kplcPaste, setKplcPaste] = useState<{ text: string; busy: boolean }>({
@@ -373,6 +435,18 @@ export function UtilityBillsPanel() {
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [dispatchBusy, setDispatchBusy] = useState("");
 
+  /** KPLC prepaid token purchases logged for this plot + period. */
+  const [tokenLogs, setTokenLogs] = useState<TokenLogRow[]>([]);
+  const [tokenDraft, setTokenDraft] = useState({
+    tenantId: "",
+    meterNo: "",
+    tokenNo: "",
+    amount: "",
+    unitsKwh: "",
+    purchasedAt: "",
+    notes: "",
+  });
+
   const effectiveWaterMode = useCallback(
     (unit: UnitBill) =>
       ["shared_master_meter", "individual_submeter"].includes(unit.water.modeOverride)
@@ -382,11 +456,11 @@ export function UtilityBillsPanel() {
   );
   const effectivePowerMode = useCallback(
     (unit: UnitBill) =>
-      ["prepaid_token", "postpaid_individual", "postpaid_shared_split"].includes(
-        unit.power.modeOverride
-      )
-        ? unit.power.modeOverride
-        : unit.powerMode || "postpaid_individual",
+      ["individual_token", "shared_token_split", "individual_postpaid", "shared_postpaid_split"].includes(
+        normPowerMode(unit.power.modeOverride)
+      ) && unit.power.modeOverride
+        ? normPowerMode(unit.power.modeOverride)
+        : normPowerMode(unit.powerMode),
     []
   );
 
@@ -416,6 +490,7 @@ export function UtilityBillsPanel() {
         canSetResponsibility?: boolean;
         canSetModes?: boolean;
         canSetBills?: boolean;
+        tokenLogs?: TokenLogRow[];
       };
       setUnits(data.units ?? []);
       setPlot(data.plot ?? null);
@@ -426,11 +501,12 @@ export function UtilityBillsPanel() {
       });
       setModes({
         water: data.plot?.waterMode || "individual_submeter",
-        power: data.plot?.powerMode || "postpaid_individual",
+        power: normPowerMode(data.plot?.powerMode),
       });
       setCanSetResponsibility(Boolean(data.canSetResponsibility));
       setCanSetModes(Boolean(data.canSetModes));
       setCanSetBills(data.canSetBills !== false);
+      setTokenLogs(data.tokenLogs ?? []);
       setDraft({});
       setReadings({});
       setProof(null);
@@ -456,6 +532,8 @@ export function UtilityBillsPanel() {
             accountNo: period.kplcAccountNo || "",
             meterNo: period.kplcMeterNo || "",
             rawSms: period.rawSms || "",
+            tokenRef: period.tokenRef || "",
+            tokenUnits: (period.tokenUnits ?? 0) > 0 ? String(period.tokenUnits) : "",
           },
         }));
       };
@@ -555,7 +633,7 @@ export function UtilityBillsPanel() {
     setError(null);
     setNotice(null);
     try {
-      if (powerMode === "prepaid_token") {
+      if (isIndividualTokenMode(powerMode)) {
         await post({
           action: "set_prepaid_reference",
           tenantId: unit.tenantId,
@@ -598,15 +676,21 @@ export function UtilityBillsPanel() {
           const onShared =
             kind === "water"
               ? effectiveWaterMode(unit) === "shared_master_meter"
-              : effectivePowerMode(unit) === "postpaid_shared_split";
+              : isSharedPowerModeUi(effectivePowerMode(unit));
           if (!onShared) continue;
           const raw = entry.weights[unit.tenantId];
           const value = Number(raw ?? "1");
           weights[unit.tenantId] = Number.isFinite(value) && value > 0 ? value : 1;
         }
       }
+      // A shared PREPAID token meter captures the period's token SPEND (that
+      // is the master figure), so it goes through save_shared_token and keeps
+      // the meter-reference notes + kWh.
+      const tokenSplit =
+        kind === "power" &&
+        (sharedTokenPowerActive || isSharedTokenMode(plot?.powerMode || modes.power));
       const data = await post({
-        action: "save_shared_bill",
+        action: tokenSplit ? "save_shared_token" : "save_shared_bill",
         plotId,
         kind,
         billingPeriod,
@@ -617,6 +701,10 @@ export function UtilityBillsPanel() {
         weightsJson: entry.splitMethod === "custom" ? JSON.stringify(weights) : undefined,
         accountNo: kind === "power" ? entry.accountNo : undefined,
         meterNo: kind === "power" ? entry.meterNo : undefined,
+        tokenRef: tokenSplit ? entry.tokenRef || undefined : undefined,
+        tokenUnits:
+          tokenSplit && entry.tokenUnits !== "" ? Number(entry.tokenUnits) : undefined,
+        powerSharedMode: tokenSplit ? "shared_token_split" : undefined,
         dueDate: entry.dueDate || undefined,
         rawSms: entry.rawSms || undefined,
       });
@@ -629,14 +717,66 @@ export function UtilityBillsPanel() {
             .map((row) => row.unitNumber || "—")
             .join(", ")}.`
         : "";
+      const ready = Array.isArray(data.dispatches) ? data.dispatches.length : 0;
       setNotice(
-        `${kind === "water" ? "Water" : "KPLC"} shared bill saved for ${billingPeriod}.${
+        `${kind === "water" ? "Water" : tokenSplit ? "KPLC token" : "KPLC"} shared bill saved for ${billingPeriod}.${
           formula ? ` ${formula}.` : ""
-        }${excludedNote}`
+        }${excludedNote}${
+          ready > 0
+            ? ` ${ready} itemized tenant bill message(s) are ready — open Dispatch to send them.`
+            : ""
+        }`
       );
       reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save the shared bill");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const saveToken = async () => {
+    if (!plotId) return;
+    const tokenNo = tokenDraft.tokenNo.trim();
+    if (!tokenNo) {
+      setError("Enter the token number printed on the KPLC confirmation.");
+      return;
+    }
+    setBusy("token-log");
+    setError(null);
+    setNotice(null);
+    try {
+      const data = await post({
+        action: "log_token",
+        plotId,
+        tenantId: tokenDraft.tenantId || undefined,
+        meterNo: tokenDraft.meterNo || undefined,
+        tokenNo,
+        amount: tokenDraft.amount !== "" ? Number(tokenDraft.amount) : 0,
+        unitsKwh: tokenDraft.unitsKwh !== "" ? Number(tokenDraft.unitsKwh) : 0,
+        purchasedAt: tokenDraft.purchasedAt || undefined,
+        notes: tokenDraft.notes || undefined,
+        billingPeriod,
+      });
+      const token = (data.token ?? {}) as { amount?: number; unitsKwh?: number };
+      setNotice(
+        `Token ${tokenNo} logged${tokenDraft.tenantId ? "" : " on the shared plot meter"} — ` +
+          `${money(Number(token.amount) || 0)}${
+            (Number(token.unitsKwh) || 0) > 0 ? `, ${token.unitsKwh} kWh` : ""
+          }. Reference only: no charge was created.`
+      );
+      setTokenDraft({
+        tenantId: tokenDraft.tenantId,
+        meterNo: "",
+        tokenNo: "",
+        amount: "",
+        unitsKwh: "",
+        purchasedAt: "",
+        notes: "",
+      });
+      reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to log the token");
     } finally {
       setBusy("");
     }
@@ -692,7 +832,7 @@ export function UtilityBillsPanel() {
         // prepaid units take no readings at all.
         const match = units.find(
           (unit) =>
-            effectivePowerMode(unit) === "postpaid_individual" &&
+            normPowerMode(effectivePowerMode(unit)) === "individual_postpaid" &&
             ((parsed.accountNo &&
               (unit.power.accountNo === parsed.accountNo ||
                 unit.power.unitBill?.accountNo === parsed.accountNo)) ||
@@ -752,7 +892,7 @@ export function UtilityBillsPanel() {
     setNotice(null);
     try {
       const hasReadings = entry.prev !== "" && entry.curr !== "";
-      await post({
+      const saved = await post({
         action: "save_unit_reading",
         tenantId: unit.tenantId,
         kind,
@@ -764,8 +904,11 @@ export function UtilityBillsPanel() {
         accountNo: entry.accountNo || undefined,
         meterNo: entry.meterNo || undefined,
       });
+      const ready = Array.isArray(saved.dispatches) ? saved.dispatches.length : 0;
       setNotice(
-        `${kind === "water" ? "Water" : "Power"} reading saved for unit ${unit.unitNumber}.`
+        `${kind === "water" ? "Water" : "Power"} reading saved for unit ${unit.unitNumber}.${
+          ready > 0 ? " Its itemized bill message is ready in Dispatch." : ""
+        }`
       );
       reload();
     } catch (err) {
@@ -777,7 +920,11 @@ export function UtilityBillsPanel() {
 
   const attachProof = async () => {
     if (!proof || !proof.text.trim()) return;
-    setProof((prev) => (prev ? { ...prev, busy: true, result: "", status: "" } : prev));
+    setProof((prev) =>
+      prev
+        ? { ...prev, busy: true, result: "", status: "", destination: "", warning: "" }
+        : prev
+    );
     setError(null);
     setNotice(null);
     try {
@@ -791,10 +938,26 @@ export function UtilityBillsPanel() {
       });
       const label = typeof data.statusLabel === "string" ? data.statusLabel : "";
       const status = typeof data.status === "string" ? data.status : "";
+      const destination =
+        typeof data.destinationLabel === "string" ? data.destinationLabel : "";
+      const warning = typeof data.warning === "string" ? data.warning : "";
       setProof((prev) =>
-        prev ? { ...prev, busy: false, result: label, status, text: "", expected: "" } : prev
+        prev
+          ? {
+              ...prev,
+              busy: false,
+              result: label,
+              status,
+              destination,
+              warning,
+              text: "",
+              expected: "",
+            }
+          : prev
       );
-      setNotice(`Payment proof recorded — ${label}.`);
+      setNotice(
+        `Payment proof recorded — ${label}${destination ? ` (paid to ${destination})` : ""}.`
+      );
       reload();
     } catch (err) {
       const typed = err as Error & { status?: string; statusLabel?: string };
@@ -942,23 +1105,36 @@ export function UtilityBillsPanel() {
     (plot?.waterMode || modes.water) === "shared_master_meter" ||
     units.some((unit) => effectiveWaterMode(unit) === "shared_master_meter");
   const sharedPowerActive =
-    (plot?.powerMode || modes.power) === "postpaid_shared_split" ||
-    units.some((unit) => effectivePowerMode(unit) === "postpaid_shared_split");
-  const prepaidPowerActive = (plot?.powerMode || modes.power) === "prepaid_token";
+    isSharedPowerModeUi(plot?.powerMode || modes.power) ||
+    units.some((unit) => isSharedPowerModeUi(effectivePowerMode(unit)));
+  /** The plot's shared power meter is a prepaid TOKEN meter (spend is split). */
+  const sharedTokenPowerActive =
+    isSharedTokenMode(plot?.powerMode || modes.power) ||
+    units.some((unit) => isSharedTokenMode(effectivePowerMode(unit)));
+  const prepaidPowerActive = isIndividualTokenMode(plot?.powerMode || modes.power);
+  /** Prepaid is in play at all — the token purchase log is relevant. */
+  const tokenLogActive =
+    prepaidPowerActive ||
+    sharedTokenPowerActive ||
+    units.some(
+      (unit) =>
+        isIndividualTokenMode(effectivePowerMode(unit)) ||
+        isSharedTokenMode(effectivePowerMode(unit))
+    );
 
   // Units on each shared meter, and the ones kept off it by a per-unit
   // override (own submeter / individual postpaid / prepaid reference-only).
   const sharedWaterUnits = units.filter(
     (unit) => effectiveWaterMode(unit) === "shared_master_meter"
   );
-  const sharedPowerUnits = units.filter(
-    (unit) => effectivePowerMode(unit) === "postpaid_shared_split"
+  const sharedPowerUnits = units.filter((unit) =>
+    isSharedPowerModeUi(effectivePowerMode(unit))
   );
   const excludedWaterLabels = units
     .filter((unit) => effectiveWaterMode(unit) !== "shared_master_meter")
     .map((unit) => unit.unitNumber || unit.tenantName);
   const excludedPowerLabels = units
-    .filter((unit) => effectivePowerMode(unit) !== "postpaid_shared_split")
+    .filter((unit) => !isSharedPowerModeUi(effectivePowerMode(unit)))
     .map((unit) => unit.unitNumber || unit.tenantName);
 
   const readingWaterUnits = useMemo(
@@ -966,7 +1142,7 @@ export function UtilityBillsPanel() {
     [units, effectiveWaterMode]
   );
   const readingPowerUnits = useMemo(
-    () => units.filter((unit) => effectivePowerMode(unit) === "postpaid_individual"),
+    () => units.filter((unit) => normPowerMode(effectivePowerMode(unit)) === "individual_postpaid"),
     [units, effectivePowerMode]
   );
 
@@ -1214,7 +1390,12 @@ export function UtilityBillsPanel() {
               {sharedPowerActive && (
                 <SharedBillCard
                   kind="power"
-                  title="Shared KPLC postpaid bill (end of month)"
+                  title={
+                    sharedTokenPowerActive
+                      ? "Shared KPLC prepaid token meter (split period spend)"
+                      : "Shared KPLC postpaid bill (end of month)"
+                  }
+                  tokenSplit={sharedTokenPowerActive || isSharedTokenMode(plot?.powerMode || modes.power)}
                   entry={shared.power}
                   onChange={(entry) => setShared((prev) => ({ ...prev, power: entry }))}
                   units={sharedPowerUnits}
@@ -1224,16 +1405,16 @@ export function UtilityBillsPanel() {
                   savedFormula={
                     sharedPowerUnits.find(
                       (unit) =>
-                        unit.power.unitBill?.mode === "postpaid_shared_split" &&
+                        isSharedPowerModeUi(unit.power.unitBill?.mode) &&
                         unit.power.unitBill?.splitFormula
                     )?.power.unitBill?.splitFormula
                   }
                   savedPeriod={periods.power}
                   canEdit={canSetBills}
-                  kplc
-                  kplcPaste={kplcPaste}
-                  onKplcPasteChange={setKplcPaste}
-                  onKplcParse={() => void parseKplc("shared")}
+                  kplc={!sharedTokenPowerActive}
+                  kplcPaste={sharedTokenPowerActive ? undefined : kplcPaste}
+                  onKplcPasteChange={sharedTokenPowerActive ? undefined : setKplcPaste}
+                  onKplcParse={sharedTokenPowerActive ? undefined : () => void parseKplc("shared")}
                 />
               )}
 
@@ -1241,8 +1422,20 @@ export function UtilityBillsPanel() {
                 <p className="rounded-lg bg-sky-50 px-2.5 py-2 text-[11px] font-semibold text-sky-800">
                   This plot is on prepaid token: meter numbers are stored as references only —
                   these units are excluded from monthly electricity billing, utility arrears and
-                  payment-proof collection.
+                  payment-proof collection. Log their tokens below.
                 </p>
+              )}
+
+              {tokenLogActive && (
+                <TokenLogCard
+                  units={units}
+                  draft={tokenDraft}
+                  onChange={setTokenDraft}
+                  logs={tokenLogs}
+                  busy={busy === "token-log"}
+                  canEdit={canSetBills}
+                  onSave={() => void saveToken()}
+                />
               )}
 
               <div className="overflow-x-auto">
@@ -1318,11 +1511,11 @@ export function UtilityBillsPanel() {
                               </div>
                             </td>
                             <td className="py-1.5 pr-2">
-                              {powerMode === "prepaid_token" ? (
+                              {isIndividualTokenMode(powerMode) ? (
                                 <span className="inline-block rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
                                   Prepaid — reference only
                                 </span>
-                              ) : powerMode === "postpaid_shared_split" ? (
+                              ) : isSharedPowerModeUi(powerMode) ? (
                                 <div className="text-slate-600">
                                   <span className="font-bold text-slate-800">
                                     {money(unit.power.unitBill?.amount ?? unit.power.currentBill)}
@@ -1352,7 +1545,7 @@ export function UtilityBillsPanel() {
                               )}
                             </td>
                             <td className="py-1.5 pr-2">
-                              {powerMode === "postpaid_shared_split" ? (
+                              {isSharedPowerModeUi(powerMode) ? (
                                 <span className="text-slate-600">
                                   {unit.power.accountNo ||
                                     unit.power.unitBill?.accountNo ||
@@ -1362,14 +1555,16 @@ export function UtilityBillsPanel() {
                                 <input
                                   className={`${inputClass} w-28`}
                                   value={
-                                    powerMode === "prepaid_token"
+                                    isIndividualTokenMode(powerMode)
                                       ? entry.prepaidMeter
                                       : entry.meterNo
                                   }
                                   disabled={!canSetBills}
-                                  placeholder={powerMode === "prepaid_token" ? "Token meter no" : "Meter no"}
+                                  placeholder={
+                                    isIndividualTokenMode(powerMode) ? "Token meter no" : "Meter no"
+                                  }
                                   onChange={(event) =>
-                                    powerMode === "prepaid_token"
+                                    isIndividualTokenMode(powerMode)
                                       ? setEntry({ prepaidMeter: event.target.value })
                                       : setEntry({ meterNo: event.target.value })
                                   }
@@ -1380,8 +1575,11 @@ export function UtilityBillsPanel() {
                               <input
                                 className={`${inputClass} w-24`}
                                 value={entry.token}
-                                disabled={!canSetBills || powerMode !== "postpaid_individual"}
-                                placeholder={powerMode === "prepaid_token" ? "—" : "Token"}
+                                disabled={
+                                  !canSetBills ||
+                                  normPowerMode(powerMode) !== "individual_postpaid"
+                                }
+                                placeholder={isIndividualTokenMode(powerMode) ? "—" : "Token"}
                                 onChange={(event) => setEntry({ token: event.target.value })}
                               />
                             </td>
@@ -1408,6 +1606,8 @@ export function UtilityBillsPanel() {
                                             busy: false,
                                             result: "",
                                             status: "",
+                                            destination: "",
+                                            warning: "",
                                           }
                                     )
                                   }
@@ -1434,7 +1634,7 @@ export function UtilityBillsPanel() {
                               {money(unit.totalDue)}
                             </td>
                             <td className="py-1.5">
-                              {canSetBills && powerMode !== "postpaid_shared_split" && (
+                              {canSetBills && !isSharedPowerModeUi(powerMode) && (
                                 <button
                                   type="button"
                                   onClick={() => void savePower(unit)}
@@ -1443,7 +1643,7 @@ export function UtilityBillsPanel() {
                                 >
                                   {busy === unit.tenantId ? (
                                     <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : powerMode === "prepaid_token" ? (
+                                  ) : isIndividualTokenMode(powerMode) ? (
                                     "Save ref"
                                   ) : (
                                     "Save"
@@ -1455,7 +1655,7 @@ export function UtilityBillsPanel() {
                                 title="Paste M-Pesa confirmation SMS for power"
                                 onClick={() =>
                                   setProof(
-                                    powerProof || powerMode === "prepaid_token"
+                                    powerProof || isIndividualTokenMode(powerMode)
                                       ? null
                                       : {
                                           tenantId: unit.tenantId,
@@ -1465,10 +1665,12 @@ export function UtilityBillsPanel() {
                                           busy: false,
                                           result: "",
                                           status: "",
+                                          destination: "",
+                                          warning: "",
                                         }
                                   )
                                 }
-                                disabled={powerMode === "prepaid_token"}
+                                disabled={isIndividualTokenMode(powerMode)}
                                 className="ml-1 rounded border border-slate-300 p-1 text-slate-500 hover:bg-slate-50 disabled:opacity-40"
                               >
                                 <ClipboardCopy className="h-3 w-3" />
@@ -1540,13 +1742,21 @@ export function UtilityBillsPanel() {
                                       )}`}
                                     >
                                       {proof.result}
+                                      {proof.destination ? ` · ${proof.destination}` : ""}
                                     </span>
                                   )}
                                 </div>
+                                {proof.warning && (
+                                  <p className="mt-1 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800">
+                                    {proof.warning}
+                                  </p>
+                                )}
                                 <p className="mt-1 text-[10px] text-slate-500">
-                                  The tx_code, amount, destination account, payer and timestamp
-                                  are saved on the bill as proof. Duplicate codes are rejected
-                                  workspace-wide.
+                                  The tx_code, amount, destination (KPLC 888880 prepaid /
+                                  888888 postpaid, ELDOWAS, or the agency rail), payer and
+                                  timestamp are saved on the bill as proof. A KPLC token in the
+                                  message is filed in the token log; duplicate codes and
+                                  duplicate tokens are rejected workspace-wide.
                                 </p>
                               </td>
                             </tr>
@@ -1857,6 +2067,8 @@ function SharedBillCard(props: {
   savedPeriod: PeriodRow | null;
   canEdit: boolean;
   kplc?: boolean;
+  /** Shared PREPAID token meter: master figure is the period's token spend. */
+  tokenSplit?: boolean;
   kplcPaste?: { text: string; busy: boolean };
   onKplcPasteChange?: (value: { text: string; busy: boolean }) => void;
   onKplcParse?: () => void;
@@ -1885,10 +2097,21 @@ function SharedBillCard(props: {
           prepaid reference only.
         </p>
       )}
+      {props.tokenSplit && (
+        <p className="mb-2 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800">
+          Shared prepaid token meter — enter the TOTAL token spend for the period
+          (every top-up bought on the plot meter). The split charges each unit its
+          share of that spend; individual tokens are logged, never billed.
+        </p>
+      )}
       <div className="grid gap-2 sm:grid-cols-6">
         <div>
           <label className={labelClass}>
-            {props.kind === "power" ? "Master KPLC bill total" : "Master plot bill total"}
+            {props.tokenSplit
+              ? "Total token spend (period)"
+              : props.kind === "power"
+                ? "Master KPLC bill total"
+                : "Master plot bill total"}
           </label>
           <input
             className={inputClass}
@@ -1899,28 +2122,32 @@ function SharedBillCard(props: {
             onChange={(event) => onChange({ ...entry, masterTotal: event.target.value })}
           />
         </div>
-        <div>
-          <label className={labelClass}>Master prev reading</label>
-          <input
-            className={inputClass}
-            inputMode="decimal"
-            value={entry.prev}
-            disabled={!props.canEdit}
-            placeholder="optional"
-            onChange={(event) => onChange({ ...entry, prev: event.target.value })}
-          />
-        </div>
-        <div>
-          <label className={labelClass}>Master curr reading</label>
-          <input
-            className={inputClass}
-            inputMode="decimal"
-            value={entry.curr}
-            disabled={!props.canEdit}
-            placeholder="optional"
-            onChange={(event) => onChange({ ...entry, curr: event.target.value })}
-          />
-        </div>
+        {!props.tokenSplit && (
+          <div>
+            <label className={labelClass}>Master prev reading</label>
+            <input
+              className={inputClass}
+              inputMode="decimal"
+              value={entry.prev}
+              disabled={!props.canEdit}
+              placeholder="optional"
+              onChange={(event) => onChange({ ...entry, prev: event.target.value })}
+            />
+          </div>
+        )}
+        {!props.tokenSplit && (
+          <div>
+            <label className={labelClass}>Master curr reading</label>
+            <input
+              className={inputClass}
+              inputMode="decimal"
+              value={entry.curr}
+              disabled={!props.canEdit}
+              placeholder="optional"
+              onChange={(event) => onChange({ ...entry, curr: event.target.value })}
+            />
+          </div>
+        )}
         <div>
           <label className={labelClass}>Split method</label>
           <select
@@ -1973,6 +2200,32 @@ function SharedBillCard(props: {
           </div>
         )}
       </div>
+
+      {props.tokenSplit && (
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <div>
+            <label className={labelClass}>Token reference notes</label>
+            <input
+              className={inputClass}
+              value={entry.tokenRef}
+              disabled={!props.canEdit}
+              placeholder="e.g. Token 1234 5678 9012 3456 7890 · 03/12 · 5.6kWh"
+              onChange={(event) => onChange({ ...entry, tokenRef: event.target.value })}
+            />
+          </div>
+          <div>
+            <label className={labelClass}>Total kWh bought (optional)</label>
+            <input
+              className={inputClass}
+              inputMode="decimal"
+              value={entry.tokenUnits}
+              disabled={!props.canEdit}
+              placeholder="e.g. 42.5"
+              onChange={(event) => onChange({ ...entry, tokenUnits: event.target.value })}
+            />
+          </div>
+        </div>
+      )}
 
       {props.kplc && props.kplcPaste && props.onKplcPasteChange && props.onKplcParse && (
         <div className="mt-2 flex flex-wrap items-end gap-2">
@@ -2032,7 +2285,13 @@ function SharedBillCard(props: {
           disabled={props.busy || !props.canEdit}
           className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
         >
-          {props.busy ? <Loader2 className="h-3 w-3 animate-spin" /> : "Save & split bill"}
+          {props.busy ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : props.tokenSplit ? (
+            "Save token spend & split"
+          ) : (
+            "Save & split bill"
+          )}
         </button>
         <span className="text-[10px] text-slate-500">
           Split runs across the units on this shared meter only — per-unit overrides
@@ -2253,6 +2512,180 @@ function ReadingSection(props: {
         {props.title.includes("KPLC") ? "the KPLC postpaid" : "the water"} bill for this period
         and stay outside the commission base.
       </p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------------- */
+/* KPLC prepaid token purchase log                                           */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * One card for the plot's prepaid token purchases: log a 20-digit token against
+ * the shared plot meter or a unit's own meter, and read back what was bought.
+ * A token is a REFERENCE — logging one never creates a charge; the shared
+ * meter's period total is what gets split (see the shared token card above).
+ */
+function TokenLogCard(props: {
+  units: UnitBill[];
+  draft: {
+    tenantId: string;
+    meterNo: string;
+    tokenNo: string;
+    amount: string;
+    unitsKwh: string;
+    purchasedAt: string;
+    notes: string;
+  };
+  onChange: (draft: {
+    tenantId: string;
+    meterNo: string;
+    tokenNo: string;
+    amount: string;
+    unitsKwh: string;
+    purchasedAt: string;
+    notes: string;
+  }) => void;
+  logs: TokenLogRow[];
+  busy: boolean;
+  canEdit: boolean;
+  onSave: () => void;
+}) {
+  const { draft, onChange } = props;
+  const unitLabel = (tenantId: string) => {
+    if (!tenantId) return "Shared plot meter";
+    const unit = props.units.find((row) => row.tenantId === tenantId);
+    return unit ? `Unit ${unit.unitNumber} — ${unit.tenantName}` : "Unit meter";
+  };
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-[12px] font-extrabold text-slate-800">
+          KPLC prepaid token log
+        </h3>
+        <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+          {props.logs.length} token{props.logs.length === 1 ? "" : "s"} this period
+        </span>
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-6">
+        <div className="sm:col-span-2">
+          <label className={labelClass}>Meter</label>
+          <select
+            className={inputClass}
+            value={draft.tenantId}
+            disabled={!props.canEdit}
+            onChange={(event) => onChange({ ...draft, tenantId: event.target.value })}
+          >
+            <option value="">Shared plot meter</option>
+            {props.units.map((unit) => (
+              <option key={unit.tenantId} value={unit.tenantId}>
+                Unit {unit.unitNumber} — {unit.tenantName}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={labelClass}>20-digit token</label>
+          <input
+            className={inputClass}
+            value={draft.tokenNo}
+            disabled={!props.canEdit}
+            placeholder="e.g. 1234 5678 9012 3456 7890"
+            onChange={(event) => onChange({ ...draft, tokenNo: event.target.value })}
+          />
+        </div>
+        <div>
+          <label className={labelClass}>Amount (KES)</label>
+          <input
+            className={inputClass}
+            inputMode="decimal"
+            value={draft.amount}
+            disabled={!props.canEdit}
+            placeholder="e.g. 1000"
+            onChange={(event) => onChange({ ...draft, amount: event.target.value })}
+          />
+        </div>
+        <div>
+          <label className={labelClass}>kWh bought</label>
+          <input
+            className={inputClass}
+            inputMode="decimal"
+            value={draft.unitsKwh}
+            disabled={!props.canEdit}
+            placeholder="e.g. 5.6"
+            onChange={(event) => onChange({ ...draft, unitsKwh: event.target.value })}
+          />
+        </div>
+        <div>
+          <label className={labelClass}>Purchased on</label>
+          <input
+            type="date"
+            className={inputClass}
+            value={draft.purchasedAt}
+            disabled={!props.canEdit}
+            onChange={(event) => onChange({ ...draft, purchasedAt: event.target.value })}
+          />
+        </div>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-end gap-2">
+        <div className="min-w-[240px] flex-1">
+          <label className={labelClass}>Notes (optional)</label>
+          <input
+            className={inputClass}
+            value={draft.notes}
+            disabled={!props.canEdit}
+            placeholder="e.g. KPLC confirmation QGH7…, bought by caretaker"
+            onChange={(event) => onChange({ ...draft, notes: event.target.value })}
+          />
+        </div>
+        <button
+          type="button"
+          onClick={props.onSave}
+          disabled={props.busy || !props.canEdit || !draft.tokenNo.trim()}
+          className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-slate-700 disabled:opacity-50"
+        >
+          {props.busy ? <Loader2 className="h-3 w-3 animate-spin" /> : "Log token"}
+        </button>
+        <span className="text-[10px] text-slate-500">
+          Reference only — a token never creates a charge.
+        </span>
+      </div>
+
+      {props.logs.length > 0 && (
+        <div className="mt-2 overflow-x-auto">
+          <table className="w-full min-w-[560px] text-left text-[11px]">
+            <thead>
+              <tr className="border-b border-slate-200 text-[10px] uppercase tracking-wide text-slate-500">
+                <th className="py-1 pr-2">Meter</th>
+                <th className="py-1 pr-2">Token</th>
+                <th className="py-1 pr-2">Amount</th>
+                <th className="py-1 pr-2">kWh</th>
+                <th className="py-1 pr-2">Purchased</th>
+                <th className="py-1">Logged by</th>
+              </tr>
+            </thead>
+            <tbody>
+              {props.logs.map((row) => (
+                <tr key={row.id} className="border-b border-slate-100">
+                  <td className="py-1 pr-2 text-slate-700">{unitLabel(row.tenantId)}</td>
+                  <td className="py-1 pr-2 font-mono text-[10px] text-slate-700">
+                    {row.tokenNo}
+                  </td>
+                  <td className="py-1 pr-2 font-semibold text-slate-800">{money(row.amount)}</td>
+                  <td className="py-1 pr-2 text-slate-700">
+                    {(Number(row.unitsKwh) || 0) > 0 ? `${row.unitsKwh} kWh` : "—"}
+                  </td>
+                  <td className="py-1 pr-2 text-slate-600">{row.purchasedAt || "—"}</td>
+                  <td className="py-1 text-slate-500">{row.createdBy || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

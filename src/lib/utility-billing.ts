@@ -13,16 +13,22 @@
  * also records who is responsible for it (`tenant` | `landlord` | `agency`) so a
  * landlord-paid utility does not look like tenant arrears.
  *
- * Metering modes (v2) decide HOW a utility is billed, per plot with a per-unit
+ * Metering modes decide HOW a utility is billed, per plot with a per-unit
  * override:
  *
  *   water: shared_master_meter   — one master bill split across occupied units
  *          individual_submeter   — per-unit meter readings × rate
- *   power: prepaid_token         — KPLC token meter recorded as a reference
- *                                  ONLY: excluded from monthly billing,
- *                                  arrears and payment-proof collection
- *          postpaid_individual   — end-of-month KPLC bill per unit
- *          postpaid_shared_split — one KPLC bill split across units
+ *   power: individual_token      — each unit has its own KPLC prepaid token
+ *                                  meter. Reference ONLY (token purchases are
+ *                                  logged, never billed): excluded from monthly
+ *                                  billing, arrears and proof collection
+ *          shared_token_split    — one shared prepaid token meter: the period's
+ *                                  total token spend is split across units
+ *          individual_postpaid   — end-of-month KPLC bill per unit
+ *          shared_postpaid_split — one KPLC bill split across units
+ *
+ * Legacy names (`prepaid_token`, `postpaid_individual`, `postpaid_shared_split`)
+ * normalise onto these four (migration 0010 backfills stored rows).
  *
  * Shared captures live in `utility_bill_periods`, per-unit readings/splits and
  * their M-Pesa proofs in `utility_unit_bills` + `utility_payment_proofs`, and
@@ -36,7 +42,7 @@
  * rent, by design.
  */
 import crypto from "crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   agencies,
@@ -45,12 +51,15 @@ import {
   utilityBillDispatches,
   utilityBillPeriods,
   utilityPaymentProofs,
+  utilityTokenLogs,
   utilityUnitBills,
 } from "@/db/schema";
 import { formatKES, formatKESDecimal, getCurrentPeriod } from "./format";
+import { agencyPublicPhone } from "./platform-contact";
 import { writeAuditLog } from "./audit";
 import {
   classifyUtilityProof,
+  destinationWarning,
   parseUtilityProofSms,
   type ProofStatus,
 } from "./utility-payment-proof";
@@ -63,6 +72,16 @@ import {
   type UtilityBillSectionInput,
 } from "./utility-bill-message";
 
+/**
+ * TRUE when the driver rejected the row with a unique violation (SQLSTATE
+ * 23505). Drizzle wraps driver errors, so the code can sit on the error itself
+ * or on its `cause` — both shapes are checked.
+ */
+function isUniqueViolation(error: unknown): boolean {
+  const candidate = error as { code?: string; cause?: { code?: string } };
+  return candidate?.code === "23505" || candidate?.cause?.code === "23505";
+}
+
 export type UtilityResponsibility = "tenant" | "landlord" | "agency";
 export type UtilityKind = "water" | "power";
 
@@ -72,9 +91,10 @@ export type UtilityKind = "water" | "power";
 
 export type WaterBillingMode = "shared_master_meter" | "individual_submeter";
 export type PowerBillingMode =
-  | "prepaid_token"
-  | "postpaid_individual"
-  | "postpaid_shared_split";
+  | "individual_token"
+  | "shared_token_split"
+  | "individual_postpaid"
+  | "shared_postpaid_split";
 export type UtilityBillingMode = WaterBillingMode | PowerBillingMode;
 
 export const WATER_BILLING_MODES: WaterBillingMode[] = [
@@ -82,10 +102,22 @@ export const WATER_BILLING_MODES: WaterBillingMode[] = [
   "individual_submeter",
 ];
 export const POWER_BILLING_MODES: PowerBillingMode[] = [
-  "prepaid_token",
-  "postpaid_individual",
-  "postpaid_shared_split",
+  "individual_token",
+  "shared_token_split",
+  "individual_postpaid",
+  "shared_postpaid_split",
 ];
+
+/**
+ * Legacy power-mode names, kept writable so an old client (or a row that
+ * predates migration 0010) is still understood. Everything normalises to the
+ * four canonical modes above; nothing is ever stored under a legacy name again.
+ */
+const LEGACY_POWER_MODE_ALIASES: Record<string, PowerBillingMode> = {
+  prepaid_token: "individual_token",
+  postpaid_individual: "individual_postpaid",
+  postpaid_shared_split: "shared_postpaid_split",
+};
 
 export function isWaterBillingMode(value: unknown): value is WaterBillingMode {
   return (
@@ -95,7 +127,9 @@ export function isWaterBillingMode(value: unknown): value is WaterBillingMode {
 
 export function isPowerBillingMode(value: unknown): value is PowerBillingMode {
   return (
-    typeof value === "string" && (POWER_BILLING_MODES as string[]).includes(value)
+    typeof value === "string" &&
+    ((POWER_BILLING_MODES as string[]).includes(value) ||
+      value in LEGACY_POWER_MODE_ALIASES)
   );
 }
 
@@ -104,11 +138,23 @@ export function normalizeWaterBillingMode(value: unknown): WaterBillingMode {
   return isWaterBillingMode(value) ? value : "individual_submeter";
 }
 
+/** Maps any stored/legacy power mode onto the four canonical modes. */
 export function normalizePowerBillingMode(value: unknown): PowerBillingMode {
-  return isPowerBillingMode(value) ? value : "postpaid_individual";
+  if (typeof value === "string") {
+    const alias = LEGACY_POWER_MODE_ALIASES[value];
+    if (alias) return alias;
+    if ((POWER_BILLING_MODES as string[]).includes(value)) {
+      return value as PowerBillingMode;
+    }
+  }
+  return "individual_postpaid";
 }
 
-/** Per-unit override wins when set and valid; otherwise the plot mode. */
+/**
+ * Per-unit override wins when set and valid; otherwise the plot mode. Both
+ * sides normalise, so a legacy value (`prepaid_token`, `postpaid_individual`,
+ * `postpaid_shared_split`) is always reported as its canonical mode.
+ */
 export function effectiveWaterMode(
   plotMode: unknown,
   override: unknown
@@ -123,13 +169,31 @@ export function effectivePowerMode(
   override: unknown
 ): PowerBillingMode {
   return isPowerBillingMode(override)
-    ? override
+    ? normalizePowerBillingMode(override)
     : normalizePowerBillingMode(plotMode);
 }
 
-/** Prepaid token units are reference-only: never billed, never in arrears. */
+/**
+ * An INDIVIDUAL prepaid token meter is reference-only: never billed, never in
+ * arrears. A `shared_token_split` plot is different — the period's total token
+ * spend is a real cost shared by the units, so it IS billed (as a split).
+ */
 export function isPrepaidPowerMode(mode: unknown): boolean {
-  return mode === "prepaid_token";
+  return normalizePowerBillingMode(mode) === "individual_token";
+}
+
+/** TRUE for the plot modes that bill from one master figure split by units. */
+export function isSharedPowerMode(mode: unknown): boolean {
+  const normalized = normalizePowerBillingMode(mode);
+  return (
+    normalized === "shared_postpaid_split" || normalized === "shared_token_split"
+  );
+}
+
+/** TRUE for prepaid (token) power modes — individual reference or shared split. */
+export function isTokenPowerMode(mode: unknown): boolean {
+  const normalized = normalizePowerBillingMode(mode);
+  return normalized === "individual_token" || normalized === "shared_token_split";
 }
 
 /**
@@ -149,15 +213,16 @@ export function isOnSharedMeter(
 ): boolean {
   return kind === "water"
     ? effectiveWaterMode(plotMode, unitOverride) === "shared_master_meter"
-    : effectivePowerMode(plotMode, unitOverride) === "postpaid_shared_split";
+    : isSharedPowerMode(effectivePowerMode(plotMode, unitOverride));
 }
 
 export const UTILITY_BILLING_MODE_LABELS: Record<UtilityBillingMode, string> = {
   shared_master_meter: "Shared master meter (split)",
   individual_submeter: "Individual submeter",
-  prepaid_token: "Prepaid token (reference only)",
-  postpaid_individual: "Postpaid individual",
-  postpaid_shared_split: "Postpaid shared (split)",
+  individual_token: "Prepaid token — own meter (reference only)",
+  shared_token_split: "Prepaid token — shared meter (split)",
+  individual_postpaid: "Postpaid individual",
+  shared_postpaid_split: "Postpaid shared (split)",
 };
 
 export function isUtilityResponsibility(value: unknown): value is UtilityResponsibility {
@@ -350,11 +415,13 @@ export async function setPowerBill(input: {
   }
   // Shared KPLC bills are captured once for the plot (save_shared_bill) and
   // split; a direct per-unit amount here would overwrite the unit's share.
-  if (powerMode === "postpaid_shared_split") {
+  if (isSharedPowerMode(powerMode)) {
     return {
       ok: false,
       error:
-        "This unit is on the plot's shared KPLC postpaid meter — capture the master KPLC bill for the plot instead of a per-unit amount.",
+        powerMode === "shared_token_split"
+          ? "This unit is on the plot's shared prepaid token meter — capture the period's total token spend for the plot instead of a per-unit amount."
+          : "This unit is on the plot's shared KPLC postpaid meter — capture the master KPLC bill for the plot instead of a per-unit amount.",
     };
   }
 
@@ -698,6 +765,15 @@ export async function saveSharedUtilityBill(input: {
   weights?: Record<string, number>;
   kplcAccountNo?: string;
   kplcMeterNo?: string;
+  /** Shared prepaid meter: meter-reference notes and the kWh bought. */
+  tokenRef?: string;
+  tokenUnits?: number | null;
+  /**
+   * Shared POWER capture: which master meter the figure came from. Defaults to
+   * the plot's own effective shared mode, so a plot on `shared_token_split`
+   * stays on it without the caller having to say so.
+   */
+  powerSharedMode?: "shared_postpaid_split" | "shared_token_split";
   dueDate?: string;
   rawSms?: string;
   source?: "manual" | "sms";
@@ -712,15 +788,32 @@ export async function saveSharedUtilityBill(input: {
   /** Units NOT on the shared meter (per-unit overrides) — never charged a share. */
   excluded?: Array<{ tenantId: string; unitNumber: string; mode: UtilityBillingMode }>;
 }> {
-  const mode: UtilityBillingMode =
-    input.kind === "water" ? "shared_master_meter" : "postpaid_shared_split";
-
+  const requestedPowerMode =
+    input.powerSharedMode === "shared_token_split" ||
+    input.powerSharedMode === "shared_postpaid_split"
+      ? input.powerSharedMode
+      : null;
+  /**
+   * An explicit request wins; otherwise a plot already on the shared prepaid
+   * token meter keeps using it, and every other plot falls back to the shared
+   * postpaid bill. This is what lets the caller stay agnostic.
+   */
   const [plot] = await db
     .select()
     .from(plots)
     .where(and(eq(plots.id, input.plotId), eq(plots.agencyId, input.agencyId)))
     .limit(1);
   if (!plot) return { ok: false, error: "Plot not found in this agency." };
+
+  const plotPowerMode = normalizePowerBillingMode(plot.powerMode);
+  const mode: UtilityBillingMode =
+    input.kind === "water"
+      ? "shared_master_meter"
+      : (requestedPowerMode ??
+        (plotPowerMode === "shared_token_split"
+          ? "shared_token_split"
+          : "shared_postpaid_split"));
+  const sharedToken = input.kind === "power" && mode === "shared_token_split";
 
   const masterTotal = Math.round((Number(input.masterTotal) || 0) * 100) / 100;
   if (masterTotal <= 0) {
@@ -734,6 +827,9 @@ export async function saveSharedUtilityBill(input: {
     input.masterCurrReading < input.masterPrevReading
   ) {
     return { ok: false, error: "Master current reading is below the previous reading." };
+  }
+  if (sharedToken && (Number(input.tokenUnits) || 0) < 0) {
+    return { ok: false, error: "Token kWh cannot be negative." };
   }
 
   const billingPeriod = /^\d{4}-\d{2}$/.test(input.billingPeriod)
@@ -847,6 +943,10 @@ export async function saveSharedUtilityBill(input: {
     splitMethod,
     kplcAccountNo: (input.kplcAccountNo ?? "").slice(0, 60),
     kplcMeterNo: (input.kplcMeterNo ?? "").slice(0, 60),
+    tokenRef: sharedToken ? (input.tokenRef ?? "").slice(0, 400) : "",
+    tokenUnits: sharedToken
+      ? Math.max(0, Math.round((Number(input.tokenUnits) || 0) * 1000) / 1000)
+      : 0,
     dueDate: (input.dueDate ?? "").slice(0, 20),
     source: input.source === "sms" ? "sms" : "manual",
     rawSms: (input.rawSms ?? "").slice(0, 4000),
@@ -899,6 +999,10 @@ export async function saveSharedUtilityBill(input: {
       amount: share.share,
       splitFormula: split.formula,
       weight: share.weight,
+      tokenNo: "",
+      tokenUnits: sharedToken
+        ? Math.max(0, Math.round((Number(input.tokenUnits) || 0) * 1000) / 1000)
+        : 0,
       dueDate: (input.dueDate ?? "").slice(0, 20),
       createdBy: input.actorName,
       updatedAt: now,
@@ -936,7 +1040,9 @@ export async function saveSharedUtilityBill(input: {
     action: `utility.${input.kind}_shared_bill_set`,
     entityType: "plot",
     entityId: input.plotId,
-    summary: `${input.kind === "water" ? "Water" : "KPLC"} shared bill for ${plot.name} (${billingPeriod}) set to ${formatKES(masterTotal)} — ${split.formula}.`,
+    summary:
+      `${input.kind === "water" ? "Water" : sharedToken ? "KPLC prepaid token" : "KPLC"} shared bill for ${plot.name} (${billingPeriod}) ` +
+      `set to ${formatKES(masterTotal)} — ${split.formula}.`,
     metadata: {
       billingPeriod,
       masterTotal,
@@ -1020,13 +1126,18 @@ export async function saveUnitUtilityReading(input: {
   // Shared-meter units are billed from the plot's master capture, never from a
   // per-unit reading: a reading here would overwrite (or double-charge) the
   // unit's split share.
-  if (mode === "shared_master_meter" || mode === "postpaid_shared_split") {
+  if (
+    mode === "shared_master_meter" ||
+    (input.kind === "power" && isSharedPowerMode(mode))
+  ) {
     return {
       ok: false,
       error:
         input.kind === "water"
           ? "This unit is on the plot's shared master meter — capture the master water bill for the plot instead of a per-unit reading."
-          : "This unit is on the plot's shared KPLC postpaid meter — capture the master KPLC bill for the plot instead of a per-unit reading.",
+          : mode === "shared_token_split"
+            ? "This unit is on the plot's shared prepaid token meter — capture the period's total token spend for the plot instead of a per-unit reading."
+            : "This unit is on the plot's shared KPLC postpaid meter — capture the master KPLC bill for the plot instead of a per-unit reading.",
     };
   }
 
@@ -1265,6 +1376,11 @@ export async function attachUtilityPaymentProof(input: {
   status?: ProofStatus;
   error?: string;
   code?: string;
+  /** Non-fatal advisory (wrong rail for the bill, token not logged, …). */
+  warning?: string;
+  /** Parsed destination name the money reached (e.g. `KPLC Postpaid`). */
+  destinationLabel?: string;
+  tokenNo?: string;
   unitBill?: typeof utilityUnitBills.$inferSelect;
 }> {
   const [row] = await db
@@ -1415,6 +1531,9 @@ export async function attachUtilityPaymentProof(input: {
       amount: parsed.amount,
       payerName: parsed.payerName.slice(0, 80),
       destinationAccount: parsed.destinationAccount.slice(0, 80),
+      destinationLabel: parsed.destinationLabel.slice(0, 60),
+      tokenNo: parsed.tokenNo.slice(0, 40),
+      tokenUnits: parsed.tokenUnits,
       paidAt: parsed.paidAt,
       rawSms: input.rawSms.slice(0, 4000),
       messageHash: parsed.messageHash,
@@ -1425,11 +1544,7 @@ export async function attachUtilityPaymentProof(input: {
   } catch (error) {
     // Duplicate guard #2: the partial unique index fired (race with another
     // paste of the same confirmation).
-    const code =
-      typeof error === "object" && error !== null && "code" in error
-        ? String((error as { code?: string }).code)
-        : "";
-    if (code === "23505") {
+    if (isUniqueViolation(error)) {
       return {
         ok: false,
         status: "duplicate",
@@ -1446,6 +1561,12 @@ export async function attachUtilityPaymentProof(input: {
       paidAmount: classification.paidTotal,
       txCode: parsed.txCode.slice(0, 40),
       destinationAccount: parsed.destinationAccount.slice(0, 80),
+      destinationLabel: parsed.destinationLabel.slice(0, 60),
+      tokenNo: parsed.tokenNo
+        ? parsed.tokenNo.slice(0, 40)
+        : unitBill.tokenNo || "",
+      tokenUnits:
+        parsed.tokenUnits > 0 ? parsed.tokenUnits : Number(unitBill.tokenUnits) || 0,
       payerName: parsed.payerName.slice(0, 80),
       paidAt: parsed.paidAt,
       proofStatus: classification.status,
@@ -1478,7 +1599,76 @@ export async function attachUtilityPaymentProof(input: {
     },
   });
 
-  return { ok: true, status: classification.status, unitBill: updated[0] ?? unitBill };
+  // A prepaid confirmation carries the 20-digit token and the kWh it bought.
+  // File it on the plot's shared token meter so the office keeps a purchase
+  // log beside the proof (the token itself is never billed — the split charge
+  // is). A token already logged is reported, never stored twice.
+  let warning = destinationWarning(input.kind, parsed.destinationKind);
+  if (parsed.tokenNo) {
+    const tokenMode =
+      input.kind === "power"
+        ? effectivePowerMode(plot.powerMode, tenant.powerModeOverride)
+        : "";
+    if (tokenMode === "shared_token_split") {
+      const [powerPeriod] = await db
+        .select({ meterNo: utilityBillPeriods.kplcMeterNo })
+        .from(utilityBillPeriods)
+        .where(
+          and(
+            eq(utilityBillPeriods.agencyId, input.agencyId),
+            eq(utilityBillPeriods.plotId, tenant.plotId),
+            eq(utilityBillPeriods.kind, "power"),
+            eq(utilityBillPeriods.billingPeriod, billingPeriod)
+          )
+        )
+        .limit(1);
+      // The token log has a PARTIAL unique index (`token_no <> ''`), which
+      // Postgres cannot use as a plain ON CONFLICT arbiter — so the insert is
+      // tried and the unique violation is caught instead. A token that cannot
+      // be logged must never fail the proof itself (the money evidence is
+      // already saved): it downgrades to a warning the operator sees.
+      try {
+        await db.insert(utilityTokenLogs).values({
+          id: `utl-${crypto.randomUUID().slice(0, 12)}`,
+          agencyId: input.agencyId,
+          plotId: tenant.plotId,
+          tenantId: "",
+          mode: "shared_token_split",
+          meterNo: (powerPeriod?.meterNo ?? "").slice(0, 60),
+          tokenNo: parsed.tokenNo.slice(0, 40),
+          amount: parsed.amount,
+          unitsKwh: parsed.tokenUnits,
+          billingPeriod,
+          purchasedAt: parsed.paidAt,
+          notes: `Logged from M-Pesa proof ${parsed.txCode}`,
+          createdBy: input.actorName,
+          createdAt: now,
+        });
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          warning = warning || `Token ${parsed.tokenNo} was already in the token log.`;
+        } else {
+          console.error("[utility] token log from proof failed:", error);
+          warning =
+            warning ||
+            `The proof was saved, but token ${parsed.tokenNo} could not be filed in the token log — log it manually.`;
+        }
+      }
+    } else {
+      warning =
+        warning ||
+        "A KPLC token was found in the message but this unit's meter is not on the shared token split, so no token was logged.";
+    }
+  }
+
+  return {
+    ok: true,
+    status: classification.status,
+    destinationLabel: parsed.destinationLabel,
+    tokenNo: parsed.tokenNo,
+    warning: warning || undefined,
+    unitBill: updated[0] ?? unitBill,
+  };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1592,6 +1782,7 @@ export async function buildTenantUtilityDispatch(input: {
         name: agencies.name,
         phone: agencies.phone,
         paybillNumber: agencies.paybillNumber,
+        isPlatformOwner: agencies.isPlatformOwner,
       })
       .from(agencies)
       .where(eq(agencies.id, input.agencyId))
@@ -1657,13 +1848,17 @@ export async function buildTenantUtilityDispatch(input: {
     });
   }
 
-  // Power section — skipped entirely for prepaid reference-only units.
+  // Power section — skipped entirely for individual prepaid reference-only
+  // units. A SHARED token meter is billed (its period spend is split), and a
+  // postpaid bill is billed per unit or split from the master KPLC bill.
   if (!snapshot.power.referenceOnly) {
     const powerAmount = powerBill
       ? Number(powerBill.amount) || 0
       : snapshot.power.currentBill;
     const powerArrears = snapshot.power.arrears;
     if (powerAmount > 0 || powerArrears > 0) {
+      const sharedPower = isSharedPowerMode(snapshot.powerMode);
+      const tokenSplit = snapshot.powerMode === "shared_token_split";
       sections.push({
         kind: "power",
         mode: snapshot.powerMode,
@@ -1671,19 +1866,39 @@ export async function buildTenantUtilityDispatch(input: {
         arrears: powerArrears,
         billingPeriod: input.billingPeriod,
         masterTotal:
-          snapshot.powerMode === "postpaid_shared_split" && periods.power
+          sharedPower && periods.power
             ? Number(periods.power.masterTotal) || 0
             : undefined,
         splitFormula: powerBill?.splitFormula || undefined,
+        tokenUnits:
+          (Number(powerBill?.tokenUnits) || 0) > 0
+            ? Number(powerBill?.tokenUnits)
+            : periods.power
+              ? Number(periods.power.tokenUnits) || 0
+              : 0,
+        tokenRef: tokenSplit ? periods.power?.tokenRef || "" : "",
         accountNo: powerBill?.accountNo || t.powerAccountNo || "",
-        meterNo: powerBill?.meterNo || t.powerMeterNo || "",
-        prevReading: powerBill?.prevReading ?? null,
-        currReading: powerBill?.currReading ?? null,
-        unitsConsumed: Number(powerBill?.unitsConsumed) || 0,
-        ratePerUnit: Number(powerBill?.ratePerUnit) || 0,
+        meterNo:
+          powerBill?.meterNo ||
+          periods.power?.kplcMeterNo ||
+          t.powerMeterNo ||
+          "",
+        prevReading: tokenSplit ? null : (powerBill?.prevReading ?? null),
+        currReading: tokenSplit ? null : (powerBill?.currReading ?? null),
+        unitsConsumed: tokenSplit
+          ? 0
+          : Number(powerBill?.unitsConsumed) || 0,
+        ratePerUnit: tokenSplit ? 0 : Number(powerBill?.ratePerUnit) || 0,
         dueDate: powerBill?.dueDate || undefined,
-        paybillBusinessNo: KPLC_POSTPAID_PAYBILL,
-        paybillAccountNo: powerBill?.accountNo || t.powerAccountNo || "",
+        // A shared prepaid meter is topped up with a token: the tenant cannot
+        // pay it through the KPLC postpaid paybill, they pay the office back.
+        paybillBusinessNo: tokenSplit
+          ? ""
+          : KPLC_POSTPAID_PAYBILL,
+        paybillAccountNo: tokenSplit
+          ? ""
+          : powerBill?.accountNo || t.powerAccountNo || "",
+        fallbackAccountLabel: t.unitNumber || t.fullName,
       });
     }
   }
@@ -1695,13 +1910,32 @@ export async function buildTenantUtilityDispatch(input: {
     };
   }
 
+  // Echo the most recent attached M-Pesa proof so a re-sent bill doubles as a
+  // payment acknowledgement (code + destination the tenant actually paid to).
+  const provenBill = [waterBill, powerBill]
+    .filter((bill): bill is NonNullable<typeof waterBill> => Boolean(bill))
+    .filter((bill) => Boolean(bill.txCode))
+    .sort((a, b) => (a.paidAt || "").localeCompare(b.paidAt || ""))
+    .pop();
+
   const messageInput: UtilityBillMessageInput = {
     agencyName: a?.name || "Your Managing Agency",
-    agencyPhone: a?.phone || "",
+    // White-label: never print the platform's own number on an external
+    // agency's utility bill.
+    agencyPhone: agencyPublicPhone(a?.phone, a?.isPlatformOwner),
     tenantName: t.fullName,
     unitNumber: t.unitNumber,
     plotName: p.name,
     sections,
+    proof: provenBill
+      ? {
+          txCode: provenBill.txCode,
+          destinationAccount: provenBill.destinationAccount,
+          destinationLabel: provenBill.destinationLabel,
+          amount: Number(provenBill.paidAmount) || 0,
+          paidAt: provenBill.paidAt,
+        }
+      : undefined,
   };
   const message = buildUtilityBillMessage(messageInput);
   const totalDue = sections.reduce(
@@ -1784,4 +2018,157 @@ export async function recordUtilityDispatch(input: {
     .returning();
 
   return row ?? null;
+}
+
+/* ------------------------------------------------------------------------- */
+/* KPLC prepaid token purchase log                                           */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Logs a KPLC prepaid token purchase — a REFERENCE record only.
+ *
+ * `tenantId = ''` logs against the plot's shared token meter
+ * (`shared_token_split`); a tenant id logs against that unit's own meter
+ * (`individual_token`). Nothing here ever creates a charge: an individual token
+ * meter is excluded from billing, and a shared meter is billed from the
+ * period's total token spend via `saveSharedUtilityBill`.
+ *
+ * Duplicate tokens are rejected — a 20-digit token is unique per purchase, so
+ * seeing it twice means the same confirmation is being pasted again.
+ */
+export async function logUtilityToken(input: {
+  agencyId: string;
+  plotId: string;
+  tenantId?: string;
+  meterNo?: string;
+  tokenNo: string;
+  amount?: number;
+  unitsKwh?: number;
+  billingPeriod?: string;
+  purchasedAt?: string;
+  notes?: string;
+  actorName: string;
+  actorRole?: string;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  code?: string;
+  token?: typeof utilityTokenLogs.$inferSelect;
+}> {
+  const [plot] = await db
+    .select()
+    .from(plots)
+    .where(and(eq(plots.id, input.plotId), eq(plots.agencyId, input.agencyId)))
+    .limit(1);
+  if (!plot) return { ok: false, error: "Plot not found in this agency.", code: "NOT_FOUND" };
+
+  const tenantId = (input.tenantId ?? "").trim();
+  let mode: PowerBillingMode = "shared_token_split";
+
+  if (tenantId) {
+    const [row] = await db
+      .select({ tenant: tenants })
+      .from(tenants)
+      .where(and(eq(tenants.id, tenantId), eq(tenants.agencyId, input.agencyId)))
+      .limit(1);
+    if (!row || row.tenant.plotId !== input.plotId) {
+      return { ok: false, error: "Tenant not found on this plot.", code: "NOT_FOUND" };
+    }
+    mode = effectivePowerMode(plot.powerMode, row.tenant.powerModeOverride);
+  } else {
+    mode = normalizePowerBillingMode(plot.powerMode);
+  }
+
+  // Tokens belong to prepaid meters only. A postpaid plot does not have tokens
+  // to log, and silently accepting one would create a phantom purchase.
+  if (mode !== "individual_token" && mode !== "shared_token_split") {
+    return {
+      ok: false,
+      code: "NOT_TOKEN_MODE",
+      error:
+        "This meter is on a postpaid KPLC bill — log the end-of-month bill instead of a token.",
+    };
+  }
+
+  const tokenNo = (input.tokenNo ?? "").replace(/[^0-9A-Za-z]/g, "").slice(0, 40);
+  if (tokenNo.length < 12) {
+    return {
+      ok: false,
+      code: "BAD_TOKEN",
+      error: "Enter the token number printed on the KPLC confirmation (at least 12 characters).",
+    };
+  }
+
+  const now = new Date();
+  const billingPeriod = /^\d{4}-\d{2}$/.test(input.billingPeriod ?? "")
+    ? input.billingPeriod!
+    : getCurrentPeriod();
+
+  try {
+    const [token] = await db
+      .insert(utilityTokenLogs)
+      .values({
+        id: `utl-${crypto.randomUUID().slice(0, 12)}`,
+        agencyId: input.agencyId,
+        plotId: input.plotId,
+        tenantId,
+        mode,
+        meterNo: (input.meterNo ?? "").slice(0, 60),
+        tokenNo,
+        amount: Math.max(0, Math.round((Number(input.amount) || 0) * 100) / 100),
+        unitsKwh: Math.max(0, Math.round((Number(input.unitsKwh) || 0) * 1000) / 1000),
+        billingPeriod,
+        purchasedAt: (input.purchasedAt ?? "").slice(0, 20),
+        notes: (input.notes ?? "").slice(0, 400),
+        createdBy: input.actorName,
+        createdAt: now,
+      })
+      .returning();
+
+    await writeAuditLog({
+      agencyId: input.agencyId,
+      actorRole: input.actorRole ?? "admin",
+      actorName: input.actorName,
+      action: "utility.token_logged",
+      entityType: "plot",
+      entityId: input.plotId,
+      summary:
+        `KPLC token ${tokenNo} logged for ${plot.name}${tenantId ? " (unit meter)" : " (shared meter)"} — ` +
+        `${formatKES(Number(token?.amount) || 0)}${(Number(token?.unitsKwh) || 0) > 0 ? `, ${token?.unitsKwh} kWh` : ""}.`,
+      metadata: { billingPeriod, tokenNo, tenantId, mode },
+    });
+
+    return { ok: true, token };
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      return {
+        ok: false,
+        code: "DUPLICATE_TOKEN",
+        error: `Token ${tokenNo} is already in the token log.`,
+      };
+    }
+    throw error;
+  }
+}
+
+/** Token purchases for a plot (and optional period), newest first. */
+export async function loadUtilityTokenLogs(input: {
+  agencyId: string;
+  plotId: string;
+  billingPeriod?: string;
+  limit?: number;
+}): Promise<typeof utilityTokenLogs.$inferSelect[]> {
+  const conditions = [
+    eq(utilityTokenLogs.agencyId, input.agencyId),
+    eq(utilityTokenLogs.plotId, input.plotId),
+  ];
+  if (input.billingPeriod) {
+    conditions.push(eq(utilityTokenLogs.billingPeriod, input.billingPeriod));
+  }
+  return db
+    .select()
+    .from(utilityTokenLogs)
+    .where(and(...conditions))
+    .orderBy(desc(utilityTokenLogs.createdAt))
+    .limit(Math.min(200, Math.max(1, input.limit ?? 50)));
 }

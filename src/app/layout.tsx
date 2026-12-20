@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import localFont from "next/font/local";
 import "./globals.css";
+import { ServiceWorkerRegistration } from "@/components/ServiceWorkerRegistration";
 
 /**
  * Self-hosted fonts (same typefaces as before, served from npm packages
@@ -78,7 +79,9 @@ export const metadata: Metadata = {
   },
   description:
     "Rent management software for Kenyan property agencies: M-Pesa rent reconciliation, 5%–6% commission landlord statements, caretaker, landlord and tenant portals, and A4 or 80mm stamped receipts. 30-day free trial, no card required.",
-  applicationName: "Ambua Nest Realty Rent Management System",
+  applicationName: "Ambua Nest Realty",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: { capable: true, statusBarStyle: "default", title: "Ambua Nest Realty" },
   authors: [{ name: "Ambua Nest Realty" }],
   creator: "Ambua Nest Realty",
   publisher: "Ambua Nest Realty",
@@ -109,6 +112,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       className={`${plusJakarta.variable} ${jetbrainsMono.variable}`}
     >
       <body className="min-h-screen bg-[#F8FAFC] font-sans text-slate-900 antialiased selection:bg-emerald-100 selection:text-emerald-950">
+        <ServiceWorkerRegistration />
         {children}
       </body>
     </html>

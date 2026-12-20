@@ -405,6 +405,28 @@ export const payments = pgTable(
     approvedByName: text("approved_by_name").notNull().default(""),
     /** `approved` (live), `pending_approval`, `rejected`. */
     approvalStatus: text("approval_status").notNull().default("approved"),
+    /** When the approver committed it ('' for legacy / provisional rows). */
+    approvedAt: text("approved_at").notNull().default(""),
+    approvedByRole: text("approved_by_role").notNull().default(""),
+    // ---- Signed-receipt snapshots ----------------------------------------
+    /**
+     * The managing agent's signature **as it looked at approval time**. A
+     * receipt is a signed document, so it must never re-read today's vault: if
+     * the agency later changes its signature, old receipts keep the one that
+     * actually signed them.
+     */
+    agencySignatureSnapshot: text("agency_signature_snapshot").notNull().default(""),
+    agencySignerName: text("agency_signer_name").notNull().default(""),
+    agencySignerTitle: text("agency_signer_title").notNull().default(""),
+    /** JSON stamp snapshot ({mode, entityName, color, …}) or '{}'. */
+    agencyStampJson: text("agency_stamp_json").notNull().default("{}"),
+    /** Landlord sign-off on a Stage-3 receipt (optional per plot). */
+    landlordSignatureSnapshot: text("landlord_signature_snapshot")
+      .notNull()
+      .default(""),
+    landlordStampJson: text("landlord_stamp_json").notNull().default("{}"),
+    landlordSignedAt: text("landlord_signed_at").notNull().default(""),
+    landlordSignedByName: text("landlord_signed_by_name").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -2155,8 +2177,202 @@ export const receiptStageEvents = pgTable(
   ]
 );
 
+/**
+ * Signature & stamp vault.
+ *
+ * One row per signer inside an agency: the agency's own Managing Agent
+ * signature, every landlord's signature + custom stamp, and (optionally) a
+ * tenant's saved signature. `signer_key` is `''` for the agency, the normalized
+ * landlord name for landlords, and the tenant id for tenants — so the unique
+ * index keeps exactly one live signature per signer per agency.
+ *
+ * Images are PNG data URLs (transparent), capped server-side. Nothing here is
+ * ever exposed across agencies: every read is `agency_id`-scoped.
+ */
+export const signatureVault = pgTable(
+  "signature_vault",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    /** `agency` | `landlord` | `tenant` */
+    signerType: text("signer_type").notNull().default("agency"),
+    /** `''` (agency) | normalized landlord name | tenant id. */
+    signerKey: text("signer_key").notNull().default(""),
+    signerName: text("signer_name").notNull().default(""),
+    signatureTitle: text("signature_title").notNull().default(""),
+    /** Transparent PNG data URL, or `''` when the signer only types their name. */
+    signatureUrl: text("signature_url").notNull().default(""),
+    /** `typed` | `drawn` | `uploaded` | `''` */
+    signatureKind: text("signature_kind").notNull().default(""),
+    typedSignature: text("typed_signature").notNull().default(""),
+    /** `none` | `vector` | `image` */
+    stampMode: text("stamp_mode").notNull().default("none"),
+    stampImageUrl: text("stamp_image_url").notNull().default(""),
+    /** e.g. `BENOM ENTERPRISES` — the entity stamped on the document. */
+    stampEntityName: text("stamp_entity_name").notNull().default(""),
+    stampTagline: text("stamp_tagline").notNull().default(""),
+    stampRegistration: text("stamp_registration").notNull().default(""),
+    stampBoxText: text("stamp_box_text").notNull().default(""),
+    stampColor: text("stamp_color").notNull().default("#064E3B"),
+    stampRotation: integer("stamp_rotation").notNull().default(-6),
+    stampOpacity: doublePrecision("stamp_opacity").notNull().default(0.9),
+    savedAt: text("saved_at").notNull().default(""),
+    savedByName: text("saved_by_name").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_signature_vault_signer").on(
+      table.agencyId,
+      table.signerType,
+      table.signerKey
+    ),
+    index("idx_signature_vault_agency").on(table.agencyId, table.signerType),
+  ]
+);
+
+/**
+ * E-signing documents: tenancy agreements and property management agreements.
+ *
+ * `payload_json` is an immutable snapshot of the terms taken at issue time, and
+ * `document_hash` is its SHA-256. Once every party has signed the document is
+ * `executed` and `locked`; any edit then requires `voided` + a re-issued
+ * document, so a signed agreement can never quietly change.
+ */
+export const esignDocuments = pgTable(
+  "esign_documents",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    /** `tenancy` | `management` */
+    docType: text("doc_type").notNull().default("tenancy"),
+    reference: text("reference").notNull().default(""),
+    title: text("title").notNull().default(""),
+    plotId: text("plot_id").notNull().default(""),
+    tenantId: text("tenant_id").notNull().default(""),
+    landlordName: text("landlord_name").notNull().default(""),
+    /** draft | pending_agency | pending_landlord | pending_tenant | executed | voided */
+    status: text("status").notNull().default("draft"),
+    payloadJson: text("payload_json").notNull().default("{}"),
+    termsText: text("terms_text").notNull().default(""),
+    documentHash: text("document_hash").notNull().default(""),
+    /** Legacy `agreements.id` this document mirrors, when applicable. */
+    agreementId: text("agreement_id").notNull().default(""),
+    version: integer("version").notNull().default(1),
+    issuedAt: text("issued_at").notNull().default(""),
+    executedAt: text("executed_at").notNull().default(""),
+    voidedAt: text("voided_at").notNull().default(""),
+    voidReason: text("void_reason").notNull().default(""),
+    locked: boolean("locked").notNull().default(false),
+    createdByName: text("created_by_name").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_esign_reference").on(table.agencyId, table.reference),
+    index("idx_esign_agency_status").on(table.agencyId, table.status),
+    index("idx_esign_plot").on(table.plotId),
+    index("idx_esign_tenant").on(table.tenantId),
+  ]
+);
+
+/**
+ * Tokenized, expiring signing links — one per party per document.
+ *
+ * Only the SHA-256 of the token is stored, so a database leak cannot be replayed
+ * against the public signing endpoint.
+ */
+export const esignTokens = pgTable(
+  "esign_tokens",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    documentId: text("document_id")
+      .notNull()
+      .references(() => esignDocuments.id, { onDelete: "cascade" }),
+    /** `agency` | `landlord` | `tenant` */
+    party: text("party").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    /** Last 6 characters, so the office can tell links apart. */
+    tokenTail: text("token_tail").notNull().default(""),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    usedAt: text("used_at").notNull().default(""),
+    revokedAt: text("revoked_at").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_esign_token_hash").on(table.tokenHash),
+    index("idx_esign_token_document").on(table.documentId, table.party),
+  ]
+);
+
+/**
+ * Append-only signing audit trail.
+ *
+ * A row is never updated or deleted: it captures who signed, in what role, the
+ * exact signature/stamp snapshot they signed with, when, from which IP and user
+ * agent, and the document hash at the moment of signing. The unique key
+ * `(document_id, party)` is what stops a party signing the same document twice.
+ */
+export const esignSignatures = pgTable(
+  "esign_signatures",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    documentId: text("document_id")
+      .notNull()
+      .references(() => esignDocuments.id, { onDelete: "cascade" }),
+    /** `agency` | `landlord` | `tenant` */
+    party: text("party").notNull(),
+    signerName: text("signer_name").notNull().default(""),
+    signerRole: text("signer_role").notNull().default(""),
+    /** `typed` | `drawn` | `uploaded` | `vault` */
+    signatureKind: text("signature_kind").notNull().default("typed"),
+    /** PNG data URL or the typed name — the exact thing that was signed. */
+    signatureSnapshot: text("signature_snapshot").notNull().default(""),
+    /** JSON snapshot of the stamp used at signing time (never re-read live). */
+    stampSnapshotJson: text("stamp_snapshot_json").notNull().default("{}"),
+    /** Document hash at the moment of signing (tamper evidence). */
+    documentHash: text("document_hash").notNull().default(""),
+    signatureHash: text("signature_hash").notNull().default(""),
+    tokenId: text("token_id").notNull().default(""),
+    ip: text("ip").notNull().default(""),
+    userAgent: text("user_agent").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_esign_signature_party").on(table.documentId, table.party),
+    index("idx_esign_signature_agency").on(table.agencyId, table.documentId),
+  ]
+);
+
 export type AgencyReceivingAccountRow = typeof agencyReceivingAccounts.$inferSelect;
 export type StkPushRequestRow = typeof stkPushRequests.$inferSelect;
 export type LandlordPayoutBatchRow = typeof landlordPayoutBatches.$inferSelect;
 export type PaymentIntakeRow = typeof paymentIntakeRows.$inferSelect;
 export type ReceiptStageEventRow = typeof receiptStageEvents.$inferSelect;
+export type SignatureVaultRow = typeof signatureVault.$inferSelect;
+export type EsignDocumentRow = typeof esignDocuments.$inferSelect;
+export type EsignTokenRow = typeof esignTokens.$inferSelect;
+export type EsignSignatureRow = typeof esignSignatures.$inferSelect;

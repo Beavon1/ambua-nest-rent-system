@@ -17,6 +17,7 @@
  * clicking at once) can never double-send or double-stamp.
  */
 import crypto from "crypto";
+import { stampApprovedPayment } from "./receipt-signing";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { agencies, payments, plots, receiptStageEvents, tenants } from "@/db/schema";
@@ -403,6 +404,15 @@ export async function advancePaymentStage(
       patch.stage3At = now.toISOString();
       patch.stage3By = input.actorName;
     }
+    /**
+     * Final approval IS approval: keep the approval state in step with the
+     * receipt stage so the printed slip stops saying "PROVISIONAL" and the
+     * managing agent's signature can be stamped onto it. A rejected or voided
+     * payment is never flipped back to approved.
+     */
+    if (payment.approvalStatus !== "approved" && payment.approvalStatus !== "rejected") {
+      patch.approvalStatus = "approved";
+    }
   }
   if (input.toStage === "voided") {
     patch.voidedAt = now.toISOString();
@@ -413,6 +423,17 @@ export async function advancePaymentStage(
     .update(payments)
     .set(patch)
     .where(and(eq(payments.id, payment.id), eq(payments.agencyId, input.agencyId)));
+
+  // Stage 3 turns a provisional slip into a signed receipt: snapshot the
+  // managing agent's signature (and stamp) onto the payment now, so the printed
+  // receipt keeps the signature that actually approved it.
+  if (input.toStage === "final_approved") {
+    await stampApprovedPayment({
+      agencyId: input.agencyId,
+      paymentId: payment.id,
+      approvedByRole: input.actorRole,
+    }).catch(() => null);
+  }
 
   const context = await loadStageContext(payment.id, input.agencyId);
   let whatsappOutcome = "not_requested";

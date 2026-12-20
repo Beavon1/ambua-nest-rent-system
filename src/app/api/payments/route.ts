@@ -17,6 +17,7 @@ import {
   resolveActorContext,
   requireActorScope,
 } from "@/lib/rbac";
+import { stampApprovedPayment } from "@/lib/receipt-signing";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { isFieldAgent } from "@/lib/staff";
 import { paymentModeForRail, type ReceivingMode } from "@/lib/payment-rails";
@@ -286,6 +287,13 @@ export async function POST(request: NextRequest) {
           updatedAt: now,
         })
         .returning();
+
+      // Signed receipt: snapshot the agent's signature the moment it is approved.
+      await stampApprovedPayment({
+        agencyId: plot.agencyId,
+        paymentId: created.id,
+        approvedByRole: actor.staffRole || actor.role,
+      }).catch(() => null);
 
       await writeAuditLog({
         agencyId: plot.agencyId,

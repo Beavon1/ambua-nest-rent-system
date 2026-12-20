@@ -33,6 +33,8 @@ import {
 } from "@/lib/format";
 import { BrandLogo } from "./BrandLogo";
 import { OfficialStamp } from "./OfficialStamp";
+import { DigitalStamp } from "./DigitalStamp";
+import { parseStampJson, stampIsVisible } from "@/lib/signature-types";
 import { AgentSignature } from "./AgentSignature";
 
 interface ReceiptModalProps {
@@ -170,6 +172,21 @@ function ReceiptModalInner({
    */
   const showApprovalStamp = agency.showApprovalStampOnReceipts === true;
   const reviewerName = (payment.approvedByName || "").trim();
+
+  /**
+   * A receipt is only signed once it is approved. `payment.agencySignatureSnapshot`
+   * is the signature the approver's vault held **at approval time** — never the
+   * live vault — so an old receipt cannot be re-signed by changing settings today.
+   */
+  const isApproved = (payment.approvalStatus || "approved") === "approved";
+  const signatureSnapshot = isApproved ? (payment.agencySignatureSnapshot || "").trim() : "";
+  const signerName = (payment.agencySignerName || agency.agentSignatureName || "").trim();
+  const signerTitle = (payment.agencySignerTitle || agency.agentSignatureTitle || "Authorized Managing Agent").trim();
+  const approvedAtText = payment.approvedAt ? formatDateTimeKE(payment.approvedAt) : "";
+  const receiptStamp = parseStampJson(payment.agencyStampJson);
+  const landlordStamp = parseStampJson(payment.landlordStampJson);
+  const landlordSigned = Boolean((payment.landlordSignatureSnapshot || "").trim());
+  const provisional = !isApproved;
 
   const brandName = agency.displayName
     ? `${agency.name} (${agency.displayName})`
@@ -848,10 +865,52 @@ ${agency.receiptThankYouNote}
             }`}
           >
             <div className="space-y-3">
-              <AgentSignature
-                agency={agency}
-                dateText={formatShortDate(payment.paymentDate)}
-              />
+              {provisional ? (
+                /* Unsigned slip: a provisional receipt must never look signed. */
+                <div className="rounded-lg border border-dashed border-amber-400 bg-amber-50 px-3 py-2">
+                  <p className="text-[10px] font-extrabold tracking-wider text-amber-900 uppercase">
+                    PROVISIONAL — PENDING APPROVAL
+                  </p>
+                  <p className="mt-0.5 text-[10px] text-amber-900/80">
+                    This slip is not a signed receipt. The Managing Agent&apos;s signature is printed
+                    once the payment is approved.
+                  </p>
+                </div>
+              ) : (
+                <div className="inline-flex flex-col items-start">
+                  <div className="flex min-h-[44px] items-end">
+                    {signatureSnapshot.startsWith("data:image/") ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={signatureSnapshot}
+                        alt={`${signerName || "Managing Agent"} signature`}
+                        className="max-h-12 max-w-[190px] object-contain mix-blend-multiply"
+                      />
+                    ) : signatureSnapshot ? (
+                      <span
+                        className="text-2xl leading-none italic text-[#064E3B]"
+                        style={{
+                          fontFamily:
+                            '"Brush Script MT", "Segoe Script", "Snell Roundhand", "Apple Chancery", Georgia, serif',
+                        }}
+                      >
+                        {signatureSnapshot}
+                      </span>
+                    ) : (
+                      <AgentSignature agency={agency} />
+                    )}
+                  </div>
+                  <div className="mt-1 min-w-[185px] border-t border-slate-400 pt-1">
+                    <p className="text-[10px] font-extrabold tracking-wide text-slate-800 uppercase">
+                      {signerName || reviewerName || "Authorized Managing Agent"}
+                    </p>
+                    <p className="text-[9.5px] font-medium text-slate-500">
+                      {signerTitle}
+                      {approvedAtText ? ` · Approved ${approvedAtText}` : ""}
+                    </p>
+                  </div>
+                </div>
+              )}
               <div className="space-y-0.5 text-[11px] text-slate-600">
                 <p>
                   M-Pesa Paybill:{" "}
@@ -873,12 +932,52 @@ ${agency.receiptThankYouNote}
               </div>
             </div>
 
-            {(stampPos === "bottom-right" || stampPos === "bottom-left") && (
-              <div className="flex justify-center sm:justify-end">
-                <OfficialStamp
-                  config={agency}
-                  dateText={formatShortDate(payment.paymentDate)}
-                />
+            {!provisional && (stampPos === "bottom-right" || stampPos === "bottom-left") && (
+              <div className="flex flex-col items-center gap-2 sm:items-end">
+                {showApprovalStamp && stampIsVisible(receiptStamp) ? (
+                  <DigitalStamp
+                    stamp={receiptStamp}
+                    dateText={formatShortDate(payment.paymentDate)}
+                    size={132}
+                  />
+                ) : (
+                  showApprovalStamp && (
+                    <OfficialStamp
+                      config={agency}
+                      dateText={formatShortDate(payment.paymentDate)}
+                    />
+                  )
+                )}
+                {landlordSigned && (
+                  <div className="flex flex-col items-center gap-1">
+                    <DigitalStamp
+                      stamp={landlordStamp}
+                      dateText={formatShortDate(payment.landlordSignedAt || payment.paymentDate)}
+                      size={104}
+                    />
+                    {payment.landlordSignatureSnapshot?.startsWith("data:image/") ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={payment.landlordSignatureSnapshot}
+                        alt="Landlord signature"
+                        className="max-h-9 max-w-[130px] object-contain mix-blend-multiply"
+                      />
+                    ) : (
+                      <span
+                        className="text-base italic text-[#064E3B]"
+                        style={{
+                          fontFamily:
+                            '"Brush Script MT", "Segoe Script", Georgia, serif',
+                        }}
+                      >
+                        {payment.landlordSignatureSnapshot}
+                      </span>
+                    )}
+                    <p className="text-[9px] font-bold text-slate-600 uppercase">
+                      {payment.landlordSignedByName || "Landlord"} · Stage 3 sign-off
+                    </p>
+                  </div>
+                )}
               </div>
             )}
           </div>

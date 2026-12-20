@@ -24,6 +24,7 @@ import { formatKES, formatPeriodLabel, formatShortDate } from "@/lib/format";
 import { ComplianceFooter } from "./ComplianceFooter";
 import { CaretakerSubmissionsPanel } from "./CaretakerSubmissionsPanel";
 import { LandlordApprovalsPanel } from "./LandlordApprovalsPanel";
+import { SignatureVaultPanel } from "./SignatureVaultPanel";
 
 interface RosterEntry {
   tenantId: string;
@@ -422,6 +423,16 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
 
       {/* Landlord approval queue (3-stage chain: caretaker → admin → landlord) */}
       {isLandlord && <LandlordApprovalsPanel token={token} />}
+
+      {/* Landlord signature & custom stamp (used on management agreements and
+          Stage-3 receipt sign-off, e.g. BENOM ENTERPRISES). */}
+      {isLandlord && (
+        <SignatureVaultPanel
+          mode="landlord"
+          portalToken={token}
+          defaultTitle="Landlord"
+        />
+      )}
 
       {/* Caretaker submission hub: M-Pesa, repairs, vacate, meter, checklist */}
       {!isLandlord && (

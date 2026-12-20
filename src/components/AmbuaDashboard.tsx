@@ -1591,6 +1591,15 @@ export function AmbuaDashboard({
                   Payments &amp; Rails
                 </a>
               )}
+              {workspace.staffRole !== "field_agent" && (
+                <a
+                  href="/settings/signatures"
+                  className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
+                >
+                  <FileSignature className="h-3 w-3" />
+                  Signatures &amp; Agreements
+                </a>
+              )}
               <a
                 href="/settings/team"
                 className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"

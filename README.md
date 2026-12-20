@@ -528,6 +528,86 @@ for a rejection), so a caretaker whose phone retries cannot produce two
 provisional receipts or two rejection notices. A rejection notice goes out once
 per submission.
 
+## Signatures, stamps & e-signed documents
+
+### Signature & stamp vault
+
+**Settings → Signatures & Agreements** (`/settings/signatures`) holds one live
+signature per signer inside each agency:
+
+| Signer | Who sets it | Used on |
+| --- | --- | --- |
+| Agency (`agency_owner`) | The owner, in Settings | Every **approved** A4 + 80mm receipt, and the agent's signature block on agreements |
+| Landlord | The landlord in the landlord portal, or the owner in Settings | Property management agreements and Stage-3 receipt sign-off |
+| Tenant (optional) | The office | Tenancy agreement default signature |
+
+Each signer can capture a signature three ways — **draw** (finger/stylus/mouse →
+transparent PNG), **type** (script-font name) or **upload** a scanned PNG — and
+attach a digital stamp: either a **generated seal** (entity name such as
+`BENOM ENTERPRISES`, tagline, registration/ID, centre box text, ink colour and
+rotation) or an **uploaded stamp PNG**.
+
+Vault writes are owner-only (`staffCan(actor, "edit_paybill")`); landlords write
+their own through the landlord portal (`POST /api/portal/<token>/signature`),
+where the signer key is derived from the link's own plots — never from the
+request body. Images must be real `data:image/...` URLs; a remote URL is
+rejected so one agency can never point a document at somebody else's image.
+
+### Signed receipts (tied to the approval state)
+
+A receipt is only signed once the payment is **approved**. At approval time the
+managing agent's signature and stamp are **snapshotted onto the payment row**
+(`agency_signature_snapshot`, `agency_signer_name/title`, `agency_stamp_json`,
+`approved_at`), so a reprint keeps the signature that actually approved it — a
+later change in the vault cannot rewrite an old receipt.
+
+* **Approved** → signature + signer name, role and approval timestamp print on
+  the A4 sheet, the 80mm slip and the receipt modal. The generated stamp prints
+  when `show_approval_stamp_on_receipts` is switched on for the agency.
+* **Provisional** (`pending_approval`) → no signature at all; the slip prints
+  `PROVISIONAL — PENDING APPROVAL`.
+* **Landlord Stage-3 sign-off** → `POST /api/payments/:id/landlord-sign` writes
+  the landlord's saved signature + stamp (`BENOM ENTERPRISES`) onto an approved
+  receipt, and the receipt then prints both signatures.
+
+### Agreements & online e-signing
+
+`/settings/signatures` also hosts the agreements register. Two document types:
+
+* **Property Management Agreement** — agency ↔ landlord: plot details, commission %,
+  collection/remittance mode, receiving rail and the agency's statutory details.
+* **Tenancy Agreement** — agency/landlord ↔ tenant: unit, rent, deposit, water and
+  power terms, due day, notice period and the standard clauses.
+
+Every document is created with an **immutable payload snapshot** (`payload_json`)
+and its SHA-256 (`document_hash`). Lifecycle:
+
+```
+draft → pending_agency → pending_landlord / pending_tenant → executed (locked)
+                                 ↘ voided → re-issued as …-v2
+```
+
+* **Tokenized signing links** — one per party (`/sign/document/<token>`), expiring
+  after 14 days, stored only as a hash, burned on first use and revoked the
+  moment the document is executed or voided. Tenants and landlords sign from a
+  phone with no login.
+* **Agency signs in the console** (or with its saved vault signature when the pad
+  is left empty).
+* **Locked once executed** — any change requires `void` (with a reason) and
+  `re-issue`, which creates a new version rather than editing the signed one.
+* **Immutable audit trail** (`esign_signatures`, append-only, unique per
+  `(document, party)`): signer name, role, the exact signature/stamp snapshot,
+  timestamp, IP, user-agent, the document hash at signing time and a per
+  signature hash.
+* **A4 print/export** at `/print/esign/<id>` — sealed hash, signature blocks,
+  `Powered by Ambua Nest Realty` locked at the bottom and no Ambua Nest contact
+  details on an external agency's document.
+
+APIs: `GET/POST /api/signatures`, `GET/POST /api/esign`,
+`GET/POST /api/esign/<id>` (`issue|sign|void|reissue|resend`),
+`GET/POST /api/esign/sign/<token>` (public), `GET/POST /api/portal/<token>/signature`,
+`POST /api/payments/<id>/landlord-sign`.
+
 ## Database / migrations
 
 There is no migration runner: `src/db/bootstrap.ts` reconciles schema on boot using

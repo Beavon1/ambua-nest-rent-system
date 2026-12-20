@@ -27,7 +27,11 @@
  * Shared captures live in `utility_bill_periods`, per-unit readings/splits and
  * their M-Pesa proofs in `utility_unit_bills` + `utility_payment_proofs`, and
  * dispatch tracking (`unsent` → `sent` → `resent`) per tenant per period in
- * `utility_bill_dispatches`. Every write here is agency-scoped, and every
+ * `utility_bill_dispatches`. A shared capture splits only across units whose
+ * EFFECTIVE mode is the shared mode: per-unit overrides (own submeter,
+ * individual postpaid, prepaid token) sit off the master meter, are never
+ * charged a share, and any stale share still current for the period is
+ * unwound on re-capture. Every write here is agency-scoped, and every
  * amount lands in the pass-through columns only — the commission base stays
  * rent, by design.
  */
@@ -126,6 +130,26 @@ export function effectivePowerMode(
 /** Prepaid token units are reference-only: never billed, never in arrears. */
 export function isPrepaidPowerMode(mode: unknown): boolean {
   return mode === "prepaid_token";
+}
+
+/**
+ * TRUE when a unit actually sits on the plot's shared meter for `kind`.
+ *
+ * A per-unit mode override takes the unit OFF the shared meter: its own
+ * submeter / individual postpaid account bills it alone, and a prepaid-token
+ * unit is reference-only. Shared captures must therefore split across exactly
+ * these units — charging an overridden unit a share would double-bill it (its
+ * reading overwrites the share anyway) and would violate the prepaid
+ * exclusion from monthly electricity billing.
+ */
+export function isOnSharedMeter(
+  kind: UtilityKind,
+  plotMode: unknown,
+  unitOverride: unknown
+): boolean {
+  return kind === "water"
+    ? effectiveWaterMode(plotMode, unitOverride) === "shared_master_meter"
+    : effectivePowerMode(plotMode, unitOverride) === "postpaid_shared_split";
 }
 
 export const UTILITY_BILLING_MODE_LABELS: Record<UtilityBillingMode, string> = {
@@ -322,6 +346,15 @@ export async function setPowerBill(input: {
       ok: false,
       error:
         "This unit is on prepaid token — its meter is a reference only and is excluded from monthly power billing. Record the token meter number instead.",
+    };
+  }
+  // Shared KPLC bills are captured once for the plot (save_shared_bill) and
+  // split; a direct per-unit amount here would overwrite the unit's share.
+  if (powerMode === "postpaid_shared_split") {
+    return {
+      ok: false,
+      error:
+        "This unit is on the plot's shared KPLC postpaid meter — capture the master KPLC bill for the plot instead of a per-unit amount.",
     };
   }
 
@@ -643,9 +676,14 @@ async function applyTenantUtilityCharge(input: {
 /**
  * Captures a plot's shared master bill (water `shared_master_meter` or KPLC
  * `postpaid_shared_split`) for one billing period, splits it across the
- * occupied units with an exact, rounding-reconciled formula, persists both the
- * period row and every unit's share, and charges each share to the tenant's
- * pass-through columns.
+ * units actually on the shared meter with an exact, rounding-reconciled
+ * formula, persists both the period row and every unit's share, and charges
+ * each share to the tenant's pass-through columns.
+ *
+ * Units whose per-unit override takes them off the shared meter (own submeter,
+ * individual postpaid, prepaid token) are excluded from the split — and any
+ * stale share still sitting as their current bill for this period is unwound
+ * so they are never double-charged.
  */
 export async function saveSharedUtilityBill(input: {
   agencyId: string;
@@ -671,6 +709,8 @@ export async function saveSharedUtilityBill(input: {
   period?: typeof utilityBillPeriods.$inferSelect;
   shares?: ReturnType<typeof splitUtilityShares>["shares"];
   formula?: string;
+  /** Units NOT on the shared meter (per-unit overrides) — never charged a share. */
+  excluded?: Array<{ tenantId: string; unitNumber: string; mode: UtilityBillingMode }>;
 }> {
   const mode: UtilityBillingMode =
     input.kind === "water" ? "shared_master_meter" : "postpaid_shared_split";
@@ -700,12 +740,9 @@ export async function saveSharedUtilityBill(input: {
     ? input.billingPeriod
     : getCurrentPeriod();
 
-  const occupied = await db
-    .select({
-      id: tenants.id,
-      unitNumber: tenants.unitNumber,
-      fullName: tenants.fullName,
-    })
+  // Every active unit's full row (billing columns + mode overrides + refs).
+  const tenantRows = await db
+    .select()
     .from(tenants)
     .where(
       and(
@@ -716,10 +753,31 @@ export async function saveSharedUtilityBill(input: {
     )
     .orderBy(tenants.unitNumber);
 
-  if (occupied.length === 0) {
+  if (tenantRows.length === 0) {
     return {
       ok: false,
       error: "This plot has no occupied units — a shared bill cannot be split.",
+    };
+  }
+
+  // Only units actually on the shared meter receive a share: a per-unit
+  // override (own submeter / individual postpaid / prepaid token) puts the
+  // unit off the master meter, so it is billed on its own — or not at all
+  // (prepaid) — and must never be charged a share here.
+  const onSharedMeter = (row: (typeof tenantRows)[number]) =>
+    isOnSharedMeter(
+      input.kind,
+      input.kind === "water" ? plot.waterMode : plot.powerMode,
+      input.kind === "water" ? row.waterModeOverride : row.powerModeOverride
+    );
+  const occupied = tenantRows.filter(onSharedMeter);
+  const excluded = tenantRows.filter((row) => !onSharedMeter(row));
+
+  if (occupied.length === 0) {
+    return {
+      ok: false,
+      error:
+        "Every occupied unit overrides the shared meter mode on this plot (individual / prepaid) — there is no unit on the shared meter to split the bill across.",
     };
   }
 
@@ -734,20 +792,49 @@ export async function saveSharedUtilityBill(input: {
     })),
   });
 
-  // One fetch for every occupied unit's full row (billing columns + refs).
-  const tenantRows = await db
-    .select()
-    .from(tenants)
-    .where(
-      and(
-        eq(tenants.agencyId, input.agencyId),
-        eq(tenants.plotId, input.plotId),
-        eq(tenants.status, "active")
-      )
-    );
-  const tenantById = new Map(tenantRows.map((row) => [row.id, row]));
-
   const now = new Date();
+
+  // A unit that dropped OFF the shared meter since the last capture may still
+  // be carrying its old share as the current bill for this period — unwind it
+  // so the unit is not charged twice. Never touched otherwise: a share with an
+  // attached M-Pesa proof keeps its row (money evidence is never deleted), and
+  // a share already rolled into arrears stays in history for manual review.
+  for (const row of excluded) {
+    const [stale] = await db
+      .select()
+      .from(utilityUnitBills)
+      .where(
+        and(
+          eq(utilityUnitBills.agencyId, input.agencyId),
+          eq(utilityUnitBills.tenantId, row.id),
+          eq(utilityUnitBills.kind, input.kind),
+          eq(utilityUnitBills.billingPeriod, billingPeriod)
+        )
+      )
+      .limit(1);
+    if (!stale || stale.mode !== mode) continue;
+    if ((Number(stale.paidAmount) || 0) > 0) continue;
+    const currentMonth =
+      input.kind === "water" ? row.waterBillingMonth : row.powerBillingMonth;
+    if (currentMonth !== billingPeriod) continue;
+
+    await db
+      .delete(utilityUnitBills)
+      .where(
+        and(
+          eq(utilityUnitBills.id, stale.id),
+          eq(utilityUnitBills.agencyId, input.agencyId)
+        )
+      );
+    await db
+      .update(tenants)
+      .set(
+        input.kind === "water"
+          ? { currentWaterBill: 0, updatedAt: now }
+          : { currentPowerBill: 0, updatedAt: now }
+      )
+      .where(and(eq(tenants.id, row.id), eq(tenants.agencyId, input.agencyId)));
+  }
   const periodValues = {
     agencyId: input.agencyId,
     plotId: input.plotId,
@@ -784,8 +871,7 @@ export async function saveSharedUtilityBill(input: {
   for (const unit of occupied) {
     const share = split.shares.find((row) => row.tenantId === unit.id);
     if (!share) continue;
-    const tenant = tenantById.get(unit.id);
-    if (!tenant) continue;
+    const tenant = unit;
 
     const unitValues = {
       agencyId: input.agencyId,
@@ -856,12 +942,26 @@ export async function saveSharedUtilityBill(input: {
       masterTotal,
       splitMethod,
       unitCount: split.unitCount,
+      excludedUnits: excluded.map((row) => row.unitNumber || row.fullName),
       formula: split.formula,
       source: input.source ?? "manual",
     },
   });
 
-  return { ok: true, period, shares: split.shares, formula: split.formula };
+  return {
+    ok: true,
+    period,
+    shares: split.shares,
+    formula: split.formula,
+    excluded: excluded.map((row) => ({
+      tenantId: row.id,
+      unitNumber: row.unitNumber,
+      mode:
+        input.kind === "water"
+          ? effectiveWaterMode(plot.waterMode, row.waterModeOverride)
+          : effectivePowerMode(plot.powerMode, row.powerModeOverride),
+    })),
+  };
 }
 
 /* ------------------------------------------------------------------------- */
@@ -914,6 +1014,19 @@ export async function saveUnitUtilityReading(input: {
       ok: false,
       error:
         "This unit is on prepaid token — record the token meter number as a reference instead of a reading.",
+    };
+  }
+
+  // Shared-meter units are billed from the plot's master capture, never from a
+  // per-unit reading: a reading here would overwrite (or double-charge) the
+  // unit's split share.
+  if (mode === "shared_master_meter" || mode === "postpaid_shared_split") {
+    return {
+      ok: false,
+      error:
+        input.kind === "water"
+          ? "This unit is on the plot's shared master meter — capture the master water bill for the plot instead of a per-unit reading."
+          : "This unit is on the plot's shared KPLC postpaid meter — capture the master KPLC bill for the plot instead of a per-unit reading.",
     };
   }
 
@@ -1078,6 +1191,26 @@ export async function setPrepaidTokenReference(input: {
   actorName: string;
   actorRole?: string;
 }): Promise<{ ok: boolean; error?: string }> {
+  const [row] = await db
+    .select({ tenant: tenants, plot: plots })
+    .from(tenants)
+    .innerJoin(plots, eq(plots.id, tenants.plotId))
+    .where(and(eq(tenants.id, input.tenantId), eq(tenants.agencyId, input.agencyId)))
+    .limit(1);
+  if (!row) return { ok: false, error: "Tenant not found in this agency." };
+
+  // The reference-only contract: only prepaid-token units carry a token meter
+  // as a note. On a postpaid unit the meter number belongs to the bill, so it
+  // is written through the billing path instead.
+  const powerMode = effectivePowerMode(row.plot.powerMode, row.tenant.powerModeOverride);
+  if (!isPrepaidPowerMode(powerMode)) {
+    return {
+      ok: false,
+      error:
+        "This unit is not on prepaid token mode — set the meter number on its postpaid bill instead.",
+    };
+  }
+
   const [updated] = await db
     .update(tenants)
     .set({

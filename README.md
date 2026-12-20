@@ -499,11 +499,22 @@ unit with `tenants.*_mode_override`; office/owner only via `set_modes` /
 
 | Mode | What it does |
 | --- | --- |
-| `shared_master_meter` (water) | Capture the **master plot bill total** (+ optional master readings, billing period, split method) and split it across occupied units: equal, or custom occupant weights. The exact formula (`KES 12,000 ÷ 4 occupied units = KES 3,000 per unit`, rounding reconciled to the cent) is persisted on every unit bill and shown to the tenant. |
+| `shared_master_meter` (water) | Capture the **master plot bill total** (+ optional master readings, billing period, split method) and split it across the units on the shared meter: equal, or custom occupant weights. The exact formula (`KES 12,000 ÷ 4 occupied units = KES 3,000 per unit`, rounding reconciled to the cent) is persisted on every unit bill and shown to the tenant. |
 | `individual_submeter` (water) | Per-unit **Meter Number, Previous/Current Reading, Units Consumed, Rate per Unit** (or a direct bill amount) + billing period. |
 | `prepaid_token` (power) | **KPLC token meter number stored as a reference ONLY** — excluded from monthly electricity billing, utility arrears and payment-proof collection. |
 | `postpaid_individual` (power) | End-of-month per-unit KPLC bill: **Account No. & Meter No., Previous/Current readings, units, rate/amount**, billing period. |
-| `postpaid_shared_split` (power) | End-of-month **master KPLC bill total** + account/meter split across occupied units with the exact `Total ÷ Units = Share` breakdown. |
+| `postpaid_shared_split` (power) | End-of-month **master KPLC bill total** + account/meter split across the units on the shared KPLC account with the exact `Total ÷ Units = Share` breakdown. |
+
+**Shared captures honour per-unit overrides.** Only units whose *effective*
+mode is the shared mode take a share: a unit overridden to its own submeter /
+individual postpaid account is billed on its own, and a prepaid-token unit is
+never charged a share at all (it stays reference-only). The `save_shared_bill`
+response lists those units as `excluded`, the editor names them under the
+capture card, and re-capturing a bill unwinds any stale share still sitting as
+an excluded unit's current bill for the period — so nobody is ever
+double-charged. Per-unit readings are rejected for shared-meter units (and a
+direct `set_power` amount too): shared money only ever enters through the
+master capture.
 
 `POST /api/utilities` actions: `set_power`, `set_responsibility`, `set_modes`,
 `set_unit_modes`, `save_shared_bill`, `save_unit_reading`,
@@ -543,6 +554,12 @@ bill into arrears, so an unpaid bill is never lost. The editor is the
 "Utilities & billing" panel on **Settings → Payments & Rails**, and
 `commissionableRent` in the snapshot always equals rent — utility charges and
 their payment proofs never enter the commission base.
+
+Pure-logic regression checks for this editor — cent-exact split math, the
+shared-meter override filter, the KPLC SMS parser, M-Pesa proof parsing and
+classification, and the white-label dispatch message — run with
+`npx tsx scripts/smoke-utility.ts` (any `DATABASE_URL` value satisfies the
+import; the script never opens a connection).
 
 ### Bulk paste reconciliation
 

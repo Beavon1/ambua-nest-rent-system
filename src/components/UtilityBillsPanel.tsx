@@ -592,7 +592,14 @@ export function UtilityBillsPanel() {
     try {
       const weights: Record<string, number> = {};
       if (entry.splitMethod === "custom") {
+        // Only units on the shared meter take a share — weights for
+        // overridden (individual / prepaid) units are ignored.
         for (const unit of units) {
+          const onShared =
+            kind === "water"
+              ? effectiveWaterMode(unit) === "shared_master_meter"
+              : effectivePowerMode(unit) === "postpaid_shared_split";
+          if (!onShared) continue;
           const raw = entry.weights[unit.tenantId];
           const value = Number(raw ?? "1");
           weights[unit.tenantId] = Number.isFinite(value) && value > 0 ? value : 1;
@@ -614,10 +621,18 @@ export function UtilityBillsPanel() {
         rawSms: entry.rawSms || undefined,
       });
       const formula = typeof data.formula === "string" ? data.formula : "";
+      const excluded = (Array.isArray(data.excluded) ? data.excluded : []) as Array<{
+        unitNumber?: string;
+      }>;
+      const excludedNote = excluded.length
+        ? ` Excluded (off the shared meter): ${excluded
+            .map((row) => row.unitNumber || "—")
+            .join(", ")}.`
+        : "";
       setNotice(
         `${kind === "water" ? "Water" : "KPLC"} shared bill saved for ${billingPeriod}.${
           formula ? ` ${formula}.` : ""
-        }`
+        }${excludedNote}`
       );
       reload();
     } catch (err) {
@@ -672,15 +687,18 @@ export function UtilityBillsPanel() {
         if (parsed.billingPeriod) setBillingPeriod(parsed.billingPeriod);
         setNotice("KPLC bill parsed — check the highlighted fields and save.");
       } else {
-        // Reading sheet: match the unit by account / meter number.
+        // Reading sheet: match a postpaid-INDIVIDUAL unit by account / meter
+        // number — shared-split units are captured on the master bill card and
+        // prepaid units take no readings at all.
         const match = units.find(
           (unit) =>
-            (parsed.accountNo &&
+            effectivePowerMode(unit) === "postpaid_individual" &&
+            ((parsed.accountNo &&
               (unit.power.accountNo === parsed.accountNo ||
                 unit.power.unitBill?.accountNo === parsed.accountNo)) ||
-            (parsed.meterNo &&
-              (unit.power.meterNo === parsed.meterNo ||
-                unit.power.unitBill?.meterNo === parsed.meterNo))
+              (parsed.meterNo &&
+                (unit.power.meterNo === parsed.meterNo ||
+                  unit.power.unitBill?.meterNo === parsed.meterNo)))
         );
         if (!match) {
           setError(
@@ -920,9 +938,28 @@ export function UtilityBillsPanel() {
     }
   };
 
-  const sharedWaterActive = (plot?.waterMode || modes.water) === "shared_master_meter";
-  const sharedPowerActive = (plot?.powerMode || modes.power) === "postpaid_shared_split";
+  const sharedWaterActive =
+    (plot?.waterMode || modes.water) === "shared_master_meter" ||
+    units.some((unit) => effectiveWaterMode(unit) === "shared_master_meter");
+  const sharedPowerActive =
+    (plot?.powerMode || modes.power) === "postpaid_shared_split" ||
+    units.some((unit) => effectivePowerMode(unit) === "postpaid_shared_split");
   const prepaidPowerActive = (plot?.powerMode || modes.power) === "prepaid_token";
+
+  // Units on each shared meter, and the ones kept off it by a per-unit
+  // override (own submeter / individual postpaid / prepaid reference-only).
+  const sharedWaterUnits = units.filter(
+    (unit) => effectiveWaterMode(unit) === "shared_master_meter"
+  );
+  const sharedPowerUnits = units.filter(
+    (unit) => effectivePowerMode(unit) === "postpaid_shared_split"
+  );
+  const excludedWaterLabels = units
+    .filter((unit) => effectiveWaterMode(unit) !== "shared_master_meter")
+    .map((unit) => unit.unitNumber || unit.tenantName);
+  const excludedPowerLabels = units
+    .filter((unit) => effectivePowerMode(unit) !== "postpaid_shared_split")
+    .map((unit) => unit.unitNumber || unit.tenantName);
 
   const readingWaterUnits = useMemo(
     () => units.filter((unit) => effectiveWaterMode(unit) === "individual_submeter"),
@@ -1157,11 +1194,17 @@ export function UtilityBillsPanel() {
                   title="Shared master water bill"
                   entry={shared.water}
                   onChange={(entry) => setShared((prev) => ({ ...prev, water: entry }))}
-                  units={units}
+                  units={sharedWaterUnits}
+                  excludedLabels={excludedWaterLabels}
                   busy={busy === "shared-water"}
                   onSave={() => void saveShared("water")}
-                  savedFormula={units.find((unit) => unit.water.unitBill?.splitFormula)?.water
-                    .unitBill?.splitFormula}
+                  savedFormula={
+                    sharedWaterUnits.find(
+                      (unit) =>
+                        unit.water.unitBill?.mode === "shared_master_meter" &&
+                        unit.water.unitBill?.splitFormula
+                    )?.water.unitBill?.splitFormula
+                  }
                   savedPeriod={periods.water}
                   canEdit={canSetBills}
                 />
@@ -1174,11 +1217,17 @@ export function UtilityBillsPanel() {
                   title="Shared KPLC postpaid bill (end of month)"
                   entry={shared.power}
                   onChange={(entry) => setShared((prev) => ({ ...prev, power: entry }))}
-                  units={units}
+                  units={sharedPowerUnits}
+                  excludedLabels={excludedPowerLabels}
                   busy={busy === "shared-power"}
                   onSave={() => void saveShared("power")}
-                  savedFormula={units.find((unit) => unit.power.unitBill?.splitFormula)?.power
-                    .unitBill?.splitFormula}
+                  savedFormula={
+                    sharedPowerUnits.find(
+                      (unit) =>
+                        unit.power.unitBill?.mode === "postpaid_shared_split" &&
+                        unit.power.unitBill?.splitFormula
+                    )?.power.unitBill?.splitFormula
+                  }
                   savedPeriod={periods.power}
                   canEdit={canSetBills}
                   kplc
@@ -1798,7 +1847,10 @@ function SharedBillCard(props: {
   title: string;
   entry: SharedEntry;
   onChange: (entry: SharedEntry) => void;
+  /** Units ON the shared meter — these are the only ones that take a share. */
   units: UnitBill[];
+  /** Unit labels kept off the shared meter by a per-unit mode override. */
+  excludedLabels?: string[];
   busy: boolean;
   onSave: () => void;
   savedFormula?: string;
@@ -1824,6 +1876,13 @@ function SharedBillCard(props: {
       {props.savedFormula && (
         <p className="mb-2 rounded border border-emerald-200 bg-white px-2 py-1 text-[11px] font-bold text-emerald-800">
           {props.savedFormula}
+        </p>
+      )}
+      {(props.excludedLabels?.length ?? 0) > 0 && (
+        <p className="mb-2 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800">
+          Excluded from this split (off the shared meter):{" "}
+          {props.excludedLabels!.join(", ")} — billed individually or kept as a
+          prepaid reference only.
         </p>
       )}
       <div className="grid gap-2 sm:grid-cols-6">
@@ -1976,8 +2035,9 @@ function SharedBillCard(props: {
           {props.busy ? <Loader2 className="h-3 w-3 animate-spin" /> : "Save & split bill"}
         </button>
         <span className="text-[10px] text-slate-500">
-          Split runs across occupied units only; rounding reconciles to the cent and the exact
-          formula is stored on every unit bill.
+          Split runs across the units on this shared meter only — per-unit overrides
+          (individual / prepaid) are excluded; rounding reconciles to the cent and the
+          exact formula is stored on every unit bill.
         </span>
       </div>
     </div>

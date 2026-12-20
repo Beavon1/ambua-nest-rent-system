@@ -678,6 +678,7 @@ export async function POST(request: NextRequest) {
         period: result.period,
         shares: result.shares,
         formula: result.formula,
+        excluded: result.excluded ?? [],
       });
     }
 

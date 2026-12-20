@@ -3,13 +3,18 @@
  * Run: DATABASE_URL=postgresql://x npx tsx scripts/smoke-utility.ts
  */
 import {
+  effectivePowerMode,
   isOnSharedMeter,
   isPrepaidPowerMode,
+  isSharedPowerMode,
+  isTokenPowerMode,
+  normalizePowerBillingMode,
 } from "../src/lib/utility-billing";
 import { splitUtilityShares } from "../src/lib/utility-split";
 import { parseKplcBillSms, looksLikeKplcSms } from "../src/lib/kplc-sms";
 import {
   classifyUtilityProof,
+  destinationWarning,
   parseUtilityProofSms,
 } from "../src/lib/utility-payment-proof";
 import { buildUtilityBillMessage } from "../src/lib/utility-bill-message";
@@ -191,6 +196,99 @@ function check(name: string, ok: boolean, detail = "") {
   check("msg: tenant share", message.includes("Your share: KES 3,000"));
   check("msg: readings", message.includes("Previous reading: 100") && message.includes("Current reading: 117") && message.includes("Units used: 17"));
   check("msg: agency phone used", message.includes("0712345678"));
+}
+
+// ---- canonical power modes ----------------------------------------------
+{
+  check("mode: legacy prepaid_token → individual_token", normalizePowerBillingMode("prepaid_token") === "individual_token");
+  check("mode: legacy postpaid_individual → individual_postpaid", normalizePowerBillingMode("postpaid_individual") === "individual_postpaid");
+  check("mode: legacy postpaid_shared_split → shared_postpaid_split", normalizePowerBillingMode("postpaid_shared_split") === "shared_postpaid_split");
+  check("mode: blank defaults to individual_postpaid", normalizePowerBillingMode("") === "individual_postpaid");
+  check("mode: shared_token_split is canonical", normalizePowerBillingMode("shared_token_split") === "shared_token_split");
+  check(
+    "mode: effective override normalises legacy",
+    effectivePowerMode("individual_postpaid", "prepaid_token") === "individual_token",
+    effectivePowerMode("individual_postpaid", "prepaid_token")
+  );
+  check("mode: individual_token is reference-only", isPrepaidPowerMode("individual_token"));
+  check("mode: legacy alias is reference-only", isPrepaidPowerMode("prepaid_token"));
+  check("mode: shared_token_split is NOT reference-only", !isPrepaidPowerMode("shared_token_split"));
+  check("mode: shared_token_split is a shared mode", isSharedPowerMode("shared_token_split"));
+  check("mode: shared_token_split is a token mode", isTokenPowerMode("shared_token_split"));
+  check("mode: individual_postpaid is not shared", !isSharedPowerMode("individual_postpaid"));
+
+  // A shared token meter splits; an individual token meter never joins a split.
+  check("shared meter: shared_token_split unit is on the meter", isOnSharedMeter("power", "shared_token_split", ""));
+  check("shared meter: shared_postpaid_split unit is on the meter", isOnSharedMeter("power", "shared_postpaid_split", ""));
+  check("shared meter: own token meter is OFF the meter", !isOnSharedMeter("power", "shared_token_split", "individual_token"));
+  check("shared meter: own postpaid account is OFF the meter", !isOnSharedMeter("power", "shared_postpaid_split", "individual_postpaid"));
+}
+
+// ---- proof destination + KPLC token parsing ------------------------------
+{
+  const postpaid = parseUtilityProofSms(
+    "TD49K8M2PQ Confirmed. Ksh1,500.00 sent to KPLC POSTPAID for account 1234567890 on 4/1/27 at 9:15 AM."
+  );
+  check("dest: kplc postpaid paybill without a number", postpaid?.destinationLabel === "KPLC Postpaid", postpaid?.destinationLabel ?? "");
+  check("dest: postpaid kind", postpaid?.destinationKind === "kplc_postpaid", postpaid?.destinationKind ?? "");
+
+  const prepaid = parseUtilityProofSms(
+    "QGH7TOK11 Confirmed. Ksh800.00 sent to KPLC PREPAID for account 888880 on 10/12/26 at 7:45 AM. Token: 4471 8892 3310 5566 7799. Units: 16.4kWh."
+  );
+  check("dest: kplc prepaid label", prepaid?.destinationLabel === "KPLC Prepaid", prepaid?.destinationLabel ?? "");
+  check("dest: prepaid paybill captured", prepaid?.destinationAccount.includes("888880") ?? false, prepaid?.destinationAccount ?? "");
+  check("dest: 20-digit token", prepaid?.tokenNo === "44718892331055667799", prepaid?.tokenNo ?? "");
+  check("dest: token kWh", prepaid?.tokenUnits === 16.4, String(prepaid?.tokenUnits));
+
+  const eldowas = parseUtilityProofSms(
+    "TELDOWAS1 Confirmed. Ksh3,000.00 sent to ELDOWAS for account CHINESE-01 on 8/12/26 at 8:00 AM."
+  );
+  check("dest: ELDOWAS label", eldowas?.destinationLabel === "ELDOWAS", eldowas?.destinationLabel ?? "");
+  check("dest: water kind", eldowas?.destinationKind === "water", eldowas?.destinationKind ?? "");
+
+  check("warn: water paid to kplc_postpaid flags", destinationWarning("water", "kplc_postpaid") !== "");
+  check("warn: water paid to water is clean", destinationWarning("water", "water") === "");
+  check("warn: power paid to water flags", destinationWarning("power", "water") !== "");
+  check("warn: agency rail never flags", destinationWarning("power", "agency") === "");
+}
+
+// ---- shared prepaid token message ---------------------------------------
+{
+  const message = buildUtilityBillMessage({
+    agencyName: "Benom Properties",
+    agencyPhone: "0712345678",
+    tenantName: "Achieng Otieno",
+    unitNumber: "01",
+    plotName: "Benom Chinese",
+    sections: [
+      {
+        kind: "power",
+        mode: "shared_token_split",
+        amount: 800,
+        arrears: 0,
+        billingPeriod: "2026-12",
+        masterTotal: 2400,
+        splitFormula: "KES 2,400 ÷ 3 occupied units = KES 800 per unit",
+        tokenUnits: 48,
+        tokenRef: "Token 4521 8890 1122 3344 5566",
+      },
+    ],
+  });
+  const lines = message.split("\n");
+  check("token msg: heading", message.includes("PREPAID TOKEN — SHARED METER"));
+  check("token msg: total spend", message.includes("Total plot bill received: KES 2,400"));
+  check("token msg: kWh", message.includes("Token units bought: 48 kWh"));
+  check("token msg: token notes", message.includes("Token 4521 8890 1122 3344 5566"));
+  check("token msg: share", message.includes("Your share: KES 800"));
+  check("token msg: no KPLC postpaid paybill", !message.includes("888888"));
+  check("token msg: agency rail", message.includes("managing agency's utility account"));
+  check("token msg: locked credit last", lines[lines.length - 1] === "Powered by Ambua Nest Realty.");
+  const mobiles = message.match(/(?:\+?254|0)[71]\d{8}/g) ?? [];
+  check(
+    "token msg: only the agency's own mobile",
+    mobiles.length > 0 && mobiles.every((m) => m === "0712345678" || m === "+254712345678"),
+    JSON.stringify(mobiles)
+  );
 }
 
 if (failures > 0) {

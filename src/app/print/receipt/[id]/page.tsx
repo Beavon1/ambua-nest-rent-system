@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { agencies, payments, plots, tenants } from "@/db/schema";
+import { PLATFORM_DEFAULT_PHONES } from "@/lib/platform-contact";
 import { ComplianceFooter, PLATFORM_CREDIT } from "@/components/ComplianceFooter";
 import { PrintActions } from "@/components/PrintActions";
 import { DigitalStamp } from "@/components/DigitalStamp";
@@ -135,12 +136,7 @@ export default async function A4ReceiptPage({
    * inherits the seeded platform default, and Ambua Nest Realty's line must
    * never print on somebody else's receipt.
    */
-  const platformDefaultPhones = new Set([
-    "+254 718 442 910",
-    "+254718442910",
-    "0718442910",
-    "+254 722 712 935",
-  ]);
+  const platformDefaultPhones = PLATFORM_DEFAULT_PHONES;
   const agency =
     row.agency &&
     !row.agency.isPlatformOwner &&

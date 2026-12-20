@@ -219,13 +219,23 @@ export const plots = pgTable(
      */
     waterMode: text("water_mode").notNull().default("individual_submeter"),
     /**
-     * Power billing mode for the plot: `prepaid_token` (token meter recorded
-     * as a reference only — never billed), `postpaid_individual` (end-of-month
-     * KPLC bill per unit) or `postpaid_shared_split` (one KPLC bill split
-     * across occupied units). A unit may override with
-     * `tenants.power_mode_override`.
+     * Power billing mode for the plot (per-unit override in
+     * `tenants.power_mode_override`):
+     *
+     *   `individual_token`       — each unit has its own KPLC prepaid token
+     *                             meter. Reference only: token purchases are
+     *                             logged, never billed automatically.
+     *   `shared_token_split`     — one shared prepaid token meter for the plot:
+     *                             the period's total token spend is split
+     *                             across the occupied units.
+     *   `individual_postpaid`    — end-of-month KPLC postpaid bill per unit.
+     *   `shared_postpaid_split`  — one KPLC postpaid bill split across units.
+     *
+     * Legacy values (`prepaid_token`, `postpaid_individual`,
+     * `postpaid_shared_split`) are normalised on read and backfilled by
+     * migration 0010.
      */
-    powerMode: text("power_mode").notNull().default("postpaid_individual"),
+    powerMode: text("power_mode").notNull().default("individual_postpaid"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -2435,6 +2445,15 @@ export const utilityBillPeriods = pgTable(
     /** KPLC account / meter captured with a shared postpaid power bill. */
     kplcAccountNo: text("kplc_account_no").notNull().default(""),
     kplcMeterNo: text("kplc_meter_no").notNull().default(""),
+    /**
+     * Shared PREPAID token meter (`shared_token_split`): the meter number,
+     * the period's token reference notes (e.g. `Token 1234… bought 03/12`) and
+     * the kWh those tokens bought. The money figure lives in `master_total`.
+     */
+    tokenRef: text("token_ref").notNull().default(""),
+    tokenUnits: numeric("token_units", { precision: 14, scale: 3, mode: "number" })
+      .notNull()
+      .default(0),
     dueDate: text("due_date").notNull().default(""),
     /** `manual` | `sms` — how the master figures arrived. */
     source: text("source").notNull().default("manual"),
@@ -2482,6 +2501,15 @@ export const utilityUnitBills = pgTable(
     meterNo: text("meter_no").notNull().default(""),
     /** KPLC account number (postpaid power) / water account reference. */
     accountNo: text("account_no").notNull().default(""),
+    /**
+     * Prepaid token detail for this unit/period (KPLC 20-digit token + the kWh
+     * it bought). Reference only: a token never creates a charge by itself —
+     * only a shared token-split share or a postpaid bill does.
+     */
+    tokenNo: text("token_no").notNull().default(""),
+    tokenUnits: numeric("token_units", { precision: 14, scale: 3, mode: "number" })
+      .notNull()
+      .default(0),
     prevReading: numeric("prev_reading", { precision: 14, scale: 3, mode: "number" }),
     currReading: numeric("curr_reading", { precision: 14, scale: 3, mode: "number" }),
     unitsConsumed: numeric("units_consumed", { precision: 14, scale: 3, mode: "number" })
@@ -2509,6 +2537,8 @@ export const utilityUnitBills = pgTable(
     txCode: text("tx_code").notNull().default(""),
     /** Where the money went (e.g. `888888 / 1234567890`, ELDOWAS account). */
     destinationAccount: text("destination_account").notNull().default(""),
+    /** Human name of that destination (`KPLC Postpaid 888888`, `ELDOWAS`). */
+    destinationLabel: text("destination_label").notNull().default(""),
     payerName: text("payer_name").notNull().default(""),
     paidAt: text("paid_at").notNull().default(""),
     /** `verified_full` | `partial_payment` | `overpaid` | `amount_mismatch`. */
@@ -2534,6 +2564,61 @@ export const utilityUnitBills = pgTable(
 );
 
 /**
+ * KPLC prepaid token purchase log — one row per token bought for a unit's own
+ * meter (`individual_token`) or for the plot's shared token meter
+ * (`shared_token_split`, `tenant_id = ''`).
+ *
+ * A token log is a REFERENCE: it records the 20-digit token, the amount spent
+ * and the kWh it bought so the office can answer "what did we buy and where did
+ * it go?". It never creates a charge on its own — an individual token meter is
+ * excluded from monthly billing, and a shared meter is billed from the period's
+ * total token spend (`utility_bill_periods.master_total`) split across units.
+ * Duplicate tokens are rejected by the partial unique index on
+ * `(agency_id, token_no)`.
+ */
+export const utilityTokenLogs = pgTable(
+  "utility_token_logs",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    plotId: text("plot_id").notNull(),
+    /** `''` for a shared plot meter, otherwise the unit that owns the meter. */
+    tenantId: text("tenant_id").notNull().default(""),
+    /** `individual_token` | `shared_token_split` at the time of purchase. */
+    mode: text("mode").notNull().default("individual_token"),
+    meterNo: text("meter_no").notNull().default(""),
+    tokenNo: text("token_no").notNull().default(""),
+    /** Money spent on the token (KES). */
+    amount: numeric("amount", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    /** kWh the token(s) bought, when the confirmation states it. */
+    unitsKwh: numeric("units_kwh", { precision: 14, scale: 3, mode: "number" })
+      .notNull()
+      .default(0),
+    /** `YYYY-MM` billing period this purchase belongs to. */
+    billingPeriod: text("billing_period").notNull().default(""),
+    /** `YYYY-MM-DD` purchase date as printed on the confirmation. */
+    purchasedAt: text("purchased_at").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    createdBy: text("created_by").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_utility_token_log")
+      .on(table.agencyId, table.tokenNo)
+      .where(sql`${table.tokenNo} <> ''`),
+    index("idx_utility_token_logs_plot").on(
+      table.plotId,
+      table.billingPeriod
+    ),
+    index("idx_utility_token_logs_tenant").on(table.tenantId),
+  ]
+);
+
+/**
  * Append-only M-Pesa proof log for utility bills. The partial unique index on
  * `(agency_id, tx_code)` is the duplicate-`tx_code` guard: the same
  * confirmation can never be credited twice inside a workspace, even against
@@ -2555,6 +2640,13 @@ export const utilityPaymentProofs = pgTable(
       .default(0),
     payerName: text("payer_name").notNull().default(""),
     destinationAccount: text("destination_account").notNull().default(""),
+    /** `KPLC Postpaid 888888` / `KPLC Prepaid 888880` / `ELDOWAS` / agency rail. */
+    destinationLabel: text("destination_label").notNull().default(""),
+    /** Prepaid tokens the SMS mentions (KPLC token + kWh), when any. */
+    tokenNo: text("token_no").notNull().default(""),
+    tokenUnits: numeric("token_units", { precision: 14, scale: 3, mode: "number" })
+      .notNull()
+      .default(0),
     paidAt: text("paid_at").notNull().default(""),
     rawSms: text("raw_sms").notNull().default(""),
     messageHash: text("message_hash").notNull().default(""),
@@ -2626,4 +2718,5 @@ export type EsignSignatureRow = typeof esignSignatures.$inferSelect;
 export type UtilityBillPeriodRow = typeof utilityBillPeriods.$inferSelect;
 export type UtilityUnitBillRow = typeof utilityUnitBills.$inferSelect;
 export type UtilityPaymentProofRow = typeof utilityPaymentProofs.$inferSelect;
+export type UtilityTokenLogRow = typeof utilityTokenLogs.$inferSelect;
 export type UtilityBillDispatchRow = typeof utilityBillDispatches.$inferSelect;

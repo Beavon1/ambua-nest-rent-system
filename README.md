@@ -74,6 +74,7 @@ auto-submit the code.
 | `WHATSAPP_API_VERSION` | optional | Graph API version, default `v21.0`. |
 | `WHATSAPP_TEMPLATE_BREACH_NOTICE` | optional | Utility template name for eviction notices, default `tenancy_breach_notice`. |
 | `WHATSAPP_TEMPLATE_WATER_REMINDER` | optional | Utility template name for water reminders, default `water_bill_reminder`. |
+| `WHATSAPP_TEMPLATE_UTILITY_BILL` | optional | Utility template used when dispatching itemized water/power bill messages outside the 24-hour window, default `water_bill_reminder` (same five variables: tenant, unit+property, period, total due, due date). |
 | `MPESA_CALLBACK_TOKEN` | recommended | Shared secret for the Daraja callback (`?token=` or `x-ambua-callback-token`). Unset = callbacks accepted unsigned (Safaricom does not sign C2B). |
 | `MPESA_CONSUMER_KEY` / `MPESA_CONSUMER_SECRET` | for STK Push | Daraja app credentials. **Server-side only** — never exposed to the browser. Unset = every STK attempt returns `MANUAL_FALLBACK` and the office sends the copy-ready WhatsApp prompt instead. |
 | `MPESA_STK_PASSKEY` | for STK Push | Lipa Na M-Pesa Online passkey. |
@@ -465,6 +466,10 @@ must add up to the payment amount (`400 SPLIT_MISMATCH`), which is what stops a
 renders the per-charge lines used by receipts and prompts, and the
 `billed_to_agency` / `billed_to_landlord` responsibility flag decides who the
 utility is charged against, without touching the commission base.
+Metering modes (shared master meter / individual submeter; prepaid token /
+postpaid individual / postpaid shared split) and their shared-bill splits,
+payment proofs and dispatch tracking live alongside it — see
+**Utility bills editor** below.
 
 ### Copy-ready prompts
 
@@ -480,21 +485,64 @@ utility is charged against, without touching the commission base.
 Nothing in a prompt reveals a credential, and the platform brand line follows the
 white-label setting.
 
-### Utility bills editor
+### Utility bills editor (water metering & KPLC power)
 
-`GET /api/utilities?plotId=…` returns every active unit on a plot with its
-power bill/arrears/meter/token, water bill and total due;
-`GET /api/utilities?tenantId=…` returns one tenant's bill. `POST` accepts
-`set_power` (`tenantId`, `amount`, optional `billingMonth`, `meterNo`, `token`)
-and `set_responsibility` (`plotId`, `kind: water|power`,
-`responsibility: tenant|landlord|agency`).
+`GET /api/utilities?plotId=…&billingPeriod=…` returns every active unit on a
+plot with its bills, effective metering modes, per-unit bill rows (readings,
+shares, M-Pesa proofs) and dispatch status; `GET /api/utilities?tenantId=…`
+returns one tenant's bill. Plot and tenant reads are scope-checked with
+`assertPlotScope`, so a caretaker/landlord only ever sees their own plots.
 
-Caretakers and office staff may set a power bill (they read the meters); field
-agents may not, and only the owner/office can change **who** a utility is
-billed to. Setting a new month rolls the previous bill into arrears, so an
-unpaid power bill is never lost. The editor is the "Power & water bills" panel
-on **Settings → Payments & Rails** and `commissionableRent` in the snapshot
-always equals rent — utilities never enter the commission base.
+**Metering modes** (`plots.water_mode` / `plots.power_mode`, overridable per
+unit with `tenants.*_mode_override`; office/owner only via `set_modes` /
+`set_unit_modes`):
+
+| Mode | What it does |
+| --- | --- |
+| `shared_master_meter` (water) | Capture the **master plot bill total** (+ optional master readings, billing period, split method) and split it across occupied units: equal, or custom occupant weights. The exact formula (`KES 12,000 ÷ 4 occupied units = KES 3,000 per unit`, rounding reconciled to the cent) is persisted on every unit bill and shown to the tenant. |
+| `individual_submeter` (water) | Per-unit **Meter Number, Previous/Current Reading, Units Consumed, Rate per Unit** (or a direct bill amount) + billing period. |
+| `prepaid_token` (power) | **KPLC token meter number stored as a reference ONLY** — excluded from monthly electricity billing, utility arrears and payment-proof collection. |
+| `postpaid_individual` (power) | End-of-month per-unit KPLC bill: **Account No. & Meter No., Previous/Current readings, units, rate/amount**, billing period. |
+| `postpaid_shared_split` (power) | End-of-month **master KPLC bill total** + account/meter split across occupied units with the exact `Total ÷ Units = Share` breakdown. |
+
+`POST /api/utilities` actions: `set_power`, `set_responsibility`, `set_modes`,
+`set_unit_modes`, `save_shared_bill`, `save_unit_reading`,
+`set_prepaid_reference`, `parse_kplc_sms`, `attach_payment_proof`,
+`dispatch_bill`, `dispatch_all`.
+
+**KPLC SMS paste — no portal scraping.** `parse_kplc_sms` parses a pasted
+KPLC monthly bill message (`src/lib/kplc-sms.ts`) and auto-fills account
+number, meter number, previous/current readings, bill total, due date and
+billing period. The **Reading sheet** tab lists each postpaid unit's saved
+KPLC account/meter with one-tap copy for `*977#` / KPLC self-service lookup
+and its previous reading; entering the current reading calculates consumption
+and the charge automatically.
+
+**Payment-proof paste (water & postpaid power only).** `attach_payment_proof`
+parses a forwarded M-Pesa confirmation SMS (`src/lib/utility-payment-proof.ts`)
+for `tx_code`, amount, destination account (KPLC `888888` + account, ELDOWAS /
+water Paybill, or the agency utility rail), payer and timestamp, verifies it
+against the billed amount (`verified_full | partial_payment | overpaid |
+amount_mismatch`), rejects duplicate `tx_code`s workspace-wide (partial unique
+index `uq_utility_payment_proof_tx`), and saves the destination account +
+M-Pesa code on the bill as proof. Prepaid units are rejected.
+
+**Instant tenant dispatch.** Once bills are saved/split, `dispatch_bill`
+builds the itemized tenant message (shared bills show the total plot bill,
+the split formula and the tenant's share; individual bills show account/meter,
+readings, units and amount, plus exact payment instructions) and
+`dispatch_all` is the batch "Send All Plot Utility Bills" launcher. Status is
+tracked per tenant per billing period in `utility_bill_dispatches`
+(`unsent` → `sent` → `resent`); each tenant row offers preview / copy /
+one-click WhatsApp send.
+
+Caretakers and office staff may set bills and readings (they read the meters);
+field agents may not. Only the owner/office can change **who** a utility is
+billed to or the metering **modes**. Setting a new month rolls the previous
+bill into arrears, so an unpaid bill is never lost. The editor is the
+"Utilities & billing" panel on **Settings → Payments & Rails**, and
+`commissionableRent` in the snapshot always equals rent — utility charges and
+their payment proofs never enter the commission base.
 
 ### Bulk paste reconciliation
 

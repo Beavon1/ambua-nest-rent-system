@@ -212,6 +212,20 @@ export const plots = pgTable(
     /** Who carries the utility bill: `tenant` | `landlord` | `agency`. */
     waterResponsibility: text("water_responsibility").notNull().default("tenant"),
     powerResponsibility: text("power_responsibility").notNull().default("tenant"),
+    /**
+     * Water metering mode for the plot: `shared_master_meter` (one master bill
+     * split across occupied units) or `individual_submeter` (per-unit meter).
+     * A unit may override this with `tenants.water_mode_override`.
+     */
+    waterMode: text("water_mode").notNull().default("individual_submeter"),
+    /**
+     * Power billing mode for the plot: `prepaid_token` (token meter recorded
+     * as a reference only — never billed), `postpaid_individual` (end-of-month
+     * KPLC bill per unit) or `postpaid_shared_split` (one KPLC bill split
+     * across occupied units). A unit may override with
+     * `tenants.power_mode_override`.
+     */
+    powerMode: text("power_mode").notNull().default("postpaid_individual"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -288,6 +302,16 @@ export const tenants = pgTable(
     powerBillingMonth: text("power_billing_month").notNull().default(""),
     powerMeterNo: text("power_meter_no").notNull().default(""),
     powerToken: text("power_token").notNull().default(""),
+    /** KPLC account number for postpaid power (per-unit reference). */
+    powerAccountNo: text("power_account_no").notNull().default(""),
+    /** Per-unit water submeter number (individual_submeter mode reference). */
+    waterMeterNo: text("water_meter_no").notNull().default(""),
+    /**
+     * Per-unit billing-mode overrides. Empty string = follow the plot's
+     * `water_mode` / `power_mode`.
+     */
+    waterModeOverride: text("water_mode_override").notNull().default(""),
+    powerModeOverride: text("power_mode_override").notNull().default(""),
     status: text("status").notNull().default("active"),
     lockoutActive: boolean("lockout_active").notNull().default(false),
     lockoutPenaltyDue: doublePrecision("lockout_penalty_due")
@@ -2367,6 +2391,229 @@ export const esignSignatures = pgTable(
   ]
 );
 
+/* ------------------------------------------------------------------------- */
+/* Utility billing v2 — metering modes, shared-bill splits, payment proofs    */
+/* and per-period dispatch tracking. All rows are agency-scoped: a shared     */
+/* master bill, a reading or an M-Pesa proof can never cross workspaces.      */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * One plot × kind × billing period capture of a *shared* bill (or the
+ * end-of-month postpaid KPLC bill before it is split). Holds the master total,
+ * optional master meter readings, the split method, the KPLC account/meter and
+ * the raw SMS the office pasted, so the exact `Total ÷ Units = Share` formula
+ * can be re-derived months later.
+ */
+export const utilityBillPeriods = pgTable(
+  "utility_bill_periods",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    plotId: text("plot_id").notNull(),
+    /** `water` | `power` */
+    kind: text("kind").notNull(),
+    /** `YYYY-MM` billing period the master bill belongs to. */
+    billingPeriod: text("billing_period").notNull(),
+    /** `shared_master_meter` | `postpaid_shared_split` */
+    mode: text("mode").notNull().default(""),
+    /** Master plot bill total the utility company charged. */
+    masterTotal: numeric("master_total", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    masterPrevReading: numeric("master_prev_reading", {
+      precision: 14,
+      scale: 3,
+      mode: "number",
+    }),
+    masterCurrReading: numeric("master_curr_reading", {
+      precision: 14,
+      scale: 3,
+      mode: "number",
+    }),
+    /** `equal` (across occupied units) | `custom` (occupant weights). */
+    splitMethod: text("split_method").notNull().default("equal"),
+    /** KPLC account / meter captured with a shared postpaid power bill. */
+    kplcAccountNo: text("kplc_account_no").notNull().default(""),
+    kplcMeterNo: text("kplc_meter_no").notNull().default(""),
+    dueDate: text("due_date").notNull().default(""),
+    /** `manual` | `sms` — how the master figures arrived. */
+    source: text("source").notNull().default("manual"),
+    /** Verbatim KPLC monthly bill SMS / notice, when pasted. */
+    rawSms: text("raw_sms").notNull().default(""),
+    createdBy: text("created_by").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_utility_bill_period").on(
+      table.agencyId,
+      table.plotId,
+      table.kind,
+      table.billingPeriod
+    ),
+    index("idx_utility_bill_periods_agency").on(table.agencyId),
+    index("idx_utility_bill_periods_plot").on(table.plotId, table.kind),
+  ]
+);
+
+/**
+ * One tenant × kind × billing period: the unit's reading (submeter /
+ * postpaid individual), its share of a split bill, the attached M-Pesa
+ * payment proof (destination account + code) and the verification status.
+ * `amount` is pass-through utility money — never commissionable.
+ */
+export const utilityUnitBills = pgTable(
+  "utility_unit_bills",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    plotId: text("plot_id").notNull(),
+    tenantId: text("tenant_id").notNull(),
+    /** `water` | `power` */
+    kind: text("kind").notNull(),
+    billingPeriod: text("billing_period").notNull(),
+    /** Effective mode for this unit (plot mode + per-unit override). */
+    mode: text("mode").notNull().default(""),
+    /** Water submeter number / KPLC meter number for the unit. */
+    meterNo: text("meter_no").notNull().default(""),
+    /** KPLC account number (postpaid power) / water account reference. */
+    accountNo: text("account_no").notNull().default(""),
+    prevReading: numeric("prev_reading", { precision: 14, scale: 3, mode: "number" }),
+    currReading: numeric("curr_reading", { precision: 14, scale: 3, mode: "number" }),
+    unitsConsumed: numeric("units_consumed", { precision: 14, scale: 3, mode: "number" })
+      .notNull()
+      .default(0),
+    ratePerUnit: numeric("rate_per_unit", { precision: 12, scale: 4, mode: "number" })
+      .notNull()
+      .default(0),
+    /** The tenant's charge: direct bill amount or computed share. */
+    amount: numeric("amount", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    /** Exact split formula shown to the tenant (`Total ÷ Units = Share`). */
+    splitFormula: text("split_formula").notNull().default(""),
+    /** Custom-split weight for this unit (equal split = 1). */
+    weight: numeric("weight", { precision: 10, scale: 3, mode: "number" })
+      .notNull()
+      .default(1),
+    dueDate: text("due_date").notNull().default(""),
+    // ---- M-Pesa payment proof (water & postpaid power only) ---------------
+    paidAmount: numeric("paid_amount", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    /** Latest M-Pesa code credited against this bill (proof on the receipt). */
+    txCode: text("tx_code").notNull().default(""),
+    /** Where the money went (e.g. `888888 / 1234567890`, ELDOWAS account). */
+    destinationAccount: text("destination_account").notNull().default(""),
+    payerName: text("payer_name").notNull().default(""),
+    paidAt: text("paid_at").notNull().default(""),
+    /** `verified_full` | `partial_payment` | `overpaid` | `amount_mismatch`. */
+    proofStatus: text("proof_status").notNull().default(""),
+    createdBy: text("created_by").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_utility_unit_bill").on(
+      table.agencyId,
+      table.tenantId,
+      table.kind,
+      table.billingPeriod
+    ),
+    index("idx_utility_unit_bills_tenant").on(table.tenantId),
+    index("idx_utility_unit_bills_plot").on(table.plotId, table.kind, table.billingPeriod),
+  ]
+);
+
+/**
+ * Append-only M-Pesa proof log for utility bills. The partial unique index on
+ * `(agency_id, tx_code)` is the duplicate-`tx_code` guard: the same
+ * confirmation can never be credited twice inside a workspace, even against
+ * two different bills.
+ */
+export const utilityPaymentProofs = pgTable(
+  "utility_payment_proofs",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    unitBillId: text("unit_bill_id").notNull(),
+    plotId: text("plot_id").notNull(),
+    tenantId: text("tenant_id").notNull(),
+    kind: text("kind").notNull(),
+    billingPeriod: text("billing_period").notNull(),
+    txCode: text("tx_code").notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    payerName: text("payer_name").notNull().default(""),
+    destinationAccount: text("destination_account").notNull().default(""),
+    paidAt: text("paid_at").notNull().default(""),
+    rawSms: text("raw_sms").notNull().default(""),
+    messageHash: text("message_hash").notNull().default(""),
+    /** Verification outcome at capture time (see ProofStatus in the lib). */
+    status: text("status").notNull().default(""),
+    createdBy: text("created_by").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_utility_payment_proof_tx").on(table.agencyId, table.txCode).where(
+      sql`${table.txCode} <> ''`
+    ),
+    uniqueIndex("uq_utility_payment_proof_hash").on(table.agencyId, table.messageHash).where(
+      sql`${table.messageHash} <> ''`
+    ),
+    index("idx_utility_payment_proofs_bill").on(table.unitBillId),
+    index("idx_utility_payment_proofs_tenant").on(table.tenantId),
+  ]
+);
+
+/**
+ * Dispatch tracking for the itemized tenant utility bill message — one row per
+ * tenant per billing period (`unsent` → `sent` → `resent`), exactly the status
+ * the "Send All Plot Utility Bills" launcher reports.
+ */
+export const utilityBillDispatches = pgTable(
+  "utility_bill_dispatches",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull().default("ambua-nest-agency"),
+    plotId: text("plot_id").notNull(),
+    tenantId: text("tenant_id").notNull(),
+    billingPeriod: text("billing_period").notNull(),
+    /** `unsent` | `sent` | `resent` */
+    status: text("status").notNull().default("unsent"),
+    channel: text("channel").notNull().default(""),
+    dispatchCount: integer("dispatch_count").notNull().default(0),
+    dispatchedAt: text("dispatched_at").notNull().default(""),
+    /** Last itemized message body, so the office can re-copy exactly what went out. */
+    messageBody: text("message_body").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_utility_dispatch").on(
+      table.agencyId,
+      table.tenantId,
+      table.billingPeriod
+    ),
+    index("idx_utility_dispatch_plot").on(table.plotId, table.billingPeriod),
+  ]
+);
+
 export type AgencyReceivingAccountRow = typeof agencyReceivingAccounts.$inferSelect;
 export type StkPushRequestRow = typeof stkPushRequests.$inferSelect;
 export type LandlordPayoutBatchRow = typeof landlordPayoutBatches.$inferSelect;
@@ -2376,3 +2623,7 @@ export type SignatureVaultRow = typeof signatureVault.$inferSelect;
 export type EsignDocumentRow = typeof esignDocuments.$inferSelect;
 export type EsignTokenRow = typeof esignTokens.$inferSelect;
 export type EsignSignatureRow = typeof esignSignatures.$inferSelect;
+export type UtilityBillPeriodRow = typeof utilityBillPeriods.$inferSelect;
+export type UtilityUnitBillRow = typeof utilityUnitBills.$inferSelect;
+export type UtilityPaymentProofRow = typeof utilityPaymentProofs.$inferSelect;
+export type UtilityBillDispatchRow = typeof utilityBillDispatches.$inferSelect;

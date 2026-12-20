@@ -17,7 +17,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-22.1";
+export const BOOTSTRAP_VERSION = "2026-12-22.2";
 
 export interface BootstrapStatus {
   version: string;
@@ -2962,6 +2962,132 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
       FOR EACH ROW EXECUTE FUNCTION ambua_enforce_house_inspection_immutability();
     `
     );
+
+    // ---------------------------------------------------------------------
+    // Utility billing v2 — metering modes, shared-bill splits, M-Pesa payment
+    // proofs and per-period dispatch tracking. Purely additive: every ALTER
+    // uses IF NOT EXISTS, every table/INDEX is replayable, and each statement
+    // runs through the savepoint wrapper above so one failure cannot poison
+    // the transaction (invariant: check:ddl).
+    // ---------------------------------------------------------------------
+    const utilityBillingDdl: string[] = [
+      // Per-plot metering modes (units may override per tenant).
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS water_mode TEXT NOT NULL DEFAULT 'individual_submeter'`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS power_mode TEXT NOT NULL DEFAULT 'postpaid_individual'`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_mode_override TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS power_mode_override TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_meter_no TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS power_account_no TEXT NOT NULL DEFAULT ''`,
+      `CREATE TABLE IF NOT EXISTS utility_bill_periods (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        plot_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        billing_period TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT '',
+        master_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+        master_prev_reading NUMERIC(14,3),
+        master_curr_reading NUMERIC(14,3),
+        split_method TEXT NOT NULL DEFAULT 'equal',
+        kplc_account_no TEXT NOT NULL DEFAULT '',
+        kplc_meter_no TEXT NOT NULL DEFAULT '',
+        due_date TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'manual',
+        raw_sms TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_utility_bill_period
+        ON utility_bill_periods(agency_id, plot_id, kind, billing_period)`,
+      `CREATE INDEX IF NOT EXISTS idx_utility_bill_periods_agency
+        ON utility_bill_periods(agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_utility_bill_periods_plot
+        ON utility_bill_periods(plot_id, kind)`,
+      `CREATE TABLE IF NOT EXISTS utility_unit_bills (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        plot_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        billing_period TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT '',
+        meter_no TEXT NOT NULL DEFAULT '',
+        account_no TEXT NOT NULL DEFAULT '',
+        prev_reading NUMERIC(14,3),
+        curr_reading NUMERIC(14,3),
+        units_consumed NUMERIC(14,3) NOT NULL DEFAULT 0,
+        rate_per_unit NUMERIC(12,4) NOT NULL DEFAULT 0,
+        amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        split_formula TEXT NOT NULL DEFAULT '',
+        weight NUMERIC(10,3) NOT NULL DEFAULT 1,
+        due_date TEXT NOT NULL DEFAULT '',
+        paid_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        tx_code TEXT NOT NULL DEFAULT '',
+        destination_account TEXT NOT NULL DEFAULT '',
+        payer_name TEXT NOT NULL DEFAULT '',
+        paid_at TEXT NOT NULL DEFAULT '',
+        proof_status TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_utility_unit_bill
+        ON utility_unit_bills(agency_id, tenant_id, kind, billing_period)`,
+      `CREATE INDEX IF NOT EXISTS idx_utility_unit_bills_tenant
+        ON utility_unit_bills(tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_utility_unit_bills_plot
+        ON utility_unit_bills(plot_id, kind, billing_period)`,
+      `CREATE TABLE IF NOT EXISTS utility_payment_proofs (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        unit_bill_id TEXT NOT NULL,
+        plot_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        billing_period TEXT NOT NULL,
+        tx_code TEXT NOT NULL,
+        amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        payer_name TEXT NOT NULL DEFAULT '',
+        destination_account TEXT NOT NULL DEFAULT '',
+        paid_at TEXT NOT NULL DEFAULT '',
+        raw_sms TEXT NOT NULL DEFAULT '',
+        message_hash TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      // Duplicate M-Pesa code guard: one confirmation, one credit, per agency.
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_utility_payment_proof_tx
+        ON utility_payment_proofs(agency_id, tx_code) WHERE tx_code <> ''`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_utility_payment_proof_hash
+        ON utility_payment_proofs(agency_id, message_hash) WHERE message_hash <> ''`,
+      `CREATE INDEX IF NOT EXISTS idx_utility_payment_proofs_bill
+        ON utility_payment_proofs(unit_bill_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_utility_payment_proofs_tenant
+        ON utility_payment_proofs(tenant_id)`,
+      `CREATE TABLE IF NOT EXISTS utility_bill_dispatches (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL DEFAULT 'ambua-nest-agency',
+        plot_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        billing_period TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'unsent',
+        channel TEXT NOT NULL DEFAULT '',
+        dispatch_count INTEGER NOT NULL DEFAULT 0,
+        dispatched_at TEXT NOT NULL DEFAULT '',
+        message_body TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_utility_dispatch
+        ON utility_bill_dispatches(agency_id, tenant_id, billing_period)`,
+      `CREATE INDEX IF NOT EXISTS idx_utility_dispatch_plot
+        ON utility_bill_dispatches(plot_id, billing_period)`,
+    ];
+    for (const statement of utilityBillingDdl) {
+      await client.query(statement);
+    }
 
     // Record which bootstrap build completed. Never fatal: the marker is a
     // diagnostic, not a functional dependency.

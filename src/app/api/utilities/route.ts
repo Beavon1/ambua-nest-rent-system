@@ -2,9 +2,10 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { plots, tenants } from "@/db/schema";
+import { plots, tenants, utilityUnitBills } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import {
+  assertPlotScope,
   forbiddenResponse,
   requireActorScope,
   requireRoles,
@@ -13,16 +14,37 @@ import {
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { staffCan } from "@/lib/staff";
 import {
+  buildTenantUtilityDispatch,
   chargeSummary,
+  attachUtilityPaymentProof,
+  isPowerBillingMode,
+  isWaterBillingMode,
+  loadPlotUtilityPeriods,
+  loadPlotUnitBills,
+  loadUtilityDispatches,
+  normalizePowerBillingMode,
+  normalizeWaterBillingMode,
   receiptBreakdown,
+  recordUtilityDispatch,
   responsibilityLabel,
+  saveSharedUtilityBill,
+  saveUnitUtilityReading,
+  setPlotUtilityModes,
   setPowerBill,
+  setPrepaidTokenReference,
+  setUnitUtilityModes,
   setUtilityResponsibility,
   tenantBillSnapshot,
   isUtilityResponsibility,
+  UTILITY_BILLING_MODE_LABELS,
   type TenantBillSnapshot,
+  type UtilityKind,
 } from "@/lib/utility-billing";
-import { getCurrentPeriod } from "@/lib/format";
+import { parseKplcBillSms, looksLikeKplcSms } from "@/lib/kplc-sms";
+import { PROOF_STATUS_LABELS, type ProofStatus } from "@/lib/utility-payment-proof";
+import { getCurrentPeriod, formatPeriodLabel } from "@/lib/format";
+import { sendWindowedWhatsApp } from "@/lib/whatsapp-delivery";
+import { writeAuditLog } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -31,24 +53,65 @@ export const dynamic = "force-dynamic";
  *
  * Utility money is deliberately kept *outside* the commission base: rent is the
  * only commissionable line, water and power are pass-through. This route is the
- * only place a power bill, a meter/token note or a billing-responsibility flag
- * can be written, so receipts, prompts and payout batches all read one source.
+ * only place a power bill, a meter/token note, a metering mode, a shared-bill
+ * split, an M-Pesa payment proof or a bill dispatch can be written, so
+ * receipts, prompts and payout batches all read one source.
  *
- * Reads: any signed-in staff member of the agency (caretakers read meters).
- * Writes: caretakers and office staff may set a **power bill** (they read the
- * meters); changing *who is responsible* for a utility is an office/owner act
- * (`approve_records`), because it changes what the tenant is billed.
+ * Reads: any signed-in staff member of the agency (caretakers read meters),
+ * scoped to plots the actor may access (`assertPlotScope`).
+ * Writes: caretakers and office staff may set bills and readings (they read
+ * the meters); changing *who is responsible* or the metering *mode* is an
+ * office/owner act (`approve_records`), because both change what tenants are
+ * billed. Prepaid-token units are reference-only everywhere.
  */
 const bodySchema = z.object({
-  action: z.enum(["set_power", "set_responsibility"]).default("set_power"),
+  action: z
+    .enum([
+      "set_power",
+      "set_responsibility",
+      "set_modes",
+      "set_unit_modes",
+      "save_shared_bill",
+      "save_unit_reading",
+      "set_prepaid_reference",
+      "parse_kplc_sms",
+      "attach_payment_proof",
+      "dispatch_bill",
+      "dispatch_all",
+    ])
+    .default("set_power"),
   tenantId: z.string().trim().max(80).optional().default(""),
   plotId: z.string().trim().max(80).optional().default(""),
   amount: z.number().finite().nonnegative().optional(),
   billingMonth: z.string().trim().max(10).optional().default(""),
+  billingPeriod: z.string().trim().max(10).optional().default(""),
   meterNo: z.string().trim().max(60).optional(),
   token: z.string().trim().max(120).optional(),
+  accountNo: z.string().trim().max(60).optional(),
   kind: z.enum(["water", "power"]).optional(),
   responsibility: z.enum(["tenant", "landlord", "agency"]).optional(),
+  // ---- metering modes ----------------------------------------------------
+  waterMode: z.string().trim().max(40).optional(),
+  powerMode: z.string().trim().max(40).optional(),
+  // ---- shared master bill ------------------------------------------------
+  masterTotal: z.number().finite().nonnegative().optional(),
+  masterPrevReading: z.number().finite().optional(),
+  masterCurrReading: z.number().finite().optional(),
+  splitMethod: z.enum(["equal", "custom"]).optional(),
+  /** JSON map of tenantId → weight for the custom split. */
+  weightsJson: z.string().max(6000).optional(),
+  // ---- per-unit reading --------------------------------------------------
+  prevReading: z.number().finite().optional(),
+  currReading: z.number().finite().optional(),
+  ratePerUnit: z.number().finite().nonnegative().optional(),
+  // ---- shared: due date + raw KPLC/water SMS -----------------------------
+  dueDate: z.string().trim().max(20).optional(),
+  rawSms: z.string().trim().max(4000).optional(),
+  // ---- payment proof -----------------------------------------------------
+  expectedAmount: z.number().finite().nonnegative().optional(),
+  // ---- dispatch ----------------------------------------------------------
+  /** true = send via WhatsApp; false/absent = build + return for copy. */
+  send: z.boolean().optional(),
 });
 
 function snapshotPayload(snapshot: TenantBillSnapshot) {
@@ -63,6 +126,33 @@ function snapshotPayload(snapshot: TenantBillSnapshot) {
       responsibilityLabel: responsibilityLabel(snapshot.power.responsibility),
     },
   };
+}
+
+function proofStatusLabel(status: string): string {
+  return (PROOF_STATUS_LABELS as Record<string, string>)[status] ?? status;
+}
+
+function parseWeights(raw: string | undefined): Record<string, number> | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const weights: Record<string, number> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      const numeric = Number(value);
+      if (Number.isFinite(numeric) && numeric >= 0) weights[key] = numeric;
+    }
+    return weights;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The Utility template used outside the 24-hour window (env-overridable). */
+function utilityTemplateName(): string {
+  return (
+    process.env.WHATSAPP_TEMPLATE_UTILITY_BILL?.trim() || "water_bill_reminder"
+  );
 }
 
 export async function GET(request: NextRequest) {
@@ -95,10 +185,47 @@ export async function GET(request: NextRequest) {
             { status: 404 }
           );
         }
+        // Role isolation: a caretaker/landlord only sees their own plots.
+        const [plot] = await db
+          .select()
+          .from(plots)
+          .where(and(eq(plots.id, snapshot.plotId), eq(plots.agencyId, actor.agencyId)))
+          .limit(1);
+        if (!plot) {
+          return Response.json(
+            { error: "Plot not found in this agency.", code: "NOT_FOUND" },
+            { status: 404 }
+          );
+        }
+        const scopeErr = assertPlotScope(actor, plot, "view utility bills");
+        if (scopeErr) return scopeErr;
+
+        const [unitBills, dispatches] = await Promise.all([
+          db
+            .select()
+            .from(utilityUnitBills)
+            .where(
+              and(
+                eq(utilityUnitBills.agencyId, actor.agencyId),
+                eq(utilityUnitBills.tenantId, tenantId),
+                eq(utilityUnitBills.billingPeriod, billingPeriod)
+              )
+            ),
+          loadUtilityDispatches({
+            agencyId: actor.agencyId,
+            tenantIds: [tenantId],
+            billingPeriod,
+          }),
+        ]);
+
         return Response.json(
           {
             snapshot: snapshotPayload(snapshot),
+            unitBills,
+            dispatch: dispatches[0] ?? null,
             canSetBills: actor.role !== "landlord",
+            canSetModes:
+              actor.role === "admin" && staffCan(actor, "approve_records"),
             canSetResponsibility:
               actor.role === "admin" && staffCan(actor, "approve_records"),
           },
@@ -116,19 +243,41 @@ export async function GET(request: NextRequest) {
         );
       }
 
+      // Plot first: the scope check must run before any unit data leaves.
+      const [plot] = await db
+        .select()
+        .from(plots)
+        .where(and(eq(plots.id, plotId), eq(plots.agencyId, actor.agencyId)))
+        .limit(1);
+      if (!plot) {
+        return Response.json(
+          { error: "Plot not found in this agency.", code: "NOT_FOUND" },
+          { status: 404 }
+        );
+      }
+      const scopeErr = assertPlotScope(actor, plot, "view utility bills");
+      if (scopeErr) return scopeErr;
+
       // Plot view: every unit with its power/water picture, for the bill editor.
       const rows = await db
         .select({
           id: tenants.id,
           fullName: tenants.fullName,
           unitNumber: tenants.unitNumber,
+          phone: tenants.phone,
           currentPowerBill: tenants.currentPowerBill,
           powerArrears: tenants.powerArrears,
           powerBillingMonth: tenants.powerBillingMonth,
           powerMeterNo: tenants.powerMeterNo,
           powerToken: tenants.powerToken,
+          powerAccountNo: tenants.powerAccountNo,
           currentWaterBill: tenants.currentWaterBill,
           waterArrears: tenants.waterArrears,
+          waterBillingMonth: tenants.waterBillingMonth,
+          waterAccountNo: tenants.waterAccountNo,
+          waterMeterNo: tenants.waterMeterNo,
+          waterModeOverride: tenants.waterModeOverride,
+          powerModeOverride: tenants.powerModeOverride,
         })
         .from(tenants)
         .where(
@@ -140,23 +289,15 @@ export async function GET(request: NextRequest) {
         )
         .orderBy(asc(tenants.unitNumber));
 
-      const [plot] = await db
-        .select({
-          id: plots.id,
-          name: plots.name,
-          waterResponsibility: plots.waterResponsibility,
-          powerResponsibility: plots.powerResponsibility,
-        })
-        .from(plots)
-        .where(and(eq(plots.id, plotId), eq(plots.agencyId, actor.agencyId)))
-        .limit(1);
-
-      if (!plot) {
-        return Response.json(
-          { error: "Plot not found in this agency.", code: "NOT_FOUND" },
-          { status: 404 }
-        );
-      }
+      const [periods, unitBills, dispatches] = await Promise.all([
+        loadPlotUtilityPeriods({ agencyId: actor.agencyId, plotId, billingPeriod }),
+        loadPlotUnitBills({ agencyId: actor.agencyId, plotId, billingPeriod }),
+        loadUtilityDispatches({
+          agencyId: actor.agencyId,
+          tenantIds: rows.map((row) => row.id),
+          billingPeriod,
+        }),
+      ]);
 
       const bills = await Promise.all(
         rows.map((row) =>
@@ -167,6 +308,43 @@ export async function GET(request: NextRequest) {
           })
         )
       );
+      const unitBillByKey = new Map(
+        unitBills.map((row) => [`${row.tenantId}:${row.kind}`, row])
+      );
+      const dispatchByTenant = new Map(dispatches.map((row) => [row.tenantId, row]));
+
+      const units = bills
+        .filter((bill): bill is TenantBillSnapshot => Boolean(bill))
+        .map((snapshot) => {
+          const row = rows.find((r) => r.id === snapshot.tenantId);
+          const waterBill = unitBillByKey.get(`${snapshot.tenantId}:water`) ?? null;
+          const powerBill = unitBillByKey.get(`${snapshot.tenantId}:power`) ?? null;
+          const dispatch = dispatchByTenant.get(snapshot.tenantId) ?? null;
+          return {
+            ...snapshotPayload(snapshot),
+            phone: row?.phone ?? "",
+            water: {
+              ...snapshotPayload(snapshot).water,
+              meterOverride: row?.waterMeterNo ?? "",
+              accountOverride: row?.waterAccountNo ?? "",
+              modeOverride: row?.waterModeOverride ?? "",
+              unitBill: waterBill,
+            },
+            power: {
+              ...snapshotPayload(snapshot).power,
+              accountNo: row?.powerAccountNo ?? "",
+              modeOverride: row?.powerModeOverride ?? "",
+              unitBill: powerBill,
+            },
+            dispatch: dispatch
+              ? {
+                  status: dispatch.status,
+                  dispatchCount: dispatch.dispatchCount,
+                  dispatchedAt: dispatch.dispatchedAt,
+                }
+              : { status: "unsent", dispatchCount: 0, dispatchedAt: "" },
+          };
+        });
 
       return Response.json(
         {
@@ -175,10 +353,19 @@ export async function GET(request: NextRequest) {
             name: plot.name,
             waterResponsibility: plot.waterResponsibility || "",
             powerResponsibility: plot.powerResponsibility || "",
+            waterMode: normalizeWaterBillingMode(plot.waterMode),
+            powerMode: normalizePowerBillingMode(plot.powerMode),
+            waterPaybillBusinessNo: plot.waterPaybillBusinessNo || "",
+            waterPaybillAccountNo: plot.waterPaybillAccountNo || "",
           },
-          units: bills.filter(Boolean).map((snapshot) => snapshotPayload(snapshot!)),
+          periods: { water: periods.water, power: periods.power },
+          units,
           billingPeriod,
+          billingPeriodLabel: formatPeriodLabel(billingPeriod),
+          modeLabels: UTILITY_BILLING_MODE_LABELS,
           canSetBills: actor.role !== "landlord",
+          canSetModes:
+            actor.role === "admin" && staffCan(actor, "approve_records"),
           canSetResponsibility:
             actor.role === "admin" && staffCan(actor, "approve_records"),
         },
@@ -189,6 +376,57 @@ export async function GET(request: NextRequest) {
     console.error("[GET /api/utilities] Error:", error);
     return Response.json({ error: "Failed to load utility bills" }, { status: 500 });
   }
+}
+
+/** Loads a tenant (agency-scoped) and enforces the actor's plot scope. */
+async function scopedTenant(
+  actor: Awaited<ReturnType<typeof resolveActorContext>>,
+  tenantId: string
+): Promise<
+  | { response: Response }
+  | { tenant: typeof tenants.$inferSelect; plot: typeof plots.$inferSelect }
+> {
+  const [row] = await db
+    .select({ tenant: tenants, plot: plots })
+    .from(tenants)
+    .innerJoin(plots, eq(plots.id, tenants.plotId))
+    .where(and(eq(tenants.id, tenantId), eq(tenants.agencyId, actor.agencyId)))
+    .limit(1);
+  if (!row) {
+    return {
+      response: Response.json(
+        { error: "Tenant not found in this agency.", code: "NOT_FOUND" },
+        { status: 404 }
+      ),
+    };
+  }
+  const scopeErr = assertPlotScope(actor, row.plot, "edit utility bills");
+  if (scopeErr) return { response: scopeErr };
+  return row;
+}
+
+/** Loads a plot (agency-scoped) and enforces the actor's plot scope. */
+async function scopedPlot(
+  actor: Awaited<ReturnType<typeof resolveActorContext>>,
+  plotId: string,
+  actionLabel: string
+): Promise<{ response: Response } | { plot: typeof plots.$inferSelect }> {
+  const [plot] = await db
+    .select()
+    .from(plots)
+    .where(and(eq(plots.id, plotId), eq(plots.agencyId, actor.agencyId)))
+    .limit(1);
+  if (!plot) {
+    return {
+      response: Response.json(
+        { error: "Plot not found in this agency.", code: "NOT_FOUND" },
+        { status: 404 }
+      ),
+    };
+  }
+  const scopeErr = assertPlotScope(actor, plot, actionLabel);
+  if (scopeErr) return { response: scopeErr };
+  return { plot };
 }
 
 export async function POST(request: NextRequest) {
@@ -222,6 +460,28 @@ export async function POST(request: NextRequest) {
     }
     const input = parsed.data;
 
+    // Stateless parse helper: the KPLC SMS never leaves the browser unlogged —
+    // it is parsed here so the UI can auto-fill, nothing is written.
+    if (input.action === "parse_kplc_sms") {
+      const raw = (input.rawSms ?? "").trim();
+      if (!raw) {
+        return Response.json(
+          { error: "Paste a KPLC monthly bill SMS first.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+      const parsedKplc = parseKplcBillSms(raw);
+      const anyFound = Object.values(parsedKplc.found).some(Boolean);
+      return Response.json({
+        ok: true,
+        looksLikeKplc: looksLikeKplcSms(raw),
+        parsed: parsedKplc,
+        warning: anyFound
+          ? null
+          : "No KPLC fields were recognised — fill the form manually.",
+      });
+    }
+
     if (input.action === "set_responsibility") {
       // Changing who pays a utility changes what every tenant is billed, so it
       // stays with the office/owner.
@@ -246,6 +506,9 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const plotCheck = await scopedPlot(actor, input.plotId, "change utility responsibility");
+      if ("response" in plotCheck) return plotCheck.response;
+
       const result = await withDatabaseReady(() =>
         setUtilityResponsibility({
           agencyId: actor.agencyId,
@@ -264,6 +527,460 @@ export async function POST(request: NextRequest) {
       return Response.json({ ok: true, action: "set_responsibility" });
     }
 
+    if (input.action === "set_modes") {
+      // The metering mode decides HOW every unit is billed — owner/office only.
+      if (actor.role !== "admin" || !staffCan(actor, "approve_records")) {
+        return forbiddenResponse(
+          "Only the agency owner or office can change utility metering modes."
+        );
+      }
+      if (!input.plotId) {
+        return Response.json(
+          { error: "plotId is required.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+      if (
+        (input.waterMode !== undefined && !isWaterBillingMode(input.waterMode)) ||
+        (input.powerMode !== undefined && !isPowerBillingMode(input.powerMode))
+      ) {
+        return Response.json(
+          { error: "Unknown metering mode.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+
+      const plotCheck = await scopedPlot(actor, input.plotId, "change metering modes");
+      if ("response" in plotCheck) return plotCheck.response;
+
+      const result = await withDatabaseReady(() =>
+        setPlotUtilityModes({
+          agencyId: actor.agencyId,
+          plotId: input.plotId,
+          waterMode: input.waterMode,
+          powerMode: input.powerMode,
+          actorName: actor.actorName,
+          actorRole: actor.role,
+        })
+      );
+      if (!result.ok) {
+        return Response.json(
+          { error: result.error ?? "Failed to update modes", code: "FAILED" },
+          { status: 400 }
+        );
+      }
+      return Response.json({ ok: true, action: "set_modes", plot: result.plot });
+    }
+
+    if (input.action === "set_unit_modes") {
+      // Per-unit override of the metering mode — owner/office only, same gate
+      // as the plot-level mode because it changes what that tenant is billed.
+      if (actor.role !== "admin" || !staffCan(actor, "approve_records")) {
+        return forbiddenResponse(
+          "Only the agency owner or office can change utility metering modes."
+        );
+      }
+      if (!input.tenantId) {
+        return Response.json(
+          { error: "tenantId is required.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+      if (
+        input.waterMode !== undefined &&
+        input.waterMode !== "" &&
+        !isWaterBillingMode(input.waterMode)
+      ) {
+        return Response.json(
+          { error: "Unknown water mode.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+      if (
+        input.powerMode !== undefined &&
+        input.powerMode !== "" &&
+        !isPowerBillingMode(input.powerMode)
+      ) {
+        return Response.json(
+          { error: "Unknown power mode.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+
+      const tenantCheck = await scopedTenant(actor, input.tenantId);
+      if ("response" in tenantCheck) return tenantCheck.response;
+
+      const result = await withDatabaseReady(() =>
+        setUnitUtilityModes({
+          agencyId: actor.agencyId,
+          tenantId: input.tenantId,
+          waterMode: input.waterMode,
+          powerMode: input.powerMode,
+          actorName: actor.actorName,
+          actorRole: actor.role,
+        })
+      );
+      if (!result.ok) {
+        return Response.json(
+          { error: result.error ?? "Failed to update the unit mode", code: "FAILED" },
+          { status: 400 }
+        );
+      }
+      return Response.json({ ok: true, action: "set_unit_modes" });
+    }
+
+    if (input.action === "save_shared_bill") {
+      if (!input.plotId || !input.kind) {
+        return Response.json(
+          { error: "plotId and kind (water|power) are required.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+      if (input.masterTotal === undefined || input.masterTotal <= 0) {
+        return Response.json(
+          { error: "masterTotal (the bill that arrived) is required.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+
+      const plotCheck = await scopedPlot(actor, input.plotId, "capture a shared utility bill");
+      if ("response" in plotCheck) return plotCheck.response;
+
+      const result = await withDatabaseReady(() =>
+        saveSharedUtilityBill({
+          agencyId: actor.agencyId,
+          plotId: input.plotId,
+          kind: input.kind as UtilityKind,
+          billingPeriod: input.billingPeriod || input.billingMonth || getCurrentPeriod(),
+          masterTotal: input.masterTotal!,
+          masterPrevReading: input.masterPrevReading ?? null,
+          masterCurrReading: input.masterCurrReading ?? null,
+          splitMethod: input.splitMethod,
+          weights: parseWeights(input.weightsJson),
+          kplcAccountNo: input.accountNo,
+          kplcMeterNo: input.meterNo,
+          dueDate: input.dueDate,
+          rawSms: input.rawSms,
+          source: input.rawSms ? "sms" : "manual",
+          actorName: actor.actorName,
+          actorRole: actor.role,
+        })
+      );
+      if (!result.ok) {
+        return Response.json(
+          { error: result.error ?? "Failed to save the shared bill", code: "FAILED" },
+          { status: 400 }
+        );
+      }
+      return Response.json({
+        ok: true,
+        action: "save_shared_bill",
+        period: result.period,
+        shares: result.shares,
+        formula: result.formula,
+      });
+    }
+
+    if (input.action === "save_unit_reading") {
+      if (!input.tenantId || !input.kind) {
+        return Response.json(
+          { error: "tenantId and kind (water|power) are required.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+      const tenantCheck = await scopedTenant(actor, input.tenantId);
+      if ("response" in tenantCheck) return tenantCheck.response;
+
+      const result = await withDatabaseReady(() =>
+        saveUnitUtilityReading({
+          agencyId: actor.agencyId,
+          tenantId: input.tenantId,
+          kind: input.kind as UtilityKind,
+          billingPeriod: input.billingPeriod || input.billingMonth || getCurrentPeriod(),
+          prevReading: input.prevReading ?? null,
+          currReading: input.currReading ?? null,
+          ratePerUnit: input.ratePerUnit,
+          amount: input.amount,
+          meterNo: input.meterNo,
+          accountNo: input.accountNo,
+          dueDate: input.dueDate,
+          actorName: actor.actorName,
+          actorRole: actor.role,
+        })
+      );
+      if (!result.ok) {
+        return Response.json(
+          { error: result.error ?? "Failed to save the reading", code: "FAILED" },
+          { status: 400 }
+        );
+      }
+      return Response.json({
+        ok: true,
+        action: "save_unit_reading",
+        unitBill: result.unitBill,
+        snapshot: result.snapshot ? snapshotPayload(result.snapshot) : null,
+      });
+    }
+
+    if (input.action === "set_prepaid_reference") {
+      if (!input.tenantId) {
+        return Response.json(
+          { error: "tenantId is required.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+      const tenantCheck = await scopedTenant(actor, input.tenantId);
+      if ("response" in tenantCheck) return tenantCheck.response;
+
+      const result = await withDatabaseReady(() =>
+        setPrepaidTokenReference({
+          agencyId: actor.agencyId,
+          tenantId: input.tenantId,
+          meterNo: input.meterNo ?? "",
+          actorName: actor.actorName,
+          actorRole: actor.role,
+        })
+      );
+      if (!result.ok) {
+        return Response.json(
+          { error: result.error ?? "Failed to save the reference", code: "FAILED" },
+          { status: 400 }
+        );
+      }
+      return Response.json({ ok: true, action: "set_prepaid_reference" });
+    }
+
+    if (input.action === "attach_payment_proof") {
+      if (!input.tenantId || !input.kind || !input.rawSms) {
+        return Response.json(
+          {
+            error: "tenantId, kind (water|power) and the pasted M-Pesa SMS are required.",
+            code: "INVALID_INPUT",
+          },
+          { status: 400 }
+        );
+      }
+      const tenantCheck = await scopedTenant(actor, input.tenantId);
+      if ("response" in tenantCheck) return tenantCheck.response;
+
+      const result = await withDatabaseReady(() =>
+        attachUtilityPaymentProof({
+          agencyId: actor.agencyId,
+          tenantId: input.tenantId,
+          kind: input.kind as UtilityKind,
+          billingPeriod: input.billingPeriod || input.billingMonth || getCurrentPeriod(),
+          rawSms: input.rawSms!,
+          expectedAmount: input.expectedAmount ?? null,
+          actorName: actor.actorName,
+          actorRole: actor.role,
+        })
+      );
+
+      if (!result.ok) {
+        const status = result.status as ProofStatus | undefined;
+        return Response.json(
+          {
+            error: result.error ?? "Failed to attach the payment proof",
+            code: result.code ?? "FAILED",
+            status: status ?? null,
+            statusLabel: status ? proofStatusLabel(status) : null,
+          },
+          { status: result.code === "DUPLICATE" ? 409 : 400 }
+        );
+      }
+
+      return Response.json({
+        ok: true,
+        action: "attach_payment_proof",
+        status: result.status,
+        statusLabel: proofStatusLabel(result.status ?? "verified_full"),
+        unitBill: result.unitBill,
+      });
+    }
+
+    // ---- dispatch ---------------------------------------------------------
+    if (input.action === "dispatch_bill" || input.action === "dispatch_all") {
+      const billingPeriod =
+        input.billingPeriod || input.billingMonth || getCurrentPeriod();
+      const shouldSend = input.send === true;
+
+      let targets: (typeof tenants.$inferSelect)[] = [];
+      let plotForAudit = "";
+
+      if (input.action === "dispatch_bill") {
+        if (!input.tenantId) {
+          return Response.json(
+            { error: "tenantId is required.", code: "INVALID_INPUT" },
+            { status: 400 }
+          );
+        }
+        const tenantCheck = await scopedTenant(actor, input.tenantId);
+        if ("response" in tenantCheck) return tenantCheck.response;
+        targets = [tenantCheck.tenant];
+        plotForAudit = tenantCheck.tenant.plotId;
+      } else {
+        if (!input.plotId) {
+          return Response.json(
+            { error: "plotId is required for a batch dispatch.", code: "INVALID_INPUT" },
+            { status: 400 }
+          );
+        }
+        const plotCheck = await scopedPlot(actor, input.plotId, "send utility bills");
+        if ("response" in plotCheck) return plotCheck.response;
+        plotForAudit = input.plotId;
+        targets = await db
+          .select()
+          .from(tenants)
+          .where(
+            and(
+              eq(tenants.agencyId, actor.agencyId),
+              eq(tenants.plotId, input.plotId),
+              eq(tenants.status, "active")
+            )
+          )
+          .orderBy(asc(tenants.unitNumber));
+      }
+
+      const results: Array<{
+        tenantId: string;
+        tenantName: string;
+        unitNumber: string;
+        ok: boolean;
+        delivery: "sent" | "queued" | "failed" | "copied" | "skipped";
+        error: string;
+        message: string;
+        waLinkTo: string;
+        status: string;
+        totalDue: number;
+      }> = [];
+
+      for (const tenant of targets) {
+        const built = await buildTenantUtilityDispatch({
+          agencyId: actor.agencyId,
+          tenantId: tenant.id,
+          billingPeriod,
+        });
+        if (!built.ok || !built.dispatch) {
+          results.push({
+            tenantId: tenant.id,
+            tenantName: tenant.fullName,
+            unitNumber: tenant.unitNumber,
+            ok: false,
+            delivery: "skipped",
+            error: built.error ?? "Nothing to send.",
+            message: "",
+            waLinkTo: "",
+            status: "unsent",
+            totalDue: 0,
+          });
+          continue;
+        }
+
+        let delivery: "sent" | "queued" | "failed" | "copied" = "copied";
+        let error = "";
+        let waLinkTo = "";
+
+        if (shouldSend) {
+          const windowed = await sendWindowedWhatsApp({
+            agencyId: actor.agencyId,
+            to: tenant.phone,
+            body: built.dispatch.message,
+            template: {
+              name: utilityTemplateName(),
+              language: "en",
+              parameters: built.dispatch.templateParameters,
+            },
+            relatedType: "reminder",
+            relatedId: tenant.id,
+          });
+          delivery =
+            windowed.status === "sent"
+              ? "sent"
+              : windowed.status === "queued"
+                ? "queued"
+                : "failed";
+          error = windowed.error;
+          waLinkTo = windowed.waLinkTo;
+          if (delivery === "failed" && !waLinkTo) {
+            // Nothing reached the tenant and there is no manual fallback —
+            // keep the status honest instead of marking it dispatched.
+            results.push({
+              tenantId: tenant.id,
+              tenantName: tenant.fullName,
+              unitNumber: tenant.unitNumber,
+              ok: false,
+              delivery: "failed",
+              error: error || "WhatsApp delivery failed.",
+              message: built.dispatch.message,
+              waLinkTo: "",
+              status: "unsent",
+              totalDue: built.dispatch.totalDue,
+            });
+            continue;
+          }
+        }
+
+        const delivered = delivery === "sent" || delivery === "queued";
+        const row = await recordUtilityDispatch({
+          agencyId: actor.agencyId,
+          plotId: tenant.plotId,
+          tenantId: tenant.id,
+          billingPeriod,
+          channel: shouldSend ? "whatsapp" : "copy",
+          messageBody: built.dispatch.message,
+          delivered,
+        });
+
+        results.push({
+          tenantId: tenant.id,
+          tenantName: tenant.fullName,
+          unitNumber: tenant.unitNumber,
+          ok: true,
+          delivery,
+          error,
+          message: built.dispatch.message,
+          waLinkTo,
+          status: row?.status ?? "unsent",
+          totalDue: built.dispatch.totalDue,
+        });
+      }
+
+      const summary = {
+        total: results.length,
+        sent: results.filter((row) => row.delivery === "sent").length,
+        queued: results.filter((row) => row.delivery === "queued").length,
+        copied: results.filter((row) => row.delivery === "copied").length,
+        failed: results.filter((row) => row.delivery === "failed").length,
+        skipped: results.filter((row) => row.delivery === "skipped").length,
+      };
+
+      // writeAuditLog never throws — a trail failure must not break dispatch.
+      await writeAuditLog({
+        agencyId: actor.agencyId,
+        actorRole: actor.role,
+        actorName: actor.actorName,
+        action:
+          input.action === "dispatch_all"
+            ? "utility.bills_dispatched_bulk"
+            : "utility.bill_dispatched",
+        entityType: "plot",
+        entityId: plotForAudit,
+        summary:
+          input.action === "dispatch_all"
+            ? `Utility bill dispatch for ${billingPeriod}: ${summary.total} tenant(s) — ${summary.sent} sent, ${summary.queued} queued, ${summary.copied} copied, ${summary.failed} failed, ${summary.skipped} skipped.`
+            : `Utility bill for ${results[0]?.tenantName ?? "tenant"} (${billingPeriod}) ${shouldSend ? "sent" : "prepared for copy"} — ${results[0]?.totalDue ?? 0} KES due.`,
+        metadata: { billingPeriod, shouldSend, summary },
+      });
+
+      return Response.json({
+        ok: true,
+        action: input.action,
+        billingPeriod,
+        results,
+        summary,
+      });
+    }
+
     // set_power
     if (!input.tenantId || input.amount === undefined) {
       return Response.json(
@@ -274,6 +991,9 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    const tenantCheck = await scopedTenant(actor, input.tenantId);
+    if ("response" in tenantCheck) return tenantCheck.response;
 
     const result = await withDatabaseReady(() =>
       setPowerBill({
@@ -306,3 +1026,5 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "Failed to save the utility bill" }, { status: 500 });
   }
 }
+
+

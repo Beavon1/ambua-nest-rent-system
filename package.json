@@ -8,6 +8,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "check:ddl": "node scripts/check-ddl-idempotency.mjs",
+    "verify:rls": "tsx scripts/verify-rls.ts",
     "verify:bootstrap": "tsx scripts/verify-bootstrap.ts"
   },
   "dependencies": {

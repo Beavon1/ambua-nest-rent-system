@@ -839,3 +839,15 @@ tables must still work) and prints `RESULT: PASS`.
 
 Details and a no-production verification recipe: `drizzle/README.md →
 "Bootstrap transaction safety"`.
+
+## Android TWA packaging
+
+The app exposes `/manifest.webmanifest`, maskable icons under `/icons/`, and an online-only service worker (`/sw.js`). The worker never stores application pages or API responses; only the generic `offline.html` connectivity notice is cached. The root URL remains the TWA start URL and redirects authenticated sessions to the portal resolved from their server-side role. Existing portal and API authorization remains authoritative.
+
+Configure these deployment variables when publishing an Android package:
+
+- `ANDROID_TWA_PACKAGE_NAME` — exact Android application ID.
+- `ANDROID_TWA_SHA256_FINGERPRINT` — signing certificate SHA-256 fingerprint used by `/.well-known/assetlinks.json`.
+- `NEXT_PUBLIC_ANDROID_APK_URL` — public HTTPS URL for the APK download link on `/download`.
+
+The Digital Asset Links endpoint returns `503` until both signing values are configured, avoiding an invalid association file. Update the fingerprint when the APK signing certificate changes.

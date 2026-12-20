@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { loadPortalContext, portalPathForRole } from "@/lib/portal-server";
 import {
   ArrowRight,
   BadgeCheck,
@@ -25,12 +27,10 @@ import { CAPABILITY_STRIP, PLANS, PLATFORM_TRIAL_NOTE, TRIAL_DAYS, TRIAL_HEADLIN
 /**
  * Public marketing entry point.
  *
- * Fully server-rendered and statically revalidated so the page is fast for
- * first-time visitors (and crawlable without JavaScript). Nothing here reads the
- * database or the session: the only interactive elements are ordinary links to
- * `/signup` and `/login`.
+ * Server-rendered public marketing entry. Signed-out visitors see the landing
+ * page; signed-in visitors are sent to the portal selected from their session.
  */
-export const revalidate = 3600;
+export const dynamic = "force-dynamic";
 
 const SITE_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://ambua-nest-rent-system.onrender.com").replace(/\/+$/, "");
 
@@ -151,7 +151,13 @@ const logo = (
   </span>
 );
 
-export default function LandingPage() {
+export default async function LandingPage() {
+  // The public landing page remains available to signed-out visitors. In an
+  // installed TWA (and on the web), authenticated users enter their own
+  // session-derived portal; authorization remains enforced by each destination.
+  const context = await loadPortalContext().catch(() => null);
+  if (context) redirect(portalPathForRole(context.session.role));
+
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",

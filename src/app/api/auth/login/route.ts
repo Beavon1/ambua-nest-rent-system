@@ -12,7 +12,14 @@ import {
   withSessionCookie,
 } from "@/lib/session";
 import { recordAuthEvent } from "@/lib/auth-audit";
-import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/rate-limit";
+import {
+  checkFailureRateLimit,
+  checkRateLimit,
+  clearRateLimitFailures,
+  clientIpFromRequest,
+  rateLimitResponse,
+  recordRateLimitFailure,
+} from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -50,13 +57,29 @@ export async function POST(request: NextRequest) {
   const ip = clientIpFromRequest(request);
   const userAgent = request.headers.get("user-agent") ?? "";
 
-  const limit = checkRateLimit({
+  const failLimit = checkFailureRateLimit({
     key: "auth-login",
     identity: ip,
-    limit: 8,
+    limit: 10,
+    windowMs: 15 * 60 * 1000,
+  });
+  if (!failLimit.ok) {
+    await recordAuthEvent({
+      event: "login_failed",
+      outcome: "denied",
+      detail: "Rate limited (failed access-code attempts)",
+      ip,
+      userAgent,
+    });
+    return rateLimitResponse(failLimit.retryAfterMs);
+  }
+  const reqLimit = checkRateLimit({
+    key: "auth-login-req",
+    identity: ip,
+    limit: 30,
     windowMs: 5 * 60 * 1000,
   });
-  if (!limit.ok) {
+  if (!reqLimit.ok) {
     await recordAuthEvent({
       event: "login_failed",
       outcome: "denied",
@@ -64,7 +87,7 @@ export async function POST(request: NextRequest) {
       ip,
       userAgent,
     });
-    return rateLimitResponse(limit.retryAfterMs);
+    return rateLimitResponse(reqLimit.retryAfterMs);
   }
 
   try {
@@ -100,6 +123,11 @@ export async function POST(request: NextRequest) {
     });
 
     if (!result) {
+      recordRateLimitFailure({
+        key: "auth-login",
+        identity: ip,
+        windowMs: 15 * 60 * 1000,
+      });
       await recordAuthEvent({
         event: "login_failed",
         outcome: "failure",
@@ -117,6 +145,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    clearRateLimitFailures("auth-login", ip);
     const scopeLabel = describeScope(result.session);
     await recordAuthEvent({
       agencyId: result.session.agencyId,

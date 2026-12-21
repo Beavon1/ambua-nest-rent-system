@@ -7,7 +7,7 @@ import { z } from "zod";
 import crypto from "crypto";
 import { addDaysToISO, getTodayISO } from "@/lib/format";
 import { requireRoles, resolveActorContext } from "@/lib/rbac";
-import { requireWriteAccess } from "@/lib/tenant-guard";
+import { requirePlatformOwner, requireWriteAccess } from "@/lib/tenant-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +29,8 @@ export async function GET(request: NextRequest) {
     const actor = await withDatabaseReady(() => resolveActorContext(request));
     const denied = requireRoles(actor, ["admin"], "list agency workspaces");
     if (denied) return denied;
+    const ownerDenied = await requirePlatformOwner(actor);
+    if (ownerDenied) return ownerDenied;
 
     const rows = await withDatabaseReady(() =>
       db
@@ -36,7 +38,11 @@ export async function GET(request: NextRequest) {
         .from(agencies)
         .orderBy(desc(agencies.isPrimary), asc(agencies.createdAt))
     );
-    return Response.json({ workspaces: rows });
+    const workspaces = rows.map(({ passwordHash: _omitted, ...safe }) => {
+      void _omitted;
+      return safe;
+    });
+    return Response.json({ workspaces }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("[GET /api/workspaces] Error:", error);
     return Response.json(
@@ -54,6 +60,8 @@ export async function POST(request: NextRequest) {
     );
     const denied = requireRoles(actor, ["admin"], "create agency workspaces");
     if (denied) return denied;
+    const ownerDenied = await requirePlatformOwner(actor);
+    if (ownerDenied) return ownerDenied;
 
     const subscriptionDenied = await requireWriteAccess(actor);
     if (subscriptionDenied) return subscriptionDenied;

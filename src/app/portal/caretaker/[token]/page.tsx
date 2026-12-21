@@ -1,10 +1,17 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { headers } from "next/headers";
 import {
+  PORTAL_FAIL_LIMIT,
+  PORTAL_FAIL_WINDOW_MS,
   buildPortalPayload,
   resolvePortalLink,
   touchPortalLink,
 } from "@/lib/portal-link-server";
+import {
+  checkFailureRateLimit,
+  recordRateLimitFailure,
+} from "@/lib/rate-limit";
 import { PortalTokenWorkspace } from "@/components/PortalTokenWorkspace";
 
 export const dynamic = "force-dynamic";
@@ -21,10 +28,40 @@ export default async function CaretakerTokenPortalPage({
   params: Promise<{ token: string }>;
 }) {
   const { token } = await params;
+  const hdrs = await headers();
+  const forwarded = hdrs.get("x-forwarded-for");
+  const ip =
+    (forwarded ? forwarded.split(",")[0]?.trim() : "") ||
+    hdrs.get("x-real-ip")?.trim() ||
+    "unknown";
+
+  const failGate = checkFailureRateLimit({
+    key: "portal-token",
+    identity: ip,
+    limit: PORTAL_FAIL_LIMIT,
+    windowMs: PORTAL_FAIL_WINDOW_MS,
+  });
+  if (!failGate.ok) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+        <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-xl">
+          <p className="text-sm font-extrabold text-slate-900">Too many attempts</p>
+          <p className="mt-1 text-[12px] leading-relaxed text-slate-600">
+            Please wait a few minutes before trying this portal link again.
+          </p>
+        </div>
+      </main>
+    );
+  }
 
   const resolved = await resolvePortalLink(token).catch(() => null);
 
   if (!resolved || !resolved.ok) {
+    recordRateLimitFailure({
+      key: "portal-token",
+      identity: ip,
+      windowMs: PORTAL_FAIL_WINDOW_MS,
+    });
     const message =
       resolved && !resolved.ok
         ? resolved.error
@@ -52,18 +89,24 @@ export default async function CaretakerTokenPortalPage({
   }
 
   if (resolved.value.role !== "caretaker") {
+    const label =
+      resolved.value.role === "tenant" ? "tenant" : "landlord";
+    const target =
+      resolved.value.role === "tenant"
+        ? `/portal/tenant/${encodeURIComponent(token)}`
+        : `/portal/landlord/${encodeURIComponent(token)}`;
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
         <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-xl">
-          <p className="text-sm font-extrabold text-slate-900">This is a landlord link</p>
+          <p className="text-sm font-extrabold text-slate-900">This is a {label} link</p>
           <p className="mt-1 text-[12px] leading-relaxed text-slate-600">
-            Open the landlord portal with this link instead.
+            Open the {label} portal with this link instead.
           </p>
           <Link
-            href={`/portal/landlord/${encodeURIComponent(token)}`}
+            href={target}
             className="mt-4 inline-block rounded-xl bg-[#064E3B] px-3 py-2 text-xs font-bold text-white"
           >
-            Open landlord portal
+            Open {label} portal
           </Link>
         </div>
       </main>
@@ -75,7 +118,7 @@ export default async function CaretakerTokenPortalPage({
 
   return (
     <main className="min-h-screen bg-slate-50">
-      <PortalTokenWorkspace token={token} initial={payload} />
+      <PortalTokenWorkspace token={token} initial={{ ...payload, role: "caretaker" }} />
     </main>
   );
 }

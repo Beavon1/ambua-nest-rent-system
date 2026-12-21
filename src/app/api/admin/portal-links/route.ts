@@ -4,18 +4,21 @@ import { z } from "zod";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
-import { agencies, plots, portalAccessLinks } from "@/db/schema";
-import { resolveActorContext, requireRoles } from "@/lib/rbac";
+import { agencies, plots, portalAccessLinks, tenants } from "@/db/schema";
+import { forbiddenResponse, resolveActorContext, requireRoles } from "@/lib/rbac";
+import { staffCan } from "@/lib/staff";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import {
   defaultPermissions,
   newPortalToken,
+  normalizePortalRole,
   parsePermissions,
   parsePlotIds,
   portalLinkUrl,
   portalWhatsAppMessage,
   type PortalRole,
 } from "@/lib/portal-links";
+import { sanitizePlainLine } from "@/lib/sanitize";
 import { writeAuditLog } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
@@ -30,10 +33,11 @@ function appBaseUrl(request: NextRequest): string {
 
 const createSchema = z
   .object({
-    role: z.enum(["caretaker", "landlord"]),
-    recipientName: z.string().trim().min(2, "Enter the recipient's name").max(120),
+    role: z.enum(["caretaker", "landlord", "tenant"]),
+    recipientName: z.string().trim().min(2, "Enter the recipient's name").max(120).optional(),
     recipientPhone: z.string().trim().max(30).optional().default(""),
     plotId: z.string().trim().max(80).optional().default(""),
+    tenantId: z.string().trim().max(80).optional().default(""),
     plotIds: z.array(z.string().trim().max(80)).max(50).optional().default([]),
     permissions: z
       .object({
@@ -48,74 +52,128 @@ const createSchema = z
       .optional(),
   })
   .superRefine((value, ctx) => {
-    if (value.role === "caretaker" && !value.plotId) {
-      ctx.addIssue({
-        code: "custom",
-        message: "Choose the property this caretaker looks after.",
-        path: ["plotId"],
-      });
+    if (value.role === "caretaker") {
+      if (!value.plotId) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Choose the property this caretaker looks after.",
+          path: ["plotId"],
+        });
+      }
+      if (!value.recipientName || value.recipientName.trim().length < 2) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Enter the recipient's name.",
+          path: ["recipientName"],
+        });
+      }
     }
-    if (value.role === "landlord" && value.plotIds.length === 0) {
+    if (value.role === "landlord") {
+      if (value.plotIds.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Choose at least one property for this landlord.",
+          path: ["plotIds"],
+        });
+      }
+      if (!value.recipientName || value.recipientName.trim().length < 2) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Enter the recipient's name.",
+          path: ["recipientName"],
+        });
+      }
+    }
+    if (value.role === "tenant" && !value.tenantId) {
       ctx.addIssue({
         code: "custom",
-        message: "Choose at least one property for this landlord.",
-        path: ["plotIds"],
+        message: "Choose the active tenant for this portal link.",
+        path: ["tenantId"],
       });
     }
   });
 
 /**
- * GET /api/admin/portal-links — every caretaker/landlord link for the agency.
- *
- * Returns the stored plaintext token so an admin can re-copy an existing link
- * (the alternative — show-once — makes the "Copy" button useless after a page
- * reload). Links are read-mostly, plot-scoped and revocable.
+ * GET /api/admin/portal-links — caretaker, landlord, and tenant portal links
+ * for the active agency. Field agents are denied access.
  */
 export async function GET(request: NextRequest) {
   return withDatabaseReady(async () => {
     const actor = await resolveActorContext(request);
     const denied = requireRoles(actor, ["admin"], "Only an agency admin can manage portal links.");
     if (denied) return denied;
+    if (!staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot view or manage portal links.");
+    }
+
+    const roleFilter = request.nextUrl.searchParams.get("role")?.trim().toLowerCase() ?? "";
+    const tenantFilter = request.nextUrl.searchParams.get("tenantId")?.trim() ?? "";
+    const plotFilter = request.nextUrl.searchParams.get("plotId")?.trim() ?? "";
 
     const baseUrl = appBaseUrl(request);
-    const links = await db
-      .select()
-      .from(portalAccessLinks)
-      .where(eq(portalAccessLinks.agencyId, actor.agencyId))
-      .orderBy(desc(portalAccessLinks.createdAt))
-      .limit(200);
+    const conditions = [eq(portalAccessLinks.agencyId, actor.agencyId)];
+    if (roleFilter === "caretaker" || roleFilter === "landlord" || roleFilter === "tenant") {
+      conditions.push(eq(portalAccessLinks.role, roleFilter));
+    }
+    if (tenantFilter) {
+      conditions.push(eq(portalAccessLinks.tenantId, tenantFilter));
+    }
+    if (plotFilter) {
+      conditions.push(eq(portalAccessLinks.plotId, plotFilter));
+    }
 
-    // Every plot of the active agency, not just the ones that already have a
-    // link: the "generate link" form needs the full pick-list, so a workspace
-    // with zero links must still get its plots back (otherwise both the
-    // caretaker <select> and the landlord checkboxes render empty).
-    const plotRows = await db
-      .select({ id: plots.id, name: plots.name, code: plots.code })
-      .from(plots)
-      .where(eq(plots.agencyId, actor.agencyId))
-      .orderBy(plots.name);
+    const [links, plotRows, tenantRows] = await Promise.all([
+      db
+        .select()
+        .from(portalAccessLinks)
+        .where(and(...conditions))
+        .orderBy(desc(portalAccessLinks.createdAt))
+        .limit(200),
+      db
+        .select({ id: plots.id, name: plots.name, code: plots.code })
+        .from(plots)
+        .where(eq(plots.agencyId, actor.agencyId))
+        .orderBy(plots.name),
+      db
+        .select({
+          id: tenants.id,
+          plotId: tenants.plotId,
+          fullName: tenants.fullName,
+          unitNumber: tenants.unitNumber,
+          phone: tenants.phone,
+          status: tenants.status,
+        })
+        .from(tenants)
+        .where(eq(tenants.agencyId, actor.agencyId))
+        .orderBy(tenants.fullName),
+    ]);
 
     const plotNameById = new Map(plotRows.map((plot) => [plot.id, plot.name]));
+    const tenantById = new Map(tenantRows.map((t) => [t.id, t]));
 
     return Response.json(
       {
         links: links.map((link) => {
-          const role: PortalRole = link.role === "landlord" ? "landlord" : "caretaker";
+          const role: PortalRole = normalizePortalRole(link.role);
           const linkedPlotIds =
-            role === "landlord" ? parsePlotIds(link.plotIdsJson) : [link.plotId];
-          const url = link.token ? portalLinkUrl(baseUrl, role, link.token) : "";
+            role === "landlord" ? parsePlotIds(link.plotIdsJson) : [link.plotId].filter(Boolean);
+          const isActive = link.isActive && !link.revokedAt;
+          const url = isActive && link.token ? portalLinkUrl(baseUrl, role, link.token) : "";
+          const boundTenant = link.tenantId ? tenantById.get(link.tenantId) : undefined;
           return {
             id: link.id,
             role,
             recipientName: link.recipientName,
             recipientPhone: link.recipientPhone,
             plotId: link.plotId,
+            tenantId: link.tenantId || "",
+            unitNumber: boundTenant?.unitNumber ?? "",
             plotIds: linkedPlotIds,
             plotNames: linkedPlotIds
               .map((id) => plotNameById.get(id) ?? "Property")
               .filter(Boolean),
             permissions: parsePermissions(link.permissionsJson, role),
-            isActive: link.isActive && !link.revokedAt,
+            isActive,
             accessCount: link.accessCount,
             lastAccessedAt: link.lastAccessedAt
               ? link.lastAccessedAt.toISOString()
@@ -126,6 +184,16 @@ export async function GET(request: NextRequest) {
         }),
         baseUrl,
         plots: plotRows.sort((a, b) => a.name.localeCompare(b.name)),
+        tenants: tenantRows
+          .filter((t) => t.status !== "vacated" && t.status !== "vacant")
+          .map((t) => ({
+            id: t.id,
+            plotId: t.plotId,
+            plotName: plotNameById.get(t.plotId) ?? "",
+            fullName: t.fullName,
+            unitNumber: t.unitNumber,
+            phone: t.phone,
+          })),
       },
       { headers: { "Cache-Control": "no-store" } }
     );
@@ -133,16 +201,16 @@ export async function GET(request: NextRequest) {
 }
 
 /**
- * POST /api/admin/portal-links — mint a new caretaker or landlord link.
- *
- * Caretaker links are always pinned to exactly one plot; landlord links carry a
- * list. Permissions default per role (a caretaker can never see rent money).
+ * POST /api/admin/portal-links — mint a new caretaker, landlord, or tenant link.
  */
 export async function POST(request: NextRequest) {
   return withDatabaseReady(async () => {
     const actor = await resolveActorContext(request);
     const deniedRole = requireRoles(actor, ["admin"], "Only an agency admin can create portal links.");
     if (deniedRole) return deniedRole;
+    if (!staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot create portal links.");
+    }
     const deniedBilling = await requireWriteAccess(actor);
     if (deniedBilling) return deniedBilling;
 
@@ -159,8 +227,36 @@ export async function POST(request: NextRequest) {
     }
 
     const role: PortalRole = parsed.data.role;
-    const requestedPlotIds =
-      role === "landlord" ? parsed.data.plotIds : [parsed.data.plotId];
+    let requestedPlotIds: string[] = [];
+    let boundTenantId = "";
+    let recipientName = sanitizePlainLine(parsed.data.recipientName ?? "", 120);
+    let recipientPhone = sanitizePlainLine(parsed.data.recipientPhone ?? "", 30);
+    let unitNumber = "";
+
+    if (role === "tenant") {
+      const [tenantRow] = await db
+        .select()
+        .from(tenants)
+        .where(
+          and(eq(tenants.id, parsed.data.tenantId), eq(tenants.agencyId, actor.agencyId))
+        )
+        .limit(1);
+      if (!tenantRow || tenantRow.status === "vacated" || tenantRow.status === "vacant") {
+        return Response.json(
+          { error: "Selected active tenant was not found in your workspace.", code: "NOT_FOUND" },
+          { status: 404, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      boundTenantId = tenantRow.id;
+      requestedPlotIds = [tenantRow.plotId];
+      unitNumber = tenantRow.unitNumber;
+      recipientName = recipientName || tenantRow.fullName;
+      recipientPhone = recipientPhone || tenantRow.phone;
+    } else if (role === "landlord") {
+      requestedPlotIds = parsed.data.plotIds;
+    } else {
+      requestedPlotIds = [parsed.data.plotId];
+    }
 
     const ownedPlots = requestedPlotIds.length
       ? await db
@@ -189,8 +285,10 @@ export async function POST(request: NextRequest) {
       ? Object.fromEntries(
           Object.entries(basePermissions).map(([key, value]) => {
             const override = (parsed.data.permissions as Record<string, boolean | undefined>)[key];
-            // A caretaker can never be granted the money views.
             if (role === "caretaker" && (key === "financials" || key === "statements" || key === "evictions")) {
+              return [key, false];
+            }
+            if (role === "tenant" && key !== "maintenance") {
               return [key, false];
             }
             return [key, typeof override === "boolean" ? override : value];
@@ -200,7 +298,10 @@ export async function POST(request: NextRequest) {
 
     const { token, tokenHash } = newPortalToken();
     const now = new Date();
-    const plotLabel = ownedPlots.map((plot) => plot.name).join(", ");
+    const plotLabel =
+      role === "tenant" && unitNumber
+        ? `${ownedPlots[0]?.name ?? "Property"} Unit ${unitNumber}`
+        : ownedPlots.map((plot) => plot.name).join(", ");
 
     const [link] = await db
       .insert(portalAccessLinks)
@@ -210,9 +311,10 @@ export async function POST(request: NextRequest) {
         tokenHash,
         token,
         role,
-        recipientName: parsed.data.recipientName,
-        recipientPhone: parsed.data.recipientPhone,
-        plotId: role === "caretaker" ? requestedPlotIds[0] : "",
+        recipientName,
+        recipientPhone,
+        plotId: role === "landlord" ? "" : requestedPlotIds[0] ?? "",
+        tenantId: boundTenantId,
         plotIdsJson: JSON.stringify(role === "landlord" ? requestedPlotIds : []),
         permissionsJson: JSON.stringify(permissions),
         isActive: true,
@@ -232,7 +334,7 @@ export async function POST(request: NextRequest) {
     const whatsappMessage = portalWhatsAppMessage({
       role,
       agencyName: agencyRow?.name || "",
-      recipientName: parsed.data.recipientName,
+      recipientName,
       plotLabel,
       url,
     });
@@ -243,11 +345,12 @@ export async function POST(request: NextRequest) {
       action: "portal_link.create",
       entityType: "portal_access_link",
       entityId: link.id,
-      summary: `${role === "landlord" ? "Landlord" : "Caretaker"} link created for ${parsed.data.recipientName} (${plotLabel})`,
+      summary: `${role === "landlord" ? "Landlord" : role === "tenant" ? "Tenant" : "Caretaker"} link created for ${recipientName} (${plotLabel})`,
       after: {
         role,
-        recipientName: parsed.data.recipientName,
-        recipientPhone: parsed.data.recipientPhone,
+        recipientName,
+        recipientPhone,
+        tenantId: boundTenantId || undefined,
         plotIds: requestedPlotIds,
         permissions,
       },
@@ -264,6 +367,8 @@ export async function POST(request: NextRequest) {
           recipientName: link.recipientName,
           recipientPhone: link.recipientPhone,
           plotId: link.plotId,
+          tenantId: link.tenantId || "",
+          unitNumber,
           plotIds: role === "landlord" ? requestedPlotIds : [link.plotId],
           plotNames: ownedPlots.map((plot) => plot.name),
           permissions,

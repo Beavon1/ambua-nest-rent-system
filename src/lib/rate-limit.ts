@@ -71,6 +71,62 @@ export function checkRateLimit(options: RateLimitOptions): RateLimitResult {
   };
 }
 
+/**
+ * Checks whether an identity has reached the failed-attempt limit WITHOUT
+ * consuming a slot. Pair with `recordRateLimitFailure` on auth/token errors
+ * and `clearRateLimitFailures` after a legitimate login.
+ */
+export function checkFailureRateLimit(options: RateLimitOptions): RateLimitResult {
+  const now = Date.now();
+  const bucketKey = `fail:${options.key}:${options.identity}`;
+  const windowStart = now - options.windowMs;
+
+  prune(now);
+
+  const bucket = buckets.get(bucketKey);
+  if (!bucket) {
+    return { ok: true, remaining: options.limit, retryAfterMs: 0 };
+  }
+  bucket.hits = bucket.hits.filter((hit) => hit > windowStart);
+  buckets.set(bucketKey, bucket);
+
+  if (bucket.hits.length >= options.limit) {
+    const oldest = bucket.hits[0] ?? now;
+    return {
+      ok: false,
+      remaining: 0,
+      retryAfterMs: Math.max(1000, options.windowMs - (now - oldest)),
+    };
+  }
+
+  return {
+    ok: true,
+    remaining: Math.max(0, options.limit - bucket.hits.length),
+    retryAfterMs: 0,
+  };
+}
+
+/** Records one failed attempt (invalid password, unknown/revoked token, etc.). */
+export function recordRateLimitFailure(
+  options: Pick<RateLimitOptions, "key" | "windowMs" | "identity">
+): void {
+  const now = Date.now();
+  const bucketKey = `fail:${options.key}:${options.identity}`;
+  const windowStart = now - options.windowMs;
+
+  prune(now);
+
+  const bucket = buckets.get(bucketKey) ?? { hits: [] };
+  bucket.hits = bucket.hits.filter((hit) => hit > windowStart);
+  bucket.hits.push(now);
+  buckets.set(bucketKey, bucket);
+}
+
+/** Clears failed attempts for an identity (e.g. after successful sign-in). */
+export function clearRateLimitFailures(key: string, identity: string): void {
+  buckets.delete(`fail:${key}:${identity}`);
+}
+
 export function rateLimitResponse(retryAfterMs: number): Response {
   const seconds = Math.max(1, Math.ceil(retryAfterMs / 1000));
   return Response.json(

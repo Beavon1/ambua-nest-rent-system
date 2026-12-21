@@ -57,7 +57,7 @@ export function AccessCodesPanel({
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      void loadCodes;
+      void loadCodes();
     }, 0);
     return () => clearTimeout(timer);
   }, [loadCodes]);

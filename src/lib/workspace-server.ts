@@ -1194,11 +1194,12 @@ export async function getWorkspacePayload(
 
     if (activeRole === "landlord") {
       const targetLandlord = (scope?.landlordName || "").trim().toLowerCase();
+      // Fail closed: a landlord session without a landlordName sees no plots.
       finalPlots = targetLandlord
         ? enrichedPlots.filter(
             (p) => p.landlordName.trim().toLowerCase() === targetLandlord
           )
-        : enrichedPlots;
+        : [];
       const pSet = new Set(finalPlots.map((p) => p.id));
       finalTenants = enrichedTenants.filter((t) => pSet.has(t.plotId));
       finalPayments = enrichedPayments.filter((p) => pSet.has(p.plotId));
@@ -1214,10 +1215,24 @@ export async function getWorkspacePayload(
       finalMgmtLetters = [];
       finalBackupLogs = [];
       finalAuditLogs = [];
-      finalNotifs = enrichedNotifs.filter((n) => n.recipientRole === "landlord");
-      finalWaAiLogs = enrichedWaAiLogs.filter(
-        (l) => l.verifiedRole === "landlord"
+      const ownPlotNames = new Set(
+        finalPlots.map((p) => normText(p.name)).filter(Boolean)
       );
+      const foreignPlotNames = enrichedPlots
+        .filter((p) => !pSet.has(p.id))
+        .map((p) => normText(p.name))
+        .filter((n) => Boolean(n) && !ownPlotNames.has(n));
+      const actorName = normText(scope?.actorName || "");
+      finalNotifs = enrichedNotifs.filter((n) => {
+        if (n.recipientRole !== "landlord") return false;
+        const text = `${n.title} ${n.message}`.toLowerCase();
+        return !foreignPlotNames.some((name) => text.includes(name));
+      });
+      finalWaAiLogs = enrichedWaAiLogs.filter((l) => {
+        if (l.verifiedRole !== "landlord") return false;
+        if (!actorName) return false;
+        return normText(l.verifiedActorName) === actorName;
+      });
       finalAgenciesList = agenciesList.filter((a) => a.id === activeAgencyId);
     } else if (activeRole === "caretaker") {
       const targetCaretaker = (scope?.caretakerName || "").trim().toLowerCase();
@@ -1343,10 +1358,12 @@ export async function getWorkspacePayload(
     if (activeRole === "admin" && visiblePlotIds.size !== enrichedPlots.length) {
       finalPlots = visiblePlotsForStaff;
       finalTenants = enrichedTenants.filter((t) => visiblePlotIds.has(t.plotId));
+      const visibleTenantIds = new Set(finalTenants.map((t) => t.id));
       finalPayments = enrichedPayments.filter((p) => visiblePlotIds.has(p.plotId));
       finalAgreements = enrichedAgreements.filter((a) => visiblePlotIds.has(a.plotId));
       finalInspections = enrichedInspections.filter((i) => visiblePlotIds.has(i.plotId));
       finalNotices = enrichedNotices.filter((n) => visiblePlotIds.has(n.plotId));
+      finalMessages = enrichedMessages.filter((m) => visibleTenantIds.has(m.tenantId));
       finalMpesaSubs = enrichedMpesaSubs.filter(
         (m) => !m.plotId || visiblePlotIds.has(m.plotId)
       );

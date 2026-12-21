@@ -7,6 +7,7 @@ import { withDatabaseReady } from "@/db/bootstrap";
 import {
   assertPlotScope,
   forbiddenResponse,
+  getAccessiblePlotIds,
   requireActorScope,
   requireRoles,
   resolveActorContext,
@@ -53,6 +54,21 @@ export async function GET(request: NextRequest) {
 
     const status = request.nextUrl.searchParams.get("status") ?? "";
     const conditions = [eq(stkPushRequests.agencyId, actor.agencyId)];
+    if (actor.role === "caretaker") {
+      const allowedPlots = await getAccessiblePlotIds(actor);
+      if (!allowedPlots || allowedPlots.length === 0) {
+        return Response.json(
+          {
+            requests: [],
+            stkConfigured: stkEnvironment().configured,
+            stkProblems: stkEnvironment().problems,
+            canPrompt: false,
+          },
+          { headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      conditions.push(inArray(stkPushRequests.plotId, allowedPlots));
+    }
     if (STK_STATUSES.includes(status as (typeof STK_STATUSES)[number])) {
       conditions.push(eq(stkPushRequests.status, status));
     }

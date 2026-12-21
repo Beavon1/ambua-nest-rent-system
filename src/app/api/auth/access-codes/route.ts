@@ -6,7 +6,8 @@ import {
   mintAccessCode,
   validateScopeExists,
 } from "@/lib/access-codes";
-import { requireRoles, resolveActorContext } from "@/lib/rbac";
+import { forbiddenResponse, requireRoles, resolveActorContext } from "@/lib/rbac";
+import { staffCan } from "@/lib/staff";
 import { recordAuthEvent } from "@/lib/auth-audit";
 import { writeAuditLog } from "@/lib/audit";
 import { clientIpFromRequest } from "@/lib/rate-limit";
@@ -33,6 +34,9 @@ export async function GET(request: NextRequest) {
       "manage portal access codes"
     );
     if (denied) return denied;
+    if (!staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot view or manage portal access codes.");
+    }
 
     const codes = await withDatabaseReady(() => listAccessCodes(actor.agencyId));
     return Response.json(
@@ -60,6 +64,9 @@ export async function POST(request: NextRequest) {
       "issue portal access codes"
     );
     if (denied) return denied;
+    if (!staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot issue portal access codes.");
+    }
 
     const writeDenied = await requireWriteAccess(actor);
     if (writeDenied) return writeDenied;

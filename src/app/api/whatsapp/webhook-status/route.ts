@@ -11,7 +11,7 @@ import {
   isWhatsAppStatus,
   recordWhatsAppMessage,
 } from "@/lib/whatsapp-log";
-import { requireActorScope, resolveActorContext, resolvePrimaryAgencyId } from "@/lib/rbac";
+import { requireActorScope, requireRoles, resolveActorContext, resolvePrimaryAgencyId } from "@/lib/rbac";
 import { formatEAT } from "@/lib/time-eat";
 
 export const dynamic = "force-dynamic";
@@ -38,7 +38,13 @@ const statusSchema = z.object({
  */
 export async function POST(request: NextRequest) {
   return withDatabaseReady(async () => {
-    const body = await request.json().catch(() => null);
+    const rawBody = await request.text().catch(() => "");
+    let body: unknown = null;
+    try {
+      body = rawBody ? JSON.parse(rawBody) : null;
+    } catch {
+      return Response.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
     const parsed = statusSchema.safeParse(body);
     if (!parsed.success) {
       return Response.json(
@@ -47,28 +53,28 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Two accepted callers: Meta (signed) or an authenticated admin session.
+    // Two accepted callers: Meta (HMAC over raw body bytes) or an authenticated admin session.
     const signature = request.headers.get("x-hub-signature-256") ?? "";
     const appSecret = process.env.WHATSAPP_APP_SECRET?.trim() ?? "";
     let signedOk = false;
     if (appSecret && signature) {
       const expected =
         "sha256=" +
-        crypto.createHmac("sha256", appSecret).update(JSON.stringify(body)).digest("hex");
-      signedOk = expected.length === signature.length &&
+        crypto.createHmac("sha256", appSecret).update(rawBody).digest("hex");
+      signedOk =
+        expected.length === signature.length &&
         crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
     }
 
-    let agencyId = parsed.data.agencyId;
+    let agencyId = signedOk ? parsed.data.agencyId : "";
     if (!signedOk) {
-      const actor = await resolveActorContext(request, body);
-      const authErr = requireActorScope(actor);
-      if (authErr) {
-        return Response.json(
-          { error: "Provide a valid signature or an admin session." },
-          { status: 401 }
-        );
-      }
+      const actor = await resolveActorContext(request, body as Record<string, unknown> | null);
+      const denied = requireRoles(
+        actor,
+        ["admin"],
+        "update WhatsApp message delivery statuses"
+      );
+      if (denied) return denied;
       agencyId = actor.agencyId;
     }
     if (!agencyId) {

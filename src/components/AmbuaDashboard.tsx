@@ -407,6 +407,11 @@ export function AmbuaDashboard({
             paymentDate: item.paymentDate,
             billingPeriod: item.billingPeriod,
             notes: item.notes,
+            rawMessage: item.rawMessage ?? "",
+            transactionTime: item.transactionTime ?? "",
+            transactionAt: item.transactionAt ?? "",
+            payerName: item.payerName ?? "",
+            payerPhone: item.payerPhone ?? "",
           }),
         });
         if (res.ok || res.status === 409) {
@@ -750,6 +755,11 @@ export function AmbuaDashboard({
     paymentDate: string;
     billingPeriod: string;
     notes: string;
+    rawMessage: string;
+    transactionTime: string;
+    transactionAt: string;
+    payerName: string;
+    payerPhone: string;
   }) => {
     const entry: QueuedOfflinePayment = {
       localId: `offline-${Date.now()}`,
@@ -764,6 +774,11 @@ export function AmbuaDashboard({
       paymentDate: payload.paymentDate,
       billingPeriod: payload.billingPeriod,
       notes: payload.notes,
+      rawMessage: payload.rawMessage,
+      transactionTime: payload.transactionTime,
+      transactionAt: payload.transactionAt,
+      payerName: payload.payerName,
+      payerPhone: payload.payerPhone,
       queuedAt: new Date().toISOString(),
     };
     persistQueue([...offlineQueue, entry]);

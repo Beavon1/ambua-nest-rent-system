@@ -4,8 +4,10 @@ import { and, eq } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
 import { portalAccessLinks } from "@/db/schema";
-import { resolveActorContext, requireRoles } from "@/lib/rbac";
+import { forbiddenResponse, resolveActorContext, requireRoles } from "@/lib/rbac";
+import { staffCan } from "@/lib/staff";
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { sanitizePlainLine } from "@/lib/sanitize";
 import { writeAuditLog } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
@@ -25,6 +27,9 @@ export async function PATCH(
     const actor = await resolveActorContext(request);
     const deniedRole = requireRoles(actor, ["admin"], "Only an agency admin can manage portal links.");
     if (deniedRole) return deniedRole;
+    if (!staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot modify portal links.");
+    }
     const deniedBilling = await requireWriteAccess(actor);
     if (deniedBilling) return deniedBilling;
 
@@ -66,10 +71,10 @@ export async function PATCH(
       updates.revokedAt = parsed.data.isActive ? "" : now.toISOString();
     }
     if (typeof parsed.data.recipientName === "string") {
-      updates.recipientName = parsed.data.recipientName;
+      updates.recipientName = sanitizePlainLine(parsed.data.recipientName, 120);
     }
     if (typeof parsed.data.recipientPhone === "string") {
-      updates.recipientPhone = parsed.data.recipientPhone;
+      updates.recipientPhone = sanitizePlainLine(parsed.data.recipientPhone, 30);
     }
 
     if (Object.keys(updates).length === 0) {
@@ -138,6 +143,9 @@ export async function DELETE(
     const actor = await resolveActorContext(request);
     const deniedRole = requireRoles(actor, ["admin"], "Only an agency admin can revoke portal links.");
     if (deniedRole) return deniedRole;
+    if (!staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot revoke portal links.");
+    }
     const deniedBilling = await requireWriteAccess(actor);
     if (deniedBilling) return deniedBilling;
 
@@ -163,7 +171,7 @@ export async function DELETE(
 
     await db
       .update(portalAccessLinks)
-      .set({ isActive: false, revokedAt: new Date().toISOString() })
+      .set({ isActive: false, revokedAt: new Date().toISOString(), token: "" })
       .where(
         and(
           eq(portalAccessLinks.id, id),

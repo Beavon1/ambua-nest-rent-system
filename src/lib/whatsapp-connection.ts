@@ -76,7 +76,7 @@ export function normalizeConnectionStatus(
 
 /** Unguessable callback routing key, e.g. `wa_9f2c1d…`. */
 export function generateRoutingKey(): string {
-  return `wa_${crypto.randomBytes(18).toString("base64url")}`;
+  return `wa_${crypto.randomBytes(24).toString("base64url")}`;
 }
 
 /** True when this agency is the platform owner's own workspace. */

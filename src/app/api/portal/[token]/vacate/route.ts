@@ -9,10 +9,11 @@ import {
   tenants,
   vacateNotices,
 } from "@/db/schema";
-import { resolvePortalLink } from "@/lib/portal-link-server";
+import { resolvePortalLinkWithRateLimit } from "@/lib/portal-link-server";
 import { getTodayISO } from "@/lib/format";
 import { writeAuditLog } from "@/lib/audit";
 import { encodeMeta, type SubmissionMeta } from "@/lib/submission-meta";
+import { sanitizeMultilineText } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
 
@@ -44,13 +45,8 @@ export async function POST(
 ) {
   return withDatabaseReady(async () => {
     const { token } = await params;
-    const resolved = await resolvePortalLink(token);
-    if (!resolved.ok) {
-      return Response.json(
-        { error: resolved.error, code: resolved.code },
-        { status: resolved.status, headers: { "Cache-Control": "no-store" } }
-      );
-    }
+    const resolved = await resolvePortalLinkWithRateLimit(request, token);
+    if (!resolved.ok) return resolved.response;
 
     const { link, role, plotIds } = resolved.value;
     if (role !== "caretaker") {
@@ -206,9 +202,11 @@ export async function POST(
       );
     }
 
+    const cleanReason = sanitizeMultilineText(parsed.data.reason, 400);
+    const cleanNotes = sanitizeMultilineText(parsed.data.notes, 600);
     const reasonText = encodeMeta(
-      `Vacate intent${parsed.data.reason ? ` — ${parsed.data.reason}` : ""}${
-        parsed.data.notes ? ` (${parsed.data.notes})` : ""
+      `Vacate intent${cleanReason ? ` — ${cleanReason}` : ""}${
+        cleanNotes ? ` (${cleanNotes})` : ""
       }`,
       meta
     );
@@ -220,7 +218,7 @@ export async function POST(
         agencyId: link.agencyId,
         plotId: tenant.plotId,
         tenantId: tenant.id,
-        signToken: crypto.randomBytes(18).toString("hex"),
+        signToken: crypto.randomBytes(24).toString("base64url"),
         noticeDate: today,
         vacateDate,
         reason: reasonText,

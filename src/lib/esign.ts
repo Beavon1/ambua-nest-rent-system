@@ -402,7 +402,7 @@ export async function createDocument(
 /* ------------------------------------------------------------------- tokens */
 
 function newSigningToken(): string {
-  return `esg_${crypto.randomBytes(20).toString("hex")}`;
+  return `esg_${crypto.randomBytes(24).toString("base64url")}`;
 }
 
 export function signingTokenHash(token: string): string {

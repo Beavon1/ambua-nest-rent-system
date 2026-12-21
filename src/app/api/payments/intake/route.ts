@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { plots } from "@/db/schema";
 import {
   forbiddenResponse,
+  getAccessiblePlotIds,
   requireActorScope,
   requireRoles,
   resolveActorContext,
@@ -45,24 +46,18 @@ const bodySchema = z.object({
  * view matches them (case-insensitive landlord name inside the agency). Returns
  * `undefined` for non-landlord actors, meaning "no restriction".
  */
-async function landlordPlotScope(actor: {
-  role: string;
+async function actorPlotScope(actor: {
+  role: "admin" | "landlord" | "caretaker" | "tenant";
   agencyId: string;
   landlordName: string;
+  caretakerName: string;
+  tenantId: string;
+  userId?: string;
+  staffRole?: string;
 }): Promise<string[] | undefined> {
-  if (actor.role !== "landlord") return undefined;
-  const name = (actor.landlordName || "").trim();
-  if (!name) return [];
-  const rows = await db
-    .select({ id: plots.id })
-    .from(plots)
-    .where(
-      and(
-        eq(plots.agencyId, actor.agencyId),
-        sql`lower(trim(${plots.landlordName})) = ${name.toLowerCase()}`
-      )
-    );
-  return rows.map((row) => row.id);
+  if (actor.role === "admin") return undefined;
+  const scoped = await getAccessiblePlotIds(actor as Parameters<typeof getAccessiblePlotIds>[0]);
+  return scoped ?? [];
 }
 
 export async function GET(request: NextRequest) {
@@ -76,21 +71,20 @@ export async function GET(request: NextRequest) {
     const status = request.nextUrl.searchParams.get("status") ?? "";
     const batchId = request.nextUrl.searchParams.get("batchId") ?? "";
 
-    const [rows, summary, plotScope] = await withDatabaseReady(() =>
-      Promise.all([
-        landlordPlotScope(actor).then((plotIds) =>
-          listIntakeRows({
-            agencyId: actor.agencyId,
-            status: isIntakeStatus(status) ? status : "",
-            batchId,
-            limit: 200,
-            plotIds,
-          })
-        ),
+    const [rows, summary, plotScope] = await withDatabaseReady(async () => {
+      const plotIds = await actorPlotScope(actor);
+      const [intakeRows, intakeStats] = await Promise.all([
+        listIntakeRows({
+          agencyId: actor.agencyId,
+          status: isIntakeStatus(status) ? status : "",
+          batchId,
+          limit: 200,
+          plotIds,
+        }),
         intakeSummary(actor.agencyId),
-        landlordPlotScope(actor),
-      ])
-    );
+      ]);
+      return [intakeRows, intakeStats, plotIds] as const;
+    });
 
     return Response.json(
       {
@@ -135,7 +129,7 @@ export async function POST(request: NextRequest) {
       if (!parsed.data.raw.trim()) {
         return Response.json({ error: "Paste at least one line.", code: "INVALID_INPUT" }, { status: 400 });
       }
-      const plotScope = await withDatabaseReady(() => landlordPlotScope(actor));
+      const plotScope = await withDatabaseReady(() => actorPlotScope(actor));
       const batch = await withDatabaseReady(() =>
         createIntakeBatch({
           agencyId: actor.agencyId,

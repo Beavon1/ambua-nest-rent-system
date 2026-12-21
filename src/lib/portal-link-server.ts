@@ -11,26 +11,40 @@ import {
   agencies,
   evictionNotices,
   maintenanceRequests,
+  mpesaSubmissions,
   payments,
   plots,
   portalAccessLinks,
   tenants,
 } from "@/db/schema";
+import { decodeTransactionMeta } from "./mpesa-parse";
 import {
   hashPortalToken,
+  normalizePortalRole,
   parsePermissions,
   parsePlotIds,
   type PortalPermissions,
   type PortalRole,
 } from "./portal-links";
+import {
+  checkFailureRateLimit,
+  checkRateLimit,
+  clientIpFromRequest,
+  rateLimitResponse,
+  recordRateLimitFailure,
+} from "./rate-limit";
 
-export const PORTAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{20,200}$/;
+export const PORTAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{24,200}$/;
+export const PORTAL_FAIL_LIMIT = 10;
+export const PORTAL_FAIL_WINDOW_MS = 15 * 60 * 1000;
 
 export interface ResolvedPortalLink {
   link: typeof portalAccessLinks.$inferSelect;
   agency: typeof agencies.$inferSelect;
   role: PortalRole;
   plotIds: string[];
+  /** Bound tenancy id for `role === "tenant"`; empty string otherwise. */
+  tenantId: string;
   permissions: PortalPermissions;
 }
 
@@ -69,10 +83,45 @@ export async function resolvePortalLink(
     return { ok: false, status: 404, code: "AGENCY_NOT_FOUND", error: "The agency for this link no longer exists." };
   }
 
-  const role: PortalRole = link.role === "landlord" ? "landlord" : "caretaker";
-  const plotIds = role === "caretaker"
-    ? [link.plotId].filter(Boolean)
-    : parsePlotIds(link.plotIdsJson);
+  const role: PortalRole = normalizePortalRole(link.role);
+  let tenantId = "";
+  let plotIds: string[] = [];
+
+  if (role === "tenant") {
+    const boundTenantId = (link.tenantId ?? "").trim();
+    if (!boundTenantId) {
+      return {
+        ok: false,
+        status: 403,
+        code: "TENANCY_MISSING",
+        error: "This tenant link is not tied to an active tenancy.",
+      };
+    }
+    const [tenant] = await db
+      .select({
+        id: tenants.id,
+        agencyId: tenants.agencyId,
+        plotId: tenants.plotId,
+        status: tenants.status,
+      })
+      .from(tenants)
+      .where(and(eq(tenants.id, boundTenantId), eq(tenants.agencyId, link.agencyId)))
+      .limit(1);
+    if (!tenant || tenant.status === "vacated" || tenant.status === "vacant") {
+      return {
+        ok: false,
+        status: 404,
+        code: "TENANCY_INACTIVE",
+        error: "This tenant link is no longer connected to an active tenancy.",
+      };
+    }
+    tenantId = tenant.id;
+    plotIds = [tenant.plotId].filter(Boolean);
+  } else if (role === "caretaker") {
+    plotIds = [link.plotId].filter(Boolean);
+  } else {
+    plotIds = parsePlotIds(link.plotIdsJson);
+  }
 
   return {
     ok: true,
@@ -81,9 +130,57 @@ export async function resolvePortalLink(
       agency,
       role,
       plotIds,
+      tenantId,
       permissions: parsePermissions(link.permissionsJson, role),
     },
   };
+}
+
+/**
+ * Rate-limited portal token lookup for API endpoints:
+ *  - max 10 failed token attempts per 15 minutes per IP
+ *  - max 90 requests per minute per IP (flood guard)
+ */
+export async function resolvePortalLinkWithRateLimit(
+  request: { headers: { get(name: string): string | null } },
+  token: string
+): Promise<{ ok: true; value: ResolvedPortalLink } | { ok: false; response: Response }> {
+  const ip = clientIpFromRequest(request);
+  const failGate = checkFailureRateLimit({
+    key: "portal-token",
+    identity: ip,
+    limit: PORTAL_FAIL_LIMIT,
+    windowMs: PORTAL_FAIL_WINDOW_MS,
+  });
+  if (!failGate.ok) {
+    return { ok: false, response: rateLimitResponse(failGate.retryAfterMs) };
+  }
+  const reqGate = checkRateLimit({
+    key: "portal-token-req",
+    identity: ip,
+    limit: 90,
+    windowMs: 60 * 1000,
+  });
+  if (!reqGate.ok) {
+    return { ok: false, response: rateLimitResponse(reqGate.retryAfterMs) };
+  }
+
+  const resolved = await resolvePortalLink(token);
+  if (!resolved.ok) {
+    recordRateLimitFailure({
+      key: "portal-token",
+      identity: ip,
+      windowMs: PORTAL_FAIL_WINDOW_MS,
+    });
+    return {
+      ok: false,
+      response: Response.json(
+        { error: resolved.error, code: resolved.code },
+        { status: resolved.status, headers: { "Cache-Control": "no-store" } }
+      ),
+    };
+  }
+  return { ok: true, value: resolved.value };
 }
 
 /** Marks a use of the link (best effort — never blocks the payload). */
@@ -134,7 +231,21 @@ export interface PortalPaymentEntry {
   paymentDate: string;
   billingPeriod: string;
   paymentMethod: string;
+  /** M-Pesa transaction code (`payments.mpesa_code`). */
   mpesaCode: string;
+  /** Exact M-Pesa transaction time, HH:MM 24-hour ('' when not captured). */
+  transactionTime: string;
+  /** Exact transaction instant, ISO with +03:00 ('' when not captured). */
+  transactionAt: string;
+  payerName: string;
+  /** Receipt stage: under_review | agency_reviewed | final_approved | voided. */
+  approvalStage: string;
+  /** approved | pending_approval | rejected. */
+  approvalStatus: string;
+  /** Landlord (or agency) approval stamp; '' while not yet approved. */
+  approvedAt: string;
+  approvedByName: string;
+  verificationCode: string;
 }
 
 export interface PortalPlotSummary {
@@ -184,6 +295,15 @@ export interface PortalMaintenanceEntry {
   resolvedAt: string;
 }
 
+export interface PortalPendingSubmissionEntry {
+  id: string;
+  mpesaCode: string;
+  parsedAmount: number;
+  status: string;
+  rejectionReason: string;
+  createdAt: string;
+}
+
 export interface PortalPayload {
   role: PortalRole;
   permissions: PortalPermissions;
@@ -221,6 +341,8 @@ export interface PortalPayload {
   activeEvictions: PortalEvictionEntry[];
   openMaintenance: PortalMaintenanceEntry[];
   maintenance: PortalMaintenanceEntry[];
+  /** Present only for `role === "tenant"`: their own queued payment references. */
+  pendingPayments?: PortalPendingSubmissionEntry[];
 }
 
 function toNumber(value: unknown): number {
@@ -230,12 +352,16 @@ function toNumber(value: unknown): number {
 
 /**
  * Builds the full portal payload for a resolved link, honouring the link's
- * permissions (a caretaker link never receives rent figures).
+ * strict role scope:
+ *   • caretaker → one plot, roster + water + maintenance, NO rent money.
+ *   • landlord  → owned plots, financials + statements + evictions.
+ *   • tenant    → ONLY their own active tenancy, own payments/references and
+ *                 own maintenance tickets. Never other tenants or tokens.
  */
 export async function buildPortalPayload(
   resolved: ResolvedPortalLink
 ): Promise<PortalPayload> {
-  const { link, agency, role, plotIds, permissions } = resolved;
+  const { link, agency, role, plotIds, tenantId, permissions } = resolved;
   const month = currentBillingMonth();
 
   const plotRows = plotIds.length
@@ -246,32 +372,71 @@ export async function buildPortalPayload(
         .orderBy(plots.name)
     : [];
 
-  const tenantRows = plotIds.length
-    ? await db
-        .select()
-        .from(tenants)
-        .where(
-          and(eq(tenants.agencyId, link.agencyId), inArray(tenants.plotId, plotIds))
-        )
-        .orderBy(tenants.plotId, tenants.unitNumber)
-    : [];
+  const tenantRows =
+    role === "tenant"
+      ? tenantId
+        ? await db
+            .select()
+            .from(tenants)
+            .where(and(eq(tenants.agencyId, link.agencyId), eq(tenants.id, tenantId)))
+            .limit(1)
+        : []
+      : plotIds.length
+        ? await db
+            .select()
+            .from(tenants)
+            .where(
+              and(eq(tenants.agencyId, link.agencyId), inArray(tenants.plotId, plotIds))
+            )
+            .orderBy(tenants.plotId, tenants.unitNumber)
+        : [];
 
   const includeFinancials = role === "landlord" && permissions.financials;
 
-  const paymentRows = includeFinancials && plotIds.length
-    ? await db
-        .select()
-        .from(payments)
-        .where(
-          and(
-            eq(payments.agencyId, link.agencyId),
-            inArray(payments.plotId, plotIds),
-            eq(payments.billingPeriod, month)
+  const paymentRows =
+    role === "tenant" && tenantId
+      ? await db
+          .select()
+          .from(payments)
+          .where(and(eq(payments.agencyId, link.agencyId), eq(payments.tenantId, tenantId)))
+          .orderBy(desc(payments.paymentDate))
+          .limit(100)
+      : includeFinancials && plotIds.length
+        ? await db
+            .select()
+            .from(payments)
+            .where(
+              and(
+                eq(payments.agencyId, link.agencyId),
+                inArray(payments.plotId, plotIds),
+                eq(payments.billingPeriod, month)
+              )
+            )
+            .orderBy(desc(payments.paymentDate))
+            .limit(300)
+        : [];
+
+  const pendingPaymentsRows =
+    role === "tenant" && tenantId
+      ? await db
+          .select({
+            id: mpesaSubmissions.id,
+            mpesaCode: mpesaSubmissions.mpesaCode,
+            parsedAmount: mpesaSubmissions.parsedAmount,
+            status: mpesaSubmissions.status,
+            rejectionReason: mpesaSubmissions.rejectionReason,
+            createdAt: mpesaSubmissions.createdAt,
+          })
+          .from(mpesaSubmissions)
+          .where(
+            and(
+              eq(mpesaSubmissions.agencyId, link.agencyId),
+              eq(mpesaSubmissions.tenantId, tenantId)
+            )
           )
-        )
-        .orderBy(desc(payments.paymentDate))
-        .limit(300)
-    : [];
+          .orderBy(desc(mpesaSubmissions.createdAt))
+          .limit(40)
+      : [];
 
   const evictionRows =
     role === "landlord" && permissions.evictions && plotIds.length
@@ -289,17 +454,23 @@ export async function buildPortalPayload(
           .limit(50)
       : [];
 
-  const maintenanceScope = role === "caretaker" && link.plotId
-    ? and(
-        eq(maintenanceRequests.agencyId, link.agencyId),
-        eq(maintenanceRequests.plotId, link.plotId)
-      )
-    : plotIds.length
+  const maintenanceScope =
+    role === "tenant" && tenantId
       ? and(
           eq(maintenanceRequests.agencyId, link.agencyId),
-          inArray(maintenanceRequests.plotId, plotIds)
+          eq(maintenanceRequests.tenantId, tenantId)
         )
-      : undefined;
+      : role === "caretaker" && link.plotId
+        ? and(
+            eq(maintenanceRequests.agencyId, link.agencyId),
+            eq(maintenanceRequests.plotId, link.plotId)
+          )
+        : plotIds.length
+          ? and(
+              eq(maintenanceRequests.agencyId, link.agencyId),
+              inArray(maintenanceRequests.plotId, plotIds)
+            )
+          : undefined;
 
   const maintenanceRows = maintenanceScope
     ? await db
@@ -330,11 +501,11 @@ export async function buildPortalPayload(
   const portalPlots: PortalPlotSummary[] = plotRows.map((plot) => {
     const plotTenants = tenantByPlot.get(plot.id) ?? [];
     const activeTenants = plotTenants.filter((tenant) => tenant.status === "active");
-    const totalUnits = Math.max(
-      toNumber(plot.totalUnits),
-      activeTenants.length
-    );
-    const occupiedUnits = activeTenants.length;
+    const isTenantView = role === "tenant";
+    const totalUnits = isTenantView
+      ? plotTenants.length
+      : Math.max(toNumber(plot.totalUnits), activeTenants.length);
+    const occupiedUnits = isTenantView ? plotTenants.length : activeTenants.length;
 
     const roster: PortalRosterEntry[] = plotTenants.map((tenant) => {
       const currentBill = toNumber(tenant.currentWaterBill);
@@ -351,7 +522,7 @@ export async function buildPortalPayload(
         waterArrears: arrears,
         waterDue: currentBill + arrears,
       };
-      if (includeFinancials) {
+      if (includeFinancials || isTenantView) {
         entry.monthlyRent = toNumber(tenant.monthlyRent);
         entry.arrearsBroughtForward = toNumber(tenant.arrearsBroughtForward);
       }
@@ -363,26 +534,28 @@ export async function buildPortalPayload(
       name: plot.name,
       code: plot.code,
       location: plot.location,
-      landlordName: plot.landlordName,
-      caretakerName: plot.caretakerName,
-      caretakerPhone: plot.caretakerPhone,
+      landlordName: isTenantView ? "" : plot.landlordName,
+      caretakerName: isTenantView ? "" : plot.caretakerName,
+      caretakerPhone: isTenantView ? "" : plot.caretakerPhone,
       totalUnits,
       occupiedUnits,
-      vacantUnits: Math.max(0, totalUnits - occupiedUnits),
+      vacantUnits: isTenantView ? 0 : Math.max(0, totalUnits - occupiedUnits),
       occupancyRate:
         totalUnits > 0 ? Math.round((occupiedUnits / totalUnits) * 100) : 0,
       roster,
     };
 
-    if (includeFinancials) {
+    if (includeFinancials || isTenantView) {
       const plotPayments = paymentsByPlot.get(plot.id) ?? [];
-      const rentDue =
-        activeTenants.reduce(
-          (sum, tenant) =>
-            sum + toNumber(tenant.monthlyRent) + toNumber(tenant.arrearsBroughtForward),
-          0
-        );
-      const rentCollected = plotPayments.reduce(
+      const currentMonthPayments = isTenantView
+        ? plotPayments.filter((p) => p.billingPeriod === month && p.approvalStage !== "voided")
+        : plotPayments;
+      const rentDue = (isTenantView ? plotTenants : activeTenants).reduce(
+        (sum, tenant) =>
+          sum + toNumber(tenant.monthlyRent) + toNumber(tenant.arrearsBroughtForward),
+        0
+      );
+      const rentCollected = currentMonthPayments.reduce(
         (sum, payment) => sum + toNumber(payment.amount),
         0
       );
@@ -392,7 +565,7 @@ export async function buildPortalPayload(
         rentDue,
         rentCollected,
         rentArrears: Math.max(0, rentDue - rentCollected),
-        waterDue: activeTenants.reduce(
+        waterDue: (isTenantView ? plotTenants : activeTenants).reduce(
           (sum, tenant) =>
             sum + toNumber(tenant.currentWaterBill) + toNumber(tenant.waterArrears),
           0
@@ -406,6 +579,14 @@ export async function buildPortalPayload(
           billingPeriod: payment.billingPeriod,
           paymentMethod: payment.paymentMethod,
           mpesaCode: payment.mpesaCode,
+          transactionTime: decodeTransactionMeta(payment.stageReceiptJson).transactionTime,
+          transactionAt: decodeTransactionMeta(payment.stageReceiptJson).transactionAt,
+          payerName: decodeTransactionMeta(payment.stageReceiptJson).payerName,
+          approvalStage: payment.approvalStage,
+          approvalStatus: payment.approvalStatus,
+          approvedAt: payment.approvedAt,
+          approvedByName: payment.approvedByName,
+          verificationCode: payment.verificationCode,
         })),
       };
     }
@@ -493,5 +674,17 @@ export async function buildPortalPayload(
       createdAt: row.createdAt.toISOString(),
       resolvedAt: row.resolvedAt ? row.resolvedAt.toISOString() : "",
     })),
+    ...(role === "tenant"
+      ? {
+          pendingPayments: pendingPaymentsRows.map((row) => ({
+            id: row.id,
+            mpesaCode: row.mpesaCode,
+            parsedAmount: toNumber(row.parsedAmount),
+            status: row.status,
+            rejectionReason: row.rejectionReason,
+            createdAt: row.createdAt.toISOString(),
+          })),
+        }
+      : {}),
   };
 }

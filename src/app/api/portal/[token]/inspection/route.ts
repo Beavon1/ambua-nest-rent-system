@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
 import { houseInspections, inspectionPhotos, tenants } from "@/db/schema";
-import { resolvePortalLink } from "@/lib/portal-link-server";
+import { resolvePortalLinkWithRateLimit } from "@/lib/portal-link-server";
 import { writeAuditLog } from "@/lib/audit";
 import {
   CHECKLIST_ITEMS,
@@ -15,6 +15,7 @@ import {
   type ChecklistState,
   type SubmissionMeta,
 } from "@/lib/submission-meta";
+import { sanitizeMultilineText, sanitizePlainLine } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
 
@@ -60,13 +61,8 @@ export async function POST(
 ) {
   return withDatabaseReady(async () => {
     const { token } = await params;
-    const resolved = await resolvePortalLink(token);
-    if (!resolved.ok) {
-      return Response.json(
-        { error: resolved.error, code: resolved.code },
-        { status: resolved.status, headers: { "Cache-Control": "no-store" } }
-      );
-    }
+    const resolved = await resolvePortalLinkWithRateLimit(request, token);
+    if (!resolved.ok) return resolved.response;
 
     const { link, role, plotIds } = resolved.value;
     if (role !== "caretaker") {
@@ -168,8 +164,9 @@ export async function POST(
     const summaryParts = CHECKLIST_ITEMS.filter((item) => parsed.data.checklist[item.key]).map(
       (item) => `${item.label}: ${parsed.data.checklist[item.key]}`
     );
+    const cleanNotes = sanitizeMultilineText(parsed.data.notes, 600);
     const humanText = `${parsed.data.phase === "move_in" ? "Move-in" : "Move-out"} condition checklist for Unit ${tenant.unitNumber} — ${summaryParts.join("; ")}${
-      parsed.data.notes ? `. Notes: ${parsed.data.notes}` : ""
+      cleanNotes ? `. Notes: ${sanitizePlainLine(cleanNotes, 600)}` : ""
     }`;
     const encoded = encodeMeta(humanText, meta);
 

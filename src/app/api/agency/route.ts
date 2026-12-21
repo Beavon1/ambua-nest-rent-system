@@ -64,6 +64,15 @@ const updateAgencySchema = z.object({
   accountingYearEnd: z.string().trim().max(20).optional(),
 });
 
+function sanitizeAgencyRow<T extends { passwordHash?: unknown } | null>(
+  row: T
+): Omit<NonNullable<T>, "passwordHash"> | null {
+  if (!row) return null;
+  const { passwordHash: _omitted, ...safe } = row;
+  void _omitted;
+  return safe;
+}
+
 export async function GET(request: NextRequest) {
   try {
     const actor = await withDatabaseReady(() => resolveActorContext(request));
@@ -76,9 +85,9 @@ export async function GET(request: NextRequest) {
         .from(agencies)
         .where(eq(agencies.id, actor.agencyId))
         .limit(1);
-      return row ?? null;
+      return sanitizeAgencyRow(row ?? null);
     });
-    return Response.json({ agency });
+    return Response.json({ agency }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("[GET /api/agency] Error:", error);
     return Response.json(
@@ -153,7 +162,10 @@ export async function PATCH(request: NextRequest) {
       return Response.json({ error: "Agency not found" }, { status: 404 });
     }
 
-    return Response.json({ agency: updated });
+    return Response.json(
+      { agency: sanitizeAgencyRow(updated) },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (error) {
     console.error("[PATCH /api/agency] Error:", error);
     return Response.json(

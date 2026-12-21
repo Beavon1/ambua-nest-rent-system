@@ -13,9 +13,11 @@ import { z } from "zod";
 import crypto from "crypto";
 import { getTodayISO } from "@/lib/format";
 import {
+  checkFailureRateLimit,
   checkRateLimit,
   clientIpFromRequest,
   rateLimitResponse,
+  recordRateLimitFailure,
 } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -29,10 +31,26 @@ const signNoticeSchema = z.object({
 });
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ token: string }> }
 ) {
   try {
+    const ip = clientIpFromRequest(request);
+    const failGate = checkFailureRateLimit({
+      key: "sign-notice",
+      identity: ip,
+      limit: 10,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!failGate.ok) return rateLimitResponse(failGate.retryAfterMs);
+    const reqGate = checkRateLimit({
+      key: "sign-notice-req",
+      identity: ip,
+      limit: 60,
+      windowMs: 60 * 1000,
+    });
+    if (!reqGate.ok) return rateLimitResponse(reqGate.retryAfterMs);
+
     const { token } = await context.params;
     const data = await withDatabaseReady(async () => {
       const [notice] = await db
@@ -53,23 +71,43 @@ export async function GET(
         .from(plots)
         .where(eq(plots.id, notice.plotId))
         .limit(1);
-      const [agency] = await db
+      const [agencyRow] = await db
         .select()
         .from(agencies)
         .where(eq(agencies.id, notice.agencyId))
         .limit(1);
+      const agency = agencyRow
+        ? (({
+            passwordHash: _ph,
+            ownerEmail: _oe,
+            ownerPhone: _op,
+            isPlatformOwner: _ipo,
+            ...safe
+          }) => {
+            void _ph;
+            void _oe;
+            void _op;
+            void _ipo;
+            return safe;
+          })(agencyRow)
+        : null;
 
       return { notice, tenant, plot, agency };
     });
 
     if (!data) {
+      recordRateLimitFailure({
+        key: "sign-notice",
+        identity: ip,
+        windowMs: 15 * 60 * 1000,
+      });
       return Response.json(
         { error: "Signing link not found or expired." },
-        { status: 404 }
+        { status: 404, headers: { "Cache-Control": "no-store" } }
       );
     }
 
-    return Response.json(data);
+    return Response.json(data, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("[GET /api/sign/notice/[token]] Error:", error);
     return Response.json({ error: "Failed to load notice" }, { status: 500 });

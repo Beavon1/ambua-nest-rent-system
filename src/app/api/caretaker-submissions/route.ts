@@ -12,7 +12,9 @@ import {
   tenants,
   vacateNotices,
 } from "@/db/schema";
-import { resolveActorContext, requireRoles, requireActorScope } from "@/lib/rbac";
+import { forbiddenResponse, resolveActorContext, requireRoles, requireActorScope } from "@/lib/rbac";
+import { staffCan } from "@/lib/staff";
+import { sanitizeMultilineText } from "@/lib/sanitize";
 import { writeAuditLog } from "@/lib/audit";
 import { collectPlotSubmissions, photosOf } from "@/lib/portal-submissions-server";
 import {
@@ -118,6 +120,9 @@ export async function POST(request: NextRequest) {
       "Only an agency admin can review caretaker submissions."
     );
     if (denied) return denied;
+    if (!staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot approve or apply caretaker submissions.");
+    }
 
     const writeDenied = await requireWriteAccess(actor);
     if (writeDenied) return writeDenied;
@@ -135,7 +140,8 @@ export async function POST(request: NextRequest) {
 
     const actorName = actor.actorName || "Admin";
     const now = new Date();
-    const { action, note } = parsed.data;
+    const { action } = parsed.data;
+    const note = sanitizeMultilineText(parsed.data.note, 600);
 
     const stage =
       action === "send_to_landlord" || action === "set_deposit"

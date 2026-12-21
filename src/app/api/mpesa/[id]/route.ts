@@ -8,7 +8,7 @@ import {
   tenants,
 } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { dispatchWhatsAppReceipt } from "@/lib/whatsapp-receipt";
@@ -19,9 +19,12 @@ import {
 import { writeAuditLog } from "@/lib/audit";
 import {
   assertSameAgency,
+  forbiddenResponse,
   requireRoles,
   resolveActorContext,
 } from "@/lib/rbac";
+import { staffCan } from "@/lib/staff";
+import { sanitizeMultilineText } from "@/lib/sanitize";
 
 import { requireWriteAccess } from "@/lib/tenant-guard";
 
@@ -49,6 +52,9 @@ export async function PATCH(
       "approve or reject Caretaker M-Pesa submissions"
     );
     if (denied) return denied;
+    if (!staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot approve or reject M-Pesa submissions.");
+    }
 
     const writeDenied = await requireWriteAccess(actor);
     if (writeDenied) return writeDenied;
@@ -101,7 +107,8 @@ export async function PATCH(
             reviewedBy: parsed.data.reviewedBy,
             reviewedAt: now.toISOString(),
             rejectionReason:
-              parsed.data.rejectionReason || "Rejected by Admin",
+              sanitizeMultilineText(parsed.data.rejectionReason, 500) ||
+              "Rejected by Admin",
           })
           .where(eq(mpesaSubmissions.id, id))
           .returning();
@@ -138,12 +145,17 @@ export async function PATCH(
         return { submission: updated, status: 200 as const };
       }
 
-      // Approve -> Strict deduplication check right before posting into payments
+      // Approve -> Strict agency-scoped deduplication check right before posting into payments
       if (sub.mpesaCode) {
         const [dupCode] = await db
           .select()
           .from(payments)
-          .where(eq(payments.mpesaCode, sub.mpesaCode))
+          .where(
+            and(
+              eq(payments.agencyId, sub.agencyId),
+              eq(payments.mpesaCode, sub.mpesaCode)
+            )
+          )
           .limit(1);
         if (dupCode) {
           return {
@@ -157,7 +169,12 @@ export async function PATCH(
         const [dupHash] = await db
           .select()
           .from(payments)
-          .where(eq(payments.rawMessageHash, sub.messageHash))
+          .where(
+            and(
+              eq(payments.agencyId, sub.agencyId),
+              eq(payments.rawMessageHash, sub.messageHash)
+            )
+          )
           .limit(1);
         if (dupHash) {
           return {

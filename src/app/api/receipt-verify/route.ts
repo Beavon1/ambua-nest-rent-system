@@ -4,6 +4,13 @@ import { withDatabaseReady } from "@/db/bootstrap";
 import { requireRoles, resolveActorContext } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { issueReceiptVerification, resolveReceiptVerification } from "@/lib/receipt-verification";
+import {
+  checkFailureRateLimit,
+  checkRateLimit,
+  clientIpFromRequest,
+  rateLimitResponse,
+  recordRateLimitFailure,
+} from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -72,12 +79,33 @@ export async function POST(request: NextRequest) {
  */
 export async function GET(request: NextRequest) {
   return withDatabaseReady(async () => {
+    const ip = clientIpFromRequest(request);
+    const failGate = checkFailureRateLimit({
+      key: "receipt-verify",
+      identity: ip,
+      limit: 10,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!failGate.ok) return rateLimitResponse(failGate.retryAfterMs);
+    const reqGate = checkRateLimit({
+      key: "receipt-verify-req",
+      identity: ip,
+      limit: 60,
+      windowMs: 60 * 1000,
+    });
+    if (!reqGate.ok) return rateLimitResponse(reqGate.retryAfterMs);
+
     const token = new URL(request.url).searchParams.get("token") ?? "";
     const resolved = await resolveReceiptVerification(token);
     if (!resolved.ok) {
+      recordRateLimitFailure({
+        key: "receipt-verify",
+        identity: ip,
+        windowMs: 15 * 60 * 1000,
+      });
       return Response.json(
         { valid: false, error: resolved.error, code: resolved.code },
-        { status: resolved.code === "NOT_FOUND" ? 404 : 410 }
+        { status: resolved.code === "NOT_FOUND" ? 404 : 410, headers: { "Cache-Control": "no-store" } }
       );
     }
     return Response.json(

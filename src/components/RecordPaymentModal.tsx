@@ -1,9 +1,19 @@
 "use client";
 
 import React, { useState } from "react";
-import { X, Smartphone, CheckCircle2, CloudOff, AlertCircle } from "lucide-react";
+import { X, Smartphone, CheckCircle2, CloudOff, AlertCircle, ClipboardPaste } from "lucide-react";
 import type { TenantLedgerItem } from "@/lib/types";
 import { formatKES, getTodayISO, normalizeMpesaCode } from "@/lib/format";
+import { kenyaDateTimeToIso, parseMpesaSms } from "@/lib/mpesa-parse";
+
+/** Transaction details that travel with the payment when an SMS was pasted. */
+interface SmsTransactionFields {
+  rawMessage: string;
+  transactionTime: string;
+  transactionAt: string;
+  payerName: string;
+  payerPhone: string;
+}
 
 interface RecordPaymentModalProps {
   open: boolean;
@@ -20,7 +30,7 @@ interface RecordPaymentModalProps {
     paymentDate: string;
     billingPeriod: string;
     notes: string;
-  }) => Promise<void>;
+  } & SmsTransactionFields) => Promise<void>;
   onQueueOffline: (payload: {
     tenant: TenantLedgerItem;
     amount: number;
@@ -29,7 +39,7 @@ interface RecordPaymentModalProps {
     paymentDate: string;
     billingPeriod: string;
     notes: string;
-  }) => void;
+  } & SmsTransactionFields) => void;
 }
 
 export function RecordPaymentModal(props: RecordPaymentModalProps) {
@@ -73,10 +83,62 @@ function RecordPaymentModalInner({
   const [paymentDate, setPaymentDate] = useState(getTodayISO());
   const [billingPeriod, setBillingPeriod] = useState(defaultPeriod);
   const [notes, setNotes] = useState("");
+  const [smsText, setSmsText] = useState("");
+  const [transactionTime, setTransactionTime] = useState("");
+  const [payerName, setPayerName] = useState("");
+  const [payerPhone, setPayerPhone] = useState("");
+  const [smsNotice, setSmsNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const selectedTenant = selectableTenants.find((t) => t.id === tenantId);
+
+  /** Parses a pasted M-Pesa SMS and prefills every field it can read. */
+  const handleSmsChange = (value: string) => {
+    setSmsText(value);
+    if (!value.trim()) {
+      setSmsNotice(null);
+      return;
+    }
+    const parsed = parseMpesaSms(value);
+    const found: string[] = [];
+    if (parsed.mpesaCode) {
+      setMpesaCode(parsed.mpesaCode);
+      found.push("code");
+    }
+    if (parsed.amount > 0) {
+      setAmount(String(parsed.amount));
+      found.push("amount");
+    }
+    if (parsed.paymentDate) {
+      setPaymentDate(parsed.paymentDate);
+      found.push("date");
+    }
+    if (parsed.paymentTime) {
+      setTransactionTime(parsed.paymentTime);
+      found.push("time");
+    }
+    setPaymentMethod("M-Pesa");
+    if (parsed.senderName) setPayerName(parsed.senderName);
+    if (parsed.senderPhone) setPayerPhone(parsed.senderPhone);
+    if (parsed.senderName || parsed.senderPhone) found.push("payer");
+    setSmsNotice(
+      found.length > 0
+        ? `Read from SMS: ${found.join(", ")}. Check the fields below before saving.`
+        : "Could not read this message. Fill the fields below manually."
+    );
+  };
+
+  const smsFields = (): SmsTransactionFields => {
+    const hasSms = smsText.trim().length > 0;
+    return {
+      rawMessage: hasSms ? smsText.trim() : "",
+      transactionTime: hasSms ? transactionTime : "",
+      transactionAt: hasSms ? kenyaDateTimeToIso(paymentDate, transactionTime) : "",
+      payerName: hasSms ? payerName.trim() : "",
+      payerPhone: hasSms ? payerPhone.trim() : "",
+    };
+  };
 
   const handleTenantChange = (nextId: string) => {
     setTenantId(nextId);
@@ -118,6 +180,7 @@ function RecordPaymentModalInner({
         paymentDate,
         billingPeriod,
         notes: notes.trim(),
+        ...smsFields(),
       });
       onClose();
       return;
@@ -133,6 +196,7 @@ function RecordPaymentModalInner({
         paymentDate,
         billingPeriod,
         notes: notes.trim(),
+        ...smsFields(),
       });
       onClose();
     } catch (err) {
@@ -195,6 +259,34 @@ function RecordPaymentModalInner({
               <p>{error}</p>
             </div>
           )}
+
+          {/* Paste full M-Pesa SMS: prefills code, amount, date/time and payer */}
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+            <label
+              htmlFor="mpesa-sms-paste"
+              className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-emerald-900"
+            >
+              <ClipboardPaste className="h-3.5 w-3.5" />
+              Paste Full M-Pesa SMS
+            </label>
+            <textarea
+              id="mpesa-sms-paste"
+              value={smsText}
+              onChange={(e) => handleSmsChange(e.target.value)}
+              rows={3}
+              placeholder="e.g. ULAGY56QOU Confirmed. Ksh5,000.00 received from JANE WANJIKU 0714228901 on 10/12/26 at 2:15 PM…"
+              className="w-full rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+            />
+            {smsNotice && (
+              <p className="mt-1.5 text-[11px] text-emerald-900">{smsNotice}</p>
+            )}
+            {(payerName || payerPhone) && smsText.trim() && (
+              <p className="mt-1 text-[11px] text-slate-600">
+                Payer: <strong>{payerName || "—"}</strong>
+                {payerPhone ? ` · ${payerPhone}` : ""}
+              </p>
+            )}
+          </div>
 
           {/* Tenant selector */}
           <div>
@@ -315,7 +407,7 @@ function RecordPaymentModalInner({
           </div>
 
           {/* Payment Date & Billing Period */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Payment Date
@@ -326,6 +418,18 @@ function RecordPaymentModalInner({
                 onChange={(e) => setPaymentDate(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
                 required
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Payment Time
+              </label>
+              <input
+                type="time"
+                value={transactionTime}
+                onChange={(e) => setTransactionTime(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
               />
             </div>
 

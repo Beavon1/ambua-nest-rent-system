@@ -22,6 +22,7 @@ import { requireWriteAccess } from "@/lib/tenant-guard";
 import { isFieldAgent } from "@/lib/staff";
 import { paymentModeForRail, type ReceivingMode } from "@/lib/payment-rails";
 import { stageApproval, stagedResponse } from "@/lib/approvals";
+import { encodeTransactionMeta } from "@/lib/mpesa-parse";
 import { formatKES } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -45,7 +46,14 @@ const createPaymentSchema = z.object({
   powerAmount: z.coerce.number().min(0).optional(),
   penaltyAmount: z.coerce.number().min(0).optional(),
   mpesaCode: z.string().trim().max(40).optional().default(""),
+  /** Full pasted M-Pesa confirmation SMS (stored verbatim with the payment). */
   rawMessage: z.string().trim().max(2000).optional().default(""),
+  /** 24-hour HH:MM of the M-Pesa transaction, when the SMS carried a time. */
+  transactionTime: z.string().trim().max(8).optional().default(""),
+  /** Exact transaction instant (ISO, Kenyan time) built from date + time. */
+  transactionAt: z.string().trim().max(40).optional().default(""),
+  payerName: z.string().trim().max(80).optional().default(""),
+  payerPhone: z.string().trim().max(20).optional().default(""),
   paymentMethod: z
     .enum(["M-Pesa", "Bank Transfer", "Cash", "Cheque"])
     .optional()
@@ -268,6 +276,13 @@ export async function POST(request: NextRequest) {
           paymentDate,
           billingPeriod,
           notes: parsed.data.notes,
+          stageReceiptJson: encodeTransactionMeta({
+            rawSms: parsed.data.rawMessage,
+            transactionTime: parsed.data.transactionTime,
+            transactionAt: parsed.data.transactionAt,
+            payerName: parsed.data.payerName,
+            payerPhone: parsed.data.payerPhone,
+          }),
           paymentMode,
           receivingMode,
           chargeType,

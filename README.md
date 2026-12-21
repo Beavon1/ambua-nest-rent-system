@@ -807,9 +807,6 @@ and `/api/health` reports the database state.
 - A failed boot is replayed **once** from a clean transaction (Render restarts,
   failovers, "database system is starting up").
 - Every boot logs its build id and records it in `schema_meta.bootstrap_version`;
-- Tenant-owned tables enable and force PostgreSQL row-level security for `ambua_runtime`. Runtime transactions must set all four GUCs with `SET LOCAL`/`set_config(..., true)`: `app.current_agency_id` (agency boundary), `app.portal_role` (portal credential role), `app.current_tenant_id` (tenant boundary), and `app.allowed_plot_ids` (comma-separated plot allowlist). Portal links and session credentials remain plot-scoped; schema migration adds no destructive column drops or renames.
-
-Database verification: `npm run check:ddl`, `npm run verify:bootstrap`, and `DATABASE_URL=... npm run verify:rls`.
   `/api/health` returns it as `bootstrapVersion`.
 
 ### Is Render serving the old build?

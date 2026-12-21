@@ -204,14 +204,20 @@ export function isWorkflowStage(value: unknown): value is WorkflowStage {
   return typeof value === "string" && (STAGE_ORDER as string[]).includes(value);
 }
 
-/** Strips any existing envelope and returns the human text only. */
+/** Strips ALL existing envelopes and returns the human text only. */
 export function stripMeta(value: string | null | undefined): string {
-  const raw = value ?? "";
-  const start = raw.indexOf(META_START);
-  if (start === -1) return raw.trim();
-  const end = raw.indexOf(META_END, start);
-  const tail = end === -1 ? "" : raw.slice(end + META_END.length);
-  return `${raw.slice(0, start)}${tail}`.trim();
+  let raw = value ?? "";
+  while (true) {
+    const start = raw.indexOf(META_START);
+    if (start === -1) break;
+    const end = raw.indexOf(META_END, start);
+    if (end === -1) {
+      raw = raw.slice(0, start);
+      break;
+    }
+    raw = `${raw.slice(0, start)}${raw.slice(end + META_END.length)}`;
+  }
+  return raw.trim();
 }
 
 /** Parses the envelope (if any) and always returns the clean human text. */
@@ -258,8 +264,11 @@ export function encodeMeta(
   humanText: string | null | undefined,
   meta: SubmissionMeta
 ): string {
-  const base = stripMeta(humanText);
-  const payload = JSON.stringify(meta);
+  const base = stripMeta(humanText)
+    .replace(/<!--/g, "")
+    .replace(/-->/g, "")
+    .trim();
+  const payload = JSON.stringify(meta).replace(/-->/g, "--\\u003e");
   return base ? `${base}\n\n${META_START}${payload}${META_END}` : `${META_START}${payload}${META_END}`;
 }
 

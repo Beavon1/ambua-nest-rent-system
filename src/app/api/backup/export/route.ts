@@ -14,7 +14,8 @@ import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
 import { asc, desc, eq, inArray } from "drizzle-orm";
 import crypto from "crypto";
 import { getTodayISO } from "@/lib/format";
-import { requireRoles, resolveActorContext } from "@/lib/rbac";
+import { forbiddenResponse, requireRoles, resolveActorContext } from "@/lib/rbac";
+import { staffCan } from "@/lib/staff";
 import type {
   AmbuaBackupV3,
   StampBorderStyle,
@@ -34,6 +35,9 @@ export async function GET(request: NextRequest) {
       "export agency JSON backups"
     );
     if (denied) return denied;
+    if (!staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot export full agency backups.");
+    }
     const requestedAgencyId = actor.agencyId;
 
     const snapshot = await withDatabaseReady<AmbuaBackupV3>(async () => {

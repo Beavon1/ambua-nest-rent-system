@@ -213,7 +213,7 @@ This notice is issued pursuant to the residential tenancy terms managed by ${age
       }
 
       const id = `not-${crypto.randomUUID().slice(0, 12)}`;
-      const signToken = `ntc-${crypto.randomBytes(10).toString("hex")}`;
+      const signToken = `ntc-${crypto.randomBytes(24).toString("base64url")}`;
       const now = new Date();
 
       const status = parsed.data.dispatchImmediately

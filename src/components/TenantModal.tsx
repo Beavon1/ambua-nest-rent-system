@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { X, UserPlus, Save, AlertCircle } from "lucide-react";
 import type { PlotSummary, TenantLedgerItem } from "@/lib/types";
 import { getTodayISO } from "@/lib/format";
+import { TenantPortalLinkCard } from "./PortalLinkSecurityControls";
 
 export interface TenantSavePayload {
   id?: string;
@@ -388,6 +389,14 @@ function TenantModalInner({
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
             />
           </div>
+
+          {editingTenant && (
+            <TenantPortalLinkCard
+              tenantId={editingTenant.id}
+              tenantName={editingTenant.fullName}
+              tenantPhone={editingTenant.phone}
+            />
+          )}
 
           <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
             <button

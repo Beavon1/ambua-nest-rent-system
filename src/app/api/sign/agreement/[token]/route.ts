@@ -15,9 +15,11 @@ import { z } from "zod";
 import crypto from "crypto";
 import { getTodayISO } from "@/lib/format";
 import {
+  checkFailureRateLimit,
   checkRateLimit,
   clientIpFromRequest,
   rateLimitResponse,
+  recordRateLimitFailure,
 } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -31,10 +33,26 @@ const signAgreementSchema = z.object({
 });
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ token: string }> }
 ) {
   try {
+    const ip = clientIpFromRequest(request);
+    const failGate = checkFailureRateLimit({
+      key: "sign-agreement",
+      identity: ip,
+      limit: 10,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!failGate.ok) return rateLimitResponse(failGate.retryAfterMs);
+    const reqGate = checkRateLimit({
+      key: "sign-agreement-req",
+      identity: ip,
+      limit: 60,
+      windowMs: 60 * 1000,
+    });
+    if (!reqGate.ok) return rateLimitResponse(reqGate.retryAfterMs);
+
     const { token } = await context.params;
     const result = await withDatabaseReady(async () => {
       const [agreement] = await db
@@ -55,13 +73,28 @@ export async function GET(
         .from(plots)
         .where(eq(plots.id, agreement.plotId))
         .limit(1);
-      const [agency] = plot
+      const [agencyRow] = plot
         ? await db
             .select()
             .from(agencies)
             .where(eq(agencies.id, plot.agencyId))
             .limit(1)
-        : await db.select().from(agencies).limit(1);
+        : [];
+      const agency = agencyRow
+        ? (({
+            passwordHash: _ph,
+            ownerEmail: _oe,
+            ownerPhone: _op,
+            isPlatformOwner: _ipo,
+            ...safe
+          }) => {
+            void _ph;
+            void _oe;
+            void _op;
+            void _ipo;
+            return safe;
+          })(agencyRow)
+        : null;
 
       const [inspection] = await db
         .select()
@@ -93,13 +126,18 @@ export async function GET(
     });
 
     if (!result) {
+      recordRateLimitFailure({
+        key: "sign-agreement",
+        identity: ip,
+        windowMs: 15 * 60 * 1000,
+      });
       return Response.json(
         { error: "Agreement signing link not found or expired." },
-        { status: 404 }
+        { status: 404, headers: { "Cache-Control": "no-store" } }
       );
     }
 
-    return Response.json(result);
+    return Response.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("[GET /api/sign/agreement/[token]] Error:", error);
     return Response.json(

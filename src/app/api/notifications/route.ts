@@ -82,15 +82,21 @@ export async function PATCH(request: NextRequest) {
           : actor.role;
 
       if (parsed.data.id) {
+        const whereCond =
+          actor.role === "admin"
+            ? and(
+                eq(systemNotifications.id, parsed.data.id),
+                eq(systemNotifications.agencyId, actor.agencyId)
+              )
+            : and(
+                eq(systemNotifications.id, parsed.data.id),
+                eq(systemNotifications.agencyId, actor.agencyId),
+                eq(systemNotifications.recipientRole, effectiveRole)
+              );
         await db
           .update(systemNotifications)
           .set({ isRead: true })
-          .where(
-            and(
-              eq(systemNotifications.id, parsed.data.id),
-              eq(systemNotifications.agencyId, actor.agencyId)
-            )
-          );
+          .where(whereCond);
       } else if (parsed.data.markAll) {
         await db
           .update(systemNotifications)

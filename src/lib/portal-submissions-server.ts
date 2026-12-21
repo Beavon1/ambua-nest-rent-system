@@ -112,9 +112,105 @@ export const KIND_LABELS: Record<SubmissionKind, string> = {
 export async function collectPlotSubmissions(
   agencyId: string,
   plotIds: string[],
-  limit = 60
+  limit = 60,
+  options?: { includeRemittances?: boolean; tenantId?: string }
 ): Promise<PortalSubmissionEntry[]> {
   if (plotIds.length === 0) return [];
+  const includeRemittances = options?.includeRemittances !== false;
+  const scopedTenantId = (options?.tenantId ?? "").trim();
+
+  if (scopedTenantId) {
+    // Strictly tenant-scoped view: only their own maintenance tickets and payment references.
+    const [tenantRows, tickets, pastes] = await Promise.all([
+      db
+        .select({
+          id: tenants.id,
+          plotId: tenants.plotId,
+          unitNumber: tenants.unitNumber,
+          fullName: tenants.fullName,
+        })
+        .from(tenants)
+        .where(and(eq(tenants.agencyId, agencyId), eq(tenants.id, scopedTenantId)))
+        .limit(1),
+      db
+        .select()
+        .from(maintenanceRequests)
+        .where(
+          and(
+            eq(maintenanceRequests.agencyId, agencyId),
+            eq(maintenanceRequests.tenantId, scopedTenantId)
+          )
+        )
+        .orderBy(desc(maintenanceRequests.createdAt))
+        .limit(limit),
+      db
+        .select()
+        .from(mpesaSubmissions)
+        .where(
+          and(
+            eq(mpesaSubmissions.agencyId, agencyId),
+            eq(mpesaSubmissions.tenantId, scopedTenantId)
+          )
+        )
+        .orderBy(desc(mpesaSubmissions.createdAt))
+        .limit(limit),
+    ]);
+    const tenant = tenantRows[0];
+    const entries: PortalSubmissionEntry[] = [];
+    for (const ticket of tickets) {
+      const { text, meta } = decodeMeta(ticket.description);
+      entries.push({
+        ...baseEntry(),
+        source: "maintenance",
+        id: ticket.id,
+        kind: meta?.kind ?? "repair",
+        workflow: meta?.workflow ?? "caretaker_submitted",
+        title: ticket.title,
+        detail: text || ticket.description || "",
+        plotId: ticket.plotId,
+        unitNumber: ticket.unitNumber || tenant?.unitNumber || "",
+        tenantName: tenant?.fullName ?? "",
+        createdAt: iso(ticket.createdAt),
+        photos: (meta?.photos ?? []).map((photo) => photo.dataUrl),
+        scope: meta?.scope ?? "",
+        category: meta?.category ?? "",
+        adminNotes: meta?.adminNotes ?? "",
+        submittedByName: ticket.reportedByName || "",
+        priority: ticket.priority,
+        awaitingLandlord: false,
+      });
+    }
+    for (const paste of pastes) {
+      const { text } = decodeMeta(paste.rawMessage);
+      entries.push({
+        ...baseEntry(),
+        source: "mpesa",
+        id: paste.id,
+        kind: "mpesa_paste",
+        workflow:
+          paste.status === "approved"
+            ? "approved"
+            : paste.status === "rejected"
+              ? "rejected"
+              : "caretaker_submitted",
+        title: `M-Pesa ${paste.mpesaCode || "reference"}`,
+        detail: text || paste.rawMessage,
+        plotId: paste.plotId,
+        unitNumber: tenant?.unitNumber ?? "",
+        tenantName: tenant?.fullName ?? "",
+        createdAt: iso(paste.createdAt),
+        amount: Number(paste.parsedAmount) || 0,
+        reference: paste.mpesaCode,
+        submittedByName: paste.submittedByName,
+        awaitingLandlord: false,
+        adminNotes: paste.rejectionReason || "",
+      });
+    }
+    return entries
+      .filter((entry) => entry.createdAt)
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+      .slice(0, limit);
+  }
 
   const [tenantRows, tickets, pastes, meters, inspections, vacates, remits] =
     await Promise.all([
@@ -183,17 +279,19 @@ export async function collectPlotSubmissions(
         )
         .orderBy(desc(vacateNotices.createdAt))
         .limit(limit),
-      db
-        .select()
-        .from(remittances)
-        .where(
-          and(
-            eq(remittances.agencyId, agencyId),
-            inArray(remittances.plotId, plotIds)
-          )
-        )
-        .orderBy(desc(remittances.createdAt))
-        .limit(limit),
+      includeRemittances
+        ? db
+            .select()
+            .from(remittances)
+            .where(
+              and(
+                eq(remittances.agencyId, agencyId),
+                inArray(remittances.plotId, plotIds)
+              )
+            )
+            .orderBy(desc(remittances.createdAt))
+            .limit(limit)
+        : Promise.resolve([]),
     ]);
 
   const tenantMap = new Map(tenantRows.map((row) => [row.id, row]));

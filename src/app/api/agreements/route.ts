@@ -145,7 +145,7 @@ export async function POST(request: NextRequest) {
       const agreementDate = parsed.data.agreementDate || getTodayISO();
       const now = new Date();
       const id = `agr-${crypto.randomUUID().slice(0, 12)}`;
-      const signToken = `agr-${crypto.randomBytes(10).toString("hex")}`;
+      const signToken = `agr-${crypto.randomBytes(24).toString("base64url")}`;
 
       const workflowStage = parsed.data.startWorkflow
         ? hasCaretaker

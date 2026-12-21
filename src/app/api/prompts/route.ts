@@ -6,6 +6,8 @@ import { plots, tenants } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import {
   assertPlotScope,
+  assertTenantScope,
+  forbiddenResponse,
   requireActorScope,
   requireRoles,
   resolveActorContext,
@@ -80,6 +82,9 @@ export async function GET(request: NextRequest) {
 
     // ---- Tenant / caretaker: needs a tenant in this agency ----------------
     if (kind === "tenant" || kind === "caretaker") {
+      if (kind === "caretaker" && actor.role === "tenant") {
+        return forbiddenResponse("Forbidden: tenants cannot view caretaker prompts.");
+      }
       if (!parsed.data.tenantId) {
         return Response.json({ error: "A tenant is required.", code: "INVALID_INPUT" }, { status: 400 });
       }
@@ -93,6 +98,8 @@ export async function GET(request: NextRequest) {
 
       const scopeErr = assertPlotScope(actor, row.plot, "view this tenant's prompt");
       if (scopeErr) return scopeErr;
+      const tenantErr = assertTenantScope(actor, row.tenant.id, "view this tenant's prompt");
+      if (tenantErr) return tenantErr;
 
       const [{ summary, rail }, bill, snapshot] = await withDatabaseReady(() =>
         Promise.all([
@@ -160,6 +167,9 @@ export async function GET(request: NextRequest) {
     }
 
     // ---- Landlord: payout confirmation or commission invoice --------------
+    if (actor.role === "tenant" || actor.role === "caretaker") {
+      return forbiddenResponse("Forbidden: only admin or landlord can view landlord prompts.");
+    }
     const plotId = parsed.data.plotId || "";
     if (!plotId) {
       return Response.json({ error: "A plot is required.", code: "INVALID_INPUT" }, { status: 400 });

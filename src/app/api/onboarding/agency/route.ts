@@ -15,7 +15,13 @@ import {
 import { createSession, withSessionCookie } from "@/lib/session";
 import { writeAuditLog } from "@/lib/audit";
 import { recordAuthEvent } from "@/lib/auth-audit";
-import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/rate-limit";
+import {
+  checkFailureRateLimit,
+  checkRateLimit,
+  clientIpFromRequest,
+  rateLimitResponse,
+  recordRateLimitFailure,
+} from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +43,22 @@ function appBaseUrl(request: NextRequest): string {
  */
 export async function GET(request: NextRequest) {
   return withDatabaseReady(async () => {
+    const ip = clientIpFromRequest(request);
+    const failGate = checkFailureRateLimit({
+      key: "onboarding-invite",
+      identity: ip,
+      limit: 10,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!failGate.ok) return rateLimitResponse(failGate.retryAfterMs);
+    const reqGate = checkRateLimit({
+      key: "onboarding-invite-req",
+      identity: ip,
+      limit: 60,
+      windowMs: 60 * 1000,
+    });
+    if (!reqGate.ok) return rateLimitResponse(reqGate.retryAfterMs);
+
     const token = (new URL(request.url).searchParams.get("invite_token") ?? "").trim();
     if (!token) {
       return Response.json(
@@ -52,6 +74,11 @@ export async function GET(request: NextRequest) {
       .limit(1);
 
     if (!invite) {
+      recordRateLimitFailure({
+        key: "onboarding-invite",
+        identity: ip,
+        windowMs: 15 * 60 * 1000,
+      });
       return Response.json(
         { valid: false, reason: "not_found" },
         { status: 404, headers: { "Cache-Control": "no-store" } }

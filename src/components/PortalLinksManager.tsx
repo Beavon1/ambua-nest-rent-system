@@ -12,6 +12,7 @@ import {
   Loader2,
   MessageCircle,
   RefreshCw,
+  RotateCw,
   ShieldCheck,
   Trash2,
   UserRound,
@@ -24,12 +25,23 @@ interface PlotOption {
   code: string;
 }
 
+interface TenantOption {
+  id: string;
+  plotId: string;
+  plotName: string;
+  fullName: string;
+  unitNumber: string;
+  phone: string;
+}
+
 interface PortalLinkView {
   id: string;
-  role: "caretaker" | "landlord";
+  role: "caretaker" | "landlord" | "tenant";
   recipientName: string;
   recipientPhone: string;
   plotId: string;
+  tenantId?: string;
+  unitNumber?: string;
   plotIds: string[];
   plotNames: string[];
   permissions: Record<string, boolean>;
@@ -88,6 +100,7 @@ export function PortalLinksManager({
 }: PortalLinksManagerProps) {
   const [links, setLinks] = useState<PortalLinkView[]>([]);
   const [plots, setPlots] = useState<PlotOption[]>([]);
+  const [tenants, setTenants] = useState<TenantOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState("");
@@ -111,10 +124,11 @@ export function PortalLinksManager({
     [workspacePlotsKey]
   );
 
-  const [role, setRole] = useState<"caretaker" | "landlord">("caretaker");
+  const [role, setRole] = useState<"caretaker" | "landlord" | "tenant">("caretaker");
   const [recipientName, setRecipientName] = useState("");
   const [recipientPhone, setRecipientPhone] = useState("");
   const [plotId, setPlotId] = useState("");
+  const [tenantId, setTenantId] = useState("");
   const [plotIds, setPlotIds] = useState<string[]>([]);
 
   /**
@@ -147,6 +161,7 @@ export function PortalLinksManager({
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Could not load portal links.");
       setLinks(json.links ?? []);
+      setTenants(Array.isArray(json.tenants) ? (json.tenants as TenantOption[]) : []);
 
       const serverPlots = mergePlots(
         Array.isArray(json.plots) ? json.plots : [],
@@ -194,6 +209,7 @@ export function PortalLinksManager({
     setRecipientName("");
     setRecipientPhone("");
     setPlotId("");
+    setTenantId("");
     setPlotIds([]);
   };
 
@@ -201,7 +217,7 @@ export function PortalLinksManager({
     event.preventDefault();
     setError(null);
 
-    if (!recipientName.trim()) {
+    if (role !== "tenant" && !recipientName.trim()) {
       setError("Enter the recipient's name.");
       return;
     }
@@ -213,17 +229,25 @@ export function PortalLinksManager({
       setError("Choose at least one property for this landlord.");
       return;
     }
+    if (role === "tenant" && !tenantId) {
+      setError("Choose the active tenant for this portal link.");
+      return;
+    }
 
     setSaving(true);
     try {
+      const selectedTenant = tenants.find((t) => t.id === tenantId);
       const res = await fetch("/api/admin/portal-links", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           role,
-          recipientName: recipientName.trim(),
-          recipientPhone: recipientPhone.trim(),
+          recipientName:
+            recipientName.trim() || selectedTenant?.fullName || "",
+          recipientPhone:
+            recipientPhone.trim() || selectedTenant?.phone || "",
           plotId: role === "caretaker" ? plotId : "",
+          tenantId: role === "tenant" ? tenantId : "",
           plotIds: role === "landlord" ? plotIds : [],
         }),
       });
@@ -282,9 +306,45 @@ export function PortalLinksManager({
     const message =
       link.role === "landlord"
         ? `Hello ${link.recipientName}, here is your private landlord portal for ${link.plotNames.join(", ")}. You can view rent collected vs arrears, water arrears, notices, maintenance and your monthly statement: ${link.url}`
+        : link.role === "tenant"
+        ? `Hello ${link.recipientName}, here is your private tenant portal for ${link.plotNames.join(", ")}${link.unitNumber ? ` Unit ${link.unitNumber}` : ""}. You can view your rent and water balances, submit payment references and log maintenance requests: ${link.url}`
         : `Hello ${link.recipientName}, here is your private caretaker portal for ${link.plotNames.join(", ")}. You can view the tenant roster, submit water bills and raise maintenance tickets: ${link.url}`;
     const base = digits ? `https://wa.me/${digits}` : "https://wa.me/";
     window.open(`${base}?text=${encodeURIComponent(message)}`, "_blank", "noreferrer");
+  };
+
+  const rotate = async (link: PortalLinkView) => {
+    if (
+      !window.confirm(
+        `Rotate the ${link.role} link for ${link.recipientName}? The previous URL will stop working immediately.`
+      )
+    ) {
+      return;
+    }
+    setBusyId(link.id);
+    try {
+      const res = await fetch(`/api/admin/portal-links/${link.id}/rotate`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Could not rotate the link.");
+      setLinks((current) =>
+        current.map((item) =>
+          item.id === link.id ? (json.link as PortalLinkView) : item
+        )
+      );
+      setRevealed((current) => ({ ...current, [link.id]: true }));
+      try {
+        await navigator.clipboard.writeText(json.link.url as string);
+        onToast("success", "Link rotated and new URL copied.");
+      } catch {
+        onToast("success", "Link rotated — old URL is now invalid.");
+      }
+    } catch (err) {
+      onToast("error", err instanceof Error ? err.message : "Could not rotate the link.");
+    } finally {
+      setBusyId("");
+    }
   };
 
   const revoke = async (link: PortalLinkView) => {
@@ -304,7 +364,7 @@ export function PortalLinksManager({
       if (!res.ok) throw new Error(json.error || "Could not revoke the link.");
       setLinks((current) =>
         current.map((item) =>
-          item.id === link.id ? { ...item, isActive: false } : item
+          item.id === link.id ? { ...item, isActive: false, url: "" } : item
         )
       );
       onToast("success", "Portal link revoked.");
@@ -324,7 +384,7 @@ export function PortalLinksManager({
           </span>
           <div>
             <h2 className="text-sm font-extrabold text-slate-900">
-              Caretaker &amp; Landlord Links
+              Caretaker, Landlord &amp; Tenant Links
             </h2>
             <p className="mt-0.5 max-w-xl text-[11px] leading-relaxed text-slate-500">
               Share a private, revocable link instead of an access code. Caretakers
@@ -377,7 +437,7 @@ export function PortalLinksManager({
             <div>
               <label className="text-[11px] font-bold text-slate-700">Role</label>
               <div className="mt-1 flex gap-1.5">
-                {(["caretaker", "landlord"] as const).map((option) => (
+                {(["caretaker", "landlord", "tenant"] as const).map((option) => (
                   <button
                     key={option}
                     type="button"
@@ -390,6 +450,8 @@ export function PortalLinksManager({
                   >
                     {option === "caretaker" ? (
                       <ShieldCheck className="h-3 w-3" />
+                    ) : option === "tenant" ? (
+                      <UserRound className="h-3 w-3" />
                     ) : (
                       <Building2 className="h-3 w-3" />
                     )}
@@ -462,6 +524,35 @@ export function PortalLinksManager({
                     Refresh list
                   </button>
                 </div>
+              </div>
+            ) : role === "tenant" ? (
+              <div>
+                <label className="text-[11px] font-bold text-slate-700">
+                  Active tenant
+                </label>
+                <select
+                  value={tenantId}
+                  onChange={(event) => {
+                    const id = event.target.value;
+                    setTenantId(id);
+                    const match = tenants.find((t) => t.id === id);
+                    if (match) {
+                      if (!recipientName.trim()) setRecipientName(match.fullName);
+                      if (!recipientPhone.trim()) setRecipientPhone(match.phone);
+                    }
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                >
+                  <option value="">Select tenant…</option>
+                  {tenants.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.fullName} — {formatPlotName(t.plotName)} Unit {t.unitNumber}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Bound strictly to this tenancy — cannot view other units or alter balances.
+                </p>
               </div>
             ) : (
               <div>
@@ -557,7 +648,9 @@ export function PortalLinksManager({
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {Object.entries(PERMISSION_LABELS).map(([key, label]) => {
                 const allowed =
-                  role === "caretaker"
+                  role === "tenant"
+                    ? key === "maintenance"
+                    : role === "caretaker"
                     ? !["financials", "statements", "evictions"].includes(key)
                     : true;
                 return (
@@ -699,6 +792,19 @@ export function PortalLinksManager({
                     >
                       <MessageCircle className="h-3 w-3" /> WhatsApp
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => void rotate(link)}
+                      disabled={busyId === link.id}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-40"
+                    >
+                      {busyId === link.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <RotateCw className="h-3 w-3" />
+                      )}
+                      {link.isActive ? "Rotate" : "Re-issue"}
+                    </button>
                     {link.isActive && (
                       <button
                         type="button"
@@ -706,11 +812,7 @@ export function PortalLinksManager({
                         disabled={busyId === link.id}
                         className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 transition hover:bg-rose-100 disabled:opacity-40"
                       >
-                        {busyId === link.id ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-3 w-3" />
-                        )}
+                        <Trash2 className="h-3 w-3" />
                         Revoke
                       </button>
                     )}

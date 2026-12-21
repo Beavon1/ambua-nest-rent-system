@@ -11,7 +11,7 @@ import {
   systemNotifications,
   vacateNotices,
 } from "@/db/schema";
-import { resolvePortalLink } from "@/lib/portal-link-server";
+import { resolvePortalLinkWithRateLimit } from "@/lib/portal-link-server";
 import { writeAuditLog } from "@/lib/audit";
 import {
   advanceWorkflow,
@@ -25,6 +25,7 @@ import {
   rejectPaymentSubmission,
   stageOf,
 } from "@/lib/receipt-stages";
+import { sanitizeMultilineText } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
 
@@ -61,13 +62,8 @@ export async function POST(
 ) {
   return withDatabaseReady(async () => {
     const { token } = await params;
-    const resolved = await resolvePortalLink(token);
-    if (!resolved.ok) {
-      return Response.json(
-        { error: resolved.error, code: resolved.code },
-        { status: resolved.status, headers: { "Cache-Control": "no-store" } }
-      );
-    }
+    const resolved = await resolvePortalLinkWithRateLimit(request, token);
+    if (!resolved.ok) return resolved.response;
 
     const { link, role, plotIds, permissions } = resolved.value;
     if (role !== "landlord") {
@@ -100,6 +96,8 @@ export async function POST(
 
     const actorName = link.recipientName || "Landlord";
     const now = new Date();
+    const cleanNote = sanitizeMultilineText(parsed.data.note, 600);
+    parsed.data.note = cleanNote;
     const decision = parsed.data.decision;
     const stage = stageForLandlordDecision(decision);
     const inScope = (plotId: string) => plotIds.includes(plotId);

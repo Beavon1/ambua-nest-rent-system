@@ -1,33 +1,27 @@
 import { withDatabaseReady } from "@/db/bootstrap";
 import {
   buildPortalPayload,
-  resolvePortalLink,
+  resolvePortalLinkWithRateLimit,
   touchPortalLink,
 } from "@/lib/portal-link-server";
 
 export const dynamic = "force-dynamic";
 
 /**
- * GET /api/portal/[token] — the caretaker/landlord portal payload.
+ * GET /api/portal/[token] — the caretaker/landlord/tenant portal payload.
  *
  * The token *is* the credential: it is unguessable (32 random bytes), scoped to
- * fixed plots and revocable. No session cookie is involved, so the same URL can
- * be opened from any phone. Reads are never blocked by a trial state — a lapsed
- * workspace's caretaker must still be able to work the plot.
+ * fixed plots (or a single active tenancy), rate-limited against brute force,
+ * and revocable.
  */
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ token: string }> }
 ) {
   return withDatabaseReady(async () => {
     const { token } = await params;
-    const resolved = await resolvePortalLink(token);
-    if (!resolved.ok) {
-      return Response.json(
-        { error: resolved.error, code: resolved.code },
-        { status: resolved.status, headers: { "Cache-Control": "no-store" } }
-      );
-    }
+    const resolved = await resolvePortalLinkWithRateLimit(request, token);
+    if (!resolved.ok) return resolved.response;
 
     const payload = await buildPortalPayload(resolved.value);
     await touchPortalLink(resolved.value.link.id);

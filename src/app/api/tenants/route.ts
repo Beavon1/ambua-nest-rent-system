@@ -245,7 +245,7 @@ export async function POST(request: NextRequest) {
           status: tenant.status === "vacated" ? "terminated" : "active",
           terms: draftTerms,
           signedAt: "",
-          signToken: `agr-${crypto.randomBytes(10).toString("hex")}`,
+          signToken: `agr-${crypto.randomBytes(24).toString("base64url")}`,
           workflowStage,
           requiresCaretakerApproval: hasCaretaker,
           isLocked: false,

@@ -6,11 +6,15 @@ import { agencies, payments, plots } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import {
   assertPlotScope,
+  assertTenantScope,
+  forbiddenResponse,
   requireActorScope,
   requireRoles,
   resolveActorContext,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { staffCan } from "@/lib/staff";
+import { sanitizeMultilineText } from "@/lib/sanitize";
 import {
   STAGES,
   advancePaymentStage,
@@ -54,6 +58,8 @@ export async function GET(
       const scopeErr = assertPlotScope(actor, row.plot, "view this receipt");
       if (scopeErr) return scopeErr;
     }
+    const tenantErr = assertTenantScope(actor, row.payment.tenantId, "view this receipt");
+    if (tenantErr) return tenantErr;
 
     const stage = stageOf(row.payment.approvalStage);
     return Response.json(
@@ -117,6 +123,9 @@ export async function POST(
       "advance a receipt stage"
     );
     if (denied) return denied;
+    if (actor.role === "admin" && !staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot advance or void receipt stages.");
+    }
 
     const writeDenied = await requireWriteAccess(actor);
     if (writeDenied) return writeDenied;
@@ -128,6 +137,7 @@ export async function POST(
         { status: 400 }
       );
     }
+    parsed.data.note = sanitizeMultilineText(parsed.data.note, 400);
 
     const [row] = await db
       .select({ payment: payments, plot: plots, agencyName: agencies.name })

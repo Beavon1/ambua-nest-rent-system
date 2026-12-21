@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
 import { plots } from "@/db/schema";
-import { resolvePortalLink } from "@/lib/portal-link-server";
+import { resolvePortalLinkWithRateLimit } from "@/lib/portal-link-server";
 import { writeAuditLog } from "@/lib/audit";
 import { getVaultEntry, saveVaultEntry } from "@/lib/signature-vault";
 import { stampSnapshot } from "@/lib/signature-types";
@@ -57,18 +57,13 @@ async function landlordNamesForLink(
 }
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ token: string }> }
 ) {
   return withDatabaseReady(async () => {
     const { token } = await params;
-    const resolved = await resolvePortalLink(token);
-    if (!resolved.ok) {
-      return Response.json(
-        { error: resolved.error, code: resolved.code },
-        { status: resolved.status, headers: { "Cache-Control": "no-store" } }
-      );
-    }
+    const resolved = await resolvePortalLinkWithRateLimit(request, token);
+    if (!resolved.ok) return resolved.response;
     const { link, role, plotIds } = resolved.value;
     if (role !== "landlord") {
       return Response.json(
@@ -105,13 +100,8 @@ export async function POST(
 ) {
   return withDatabaseReady(async () => {
     const { token } = await params;
-    const resolved = await resolvePortalLink(token);
-    if (!resolved.ok) {
-      return Response.json(
-        { error: resolved.error, code: resolved.code },
-        { status: resolved.status, headers: { "Cache-Control": "no-store" } }
-      );
-    }
+    const resolved = await resolvePortalLinkWithRateLimit(request, token);
+    if (!resolved.ok) return resolved.response;
     const { link, role, plotIds } = resolved.value;
     if (role !== "landlord") {
       return Response.json(

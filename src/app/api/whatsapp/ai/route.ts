@@ -12,6 +12,7 @@ import {
   processWhatsAppAiChat,
   type VerifiedWhatsAppRole,
 } from "@/lib/whatsapp-ai";
+import { sanitizeMultilineText } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
 
@@ -96,7 +97,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Strict RBAC guard: Only Agency Admin can simulate arbitrary roles inside their own agency.
-    // Non-admins are strictly pinned to their own verified role & scope!
+    // Non-admins are strictly pinned to their own verified role & scope — body simulate* fields are ignored!
     let effectiveSimRole: VerifiedWhatsAppRole | undefined =
       parsed.data.simulateRole;
     let effectiveLandlord = parsed.data.simulateLandlordName;
@@ -105,16 +106,16 @@ export async function POST(request: NextRequest) {
 
     if (actor.role !== "admin") {
       effectiveSimRole = actor.role;
-      effectiveLandlord = actor.landlordName || effectiveLandlord;
-      effectiveCaretaker = actor.caretakerName || effectiveCaretaker;
-      effectiveTenantId = actor.tenantId || effectiveTenantId;
+      effectiveLandlord = actor.landlordName;
+      effectiveCaretaker = actor.caretakerName;
+      effectiveTenantId = actor.tenantId;
     }
 
     const result = await withDatabaseReady(() =>
       processWhatsAppAiChat({
         agencyId: actor.agencyId,
         senderPhone: parsed.data.senderPhone,
-        message: parsed.data.message,
+        message: sanitizeMultilineText(parsed.data.message, 2000),
         channel: "simulator",
         billingPeriod: parsed.data.billingPeriod,
         simulateRole: effectiveSimRole,

@@ -4,7 +4,8 @@ import { portalAccessCodes } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { and, eq } from "drizzle-orm";
 import { revokeAccessCode } from "@/lib/access-codes";
-import { requireRoles, resolveActorContext } from "@/lib/rbac";
+import { forbiddenResponse, requireRoles, resolveActorContext } from "@/lib/rbac";
+import { staffCan } from "@/lib/staff";
 import { normalizeRole, revokeSessionsForScope } from "@/lib/session";
 import { recordAuthEvent } from "@/lib/auth-audit";
 import { writeAuditLog } from "@/lib/audit";
@@ -23,6 +24,9 @@ export async function DELETE(
     const actor = await withDatabaseReady(() => resolveActorContext(request));
     const denied = requireRoles(actor, ["admin"], "revoke portal access codes");
     if (denied) return denied;
+    if (!staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot revoke portal access codes.");
+    }
 
     const writeDenied = await requireWriteAccess(actor);
     if (writeDenied) return writeDenied;

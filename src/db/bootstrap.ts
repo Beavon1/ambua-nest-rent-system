@@ -1,7 +1,6 @@
 import crypto from "crypto";
 import type { PoolClient } from "pg";
 import { pool } from "./index";
-import { rlsAndIconDdl } from "./rls";
 
 export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
 
@@ -3146,9 +3145,6 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
     for (const statement of utilityBillingDdl) {
       await client.query(statement);
     }
-
-    // RLS installation is part of this savepoint-guarded migration transaction.
-    await rlsAndIconDdl(client as unknown as import("pg").PoolClient);
 
     // Record which bootstrap build completed. Never fatal: the marker is a
     // diagnostic, not a functional dependency.

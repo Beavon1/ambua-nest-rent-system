@@ -14,7 +14,7 @@
 import crypto from "crypto";
 import { db } from "@/db";
 import { whatsappMessages } from "@/db/schema";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 export type WhatsAppDirection = "inbound" | "outbound";
 export type WhatsAppStatus =
@@ -60,6 +60,22 @@ export function shouldAdvanceStatus(
   return STATUS_RANK[next] > STATUS_RANK[current];
 }
 
+/**
+ * True when `error` is a Postgres unique-violation (SQLSTATE 23505).
+ *
+ * Drizzle wraps driver errors in `DrizzleQueryError`, so the code can sit on
+ * the error itself or one level down on `cause` — the same pattern
+ * `utility-billing.ts` and `evictions-server.ts` use.
+ */
+export function isUniqueViolation(error: unknown): boolean {
+  let candidate = error as { code?: string; cause?: unknown } | null | undefined;
+  for (let depth = 0; depth < 4 && candidate; depth += 1) {
+    if (candidate.code === "23505") return true;
+    candidate = candidate.cause as typeof candidate;
+  }
+  return false;
+}
+
 export interface RecordWhatsAppMessageInput {
   agencyId: string;
   direction: WhatsAppDirection;
@@ -76,8 +92,15 @@ export interface RecordWhatsAppMessageInput {
 }
 
 /**
- * Inserts a message row, or returns the existing one when `waMessageId` was
- * already seen (idempotent). Never throws for a duplicate.
+ * Inserts a message row, or folds into the existing one when `waMessageId`
+ * was already seen: one idempotent upsert against the partial unique index
+ * `(agency_id, wa_message_id) WHERE wa_message_id <> ''`.
+ *
+ * On conflict the write refreshes `status`, `error`, `attempts` and
+ * `updated_at` instead of raising 23505, so a retried webhook delivery always
+ * resolves cleanly. An empty `waMessageId` carries no dedup key (the index
+ * skips empty ids), so the insert is skipped entirely.
+ * Never throws for a duplicate.
  */
 export async function recordWhatsAppMessage(
   input: RecordWhatsAppMessageInput
@@ -85,45 +108,54 @@ export async function recordWhatsAppMessage(
   const waMessageId = (input.waMessageId ?? "").slice(0, 160);
   const agencyId = input.agencyId;
 
-  if (waMessageId) {
-    const [existing] = await db
-      .select({ id: whatsappMessages.id })
-      .from(whatsappMessages)
-      .where(
-        and(
-          eq(whatsappMessages.agencyId, agencyId),
-          eq(whatsappMessages.waMessageId, waMessageId)
-        )
-      )
-      .limit(1);
-    if (existing) return { id: existing.id, duplicate: true };
-  }
+  // No dedup key: without a message id nothing can collide, and the partial
+  // unique index ignores empty ids — skip the insert.
+  if (!waMessageId) return { id: "", duplicate: false };
 
   const id = `wam-${crypto.randomUUID().slice(0, 12)}`;
   const now = new Date();
+  const status =
+    input.status ?? (input.direction === "inbound" ? "delivered" : "queued");
+  const error = (input.error ?? "").slice(0, 400);
+  const attempts = input.attempts ?? 1;
 
   try {
-    await db.insert(whatsappMessages).values({
-      id,
-      agencyId,
-      direction: input.direction,
-      waMessageId,
-      relatedType: input.relatedType ?? "",
-      relatedId: (input.relatedId ?? "").slice(0, 120),
-      recipientPhone: (input.recipientPhone ?? "").slice(0, 40),
-      templateName: (input.templateName ?? "").slice(0, 80),
-      bodyPreview: (input.bodyPreview ?? "").slice(0, 400),
-      status: input.status ?? (input.direction === "inbound" ? "delivered" : "queued"),
-      error: (input.error ?? "").slice(0, 400),
-      provider: input.provider ?? "cloud",
-      attempts: input.attempts ?? 1,
-      createdAt: now,
-      updatedAt: now,
-    });
-    return { id, duplicate: false };
-  } catch (error) {
-    // Unique-index race: another request inserted the same wa_message_id.
-    if ((error as { code?: string }).code === "23505") {
+    const [row] = await db
+      .insert(whatsappMessages)
+      .values({
+        id,
+        agencyId,
+        direction: input.direction,
+        waMessageId,
+        relatedType: input.relatedType ?? "",
+        relatedId: (input.relatedId ?? "").slice(0, 120),
+        recipientPhone: (input.recipientPhone ?? "").slice(0, 40),
+        templateName: (input.templateName ?? "").slice(0, 80),
+        bodyPreview: (input.bodyPreview ?? "").slice(0, 400),
+        status,
+        error,
+        provider: input.provider ?? "cloud",
+        attempts,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        // The unique index is partial, so repeat its predicate here or
+        // Postgres cannot infer the conflict target (error 42P10).
+        target: [whatsappMessages.agencyId, whatsappMessages.waMessageId],
+        targetWhere: sql`${whatsappMessages.waMessageId} <> ''`,
+        set: { status, error, attempts, updatedAt: now },
+      })
+      .returning({ id: whatsappMessages.id });
+
+    // The conflict-update path keeps the row's original id, so a different id
+    // coming back means the row already existed → duplicate.
+    return { id: row.id, duplicate: row.id !== id };
+  } catch (insertError) {
+    // Safety net: a unique violation that still escapes the upsert (e. a
+    // concurrent writer on another code path) resolves to the existing row
+    // instead of bubbling a 23505 into the webhook response.
+    if (isUniqueViolation(insertError)) {
       const [existing] = await db
         .select({ id: whatsappMessages.id })
         .from(whatsappMessages)
@@ -136,7 +168,7 @@ export async function recordWhatsAppMessage(
         .limit(1);
       if (existing) return { id: existing.id, duplicate: true };
     }
-    throw error;
+    throw insertError;
   }
 }
 

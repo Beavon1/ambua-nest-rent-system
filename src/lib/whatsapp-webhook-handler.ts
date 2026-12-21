@@ -17,6 +17,7 @@ import { processWhatsAppAiChat } from "./whatsapp-ai";
 import {
   advanceWhatsAppStatus,
   findAgencyForWaMessage,
+  isUniqueViolation,
   isWhatsAppStatus,
   recordWhatsAppMessage,
 } from "./whatsapp-log";
@@ -216,39 +217,51 @@ export async function handleWhatsAppWebhook(
           const nextStatus = (statusEvent.status ?? "").trim();
           if (!waMessageId || !isWhatsAppStatus(nextStatus)) continue;
 
-          const owner = await withDatabaseReady(() =>
-            findAgencyForWaMessage(waMessageId)
-          );
-          // Never move another agency's row forward.
-          if (owner && owner.agencyId !== agencyId) {
+          try {
+            const owner = await withDatabaseReady(() =>
+              findAgencyForWaMessage(waMessageId)
+            );
+            // Never move another agency's row forward.
+            if (owner && owner.agencyId !== agencyId) {
+              statusUpdates.push({
+                id: waMessageId,
+                status: nextStatus,
+                updated: false,
+                agencyId,
+              });
+              continue;
+            }
+            const errorText = (statusEvent.errors ?? [])
+              .map((e) => e.title || e.message || "")
+              .filter(Boolean)
+              .join("; ");
+
+            const applied = await withDatabaseReady(() =>
+              advanceWhatsAppStatus({
+                agencyId,
+                waMessageId,
+                status: nextStatus,
+                error: errorText,
+                recipientPhone: statusEvent.recipient_id ?? "",
+              })
+            );
+            statusUpdates.push({
+              id: waMessageId,
+              status: nextStatus,
+              updated: applied.updated,
+              agencyId,
+            });
+          } catch (statusError) {
+            if (!isUniqueViolation(statusError)) throw statusError;
+            // A concurrent delivery already wrote this row: resolve the
+            // duplicate as a no-op so the endpoint still answers 200.
             statusUpdates.push({
               id: waMessageId,
               status: nextStatus,
               updated: false,
               agencyId,
             });
-            continue;
           }
-          const errorText = (statusEvent.errors ?? [])
-            .map((e) => e.title || e.message || "")
-            .filter(Boolean)
-            .join("; ");
-
-          const applied = await withDatabaseReady(() =>
-            advanceWhatsAppStatus({
-              agencyId,
-              waMessageId,
-              status: nextStatus,
-              error: errorText,
-              recipientPhone: statusEvent.recipient_id ?? "",
-            })
-          );
-          statusUpdates.push({
-            id: waMessageId,
-            status: nextStatus,
-            updated: applied.updated,
-            agencyId,
-          });
         }
 
         // ---- 2. Inbound messages -----------------------------------------
@@ -272,7 +285,12 @@ export async function handleWhatsAppWebhook(
               status: "delivered",
               provider: "webhook",
             })
-          );
+          ).catch((recordError) => {
+            if (!isUniqueViolation(recordError)) throw recordError;
+            // Lost a race with a concurrent copy of this delivery: the row
+            // exists, so treat it as the duplicate it is.
+            return { id: "", duplicate: true };
+          });
 
           if (logged.duplicate) {
             processed.push({
@@ -399,6 +417,15 @@ export async function handleWhatsAppWebhook(
 
     return Response.json({ ok: true, processed, statusUpdates, ignored });
   } catch (error) {
+    // A unique violation means the row already exists — a concurrent
+    // delivery processed this event. Acknowledge with 200 so Meta stops
+    // retrying, and never surface (or log) a 23505.
+    if (isUniqueViolation(error)) {
+      console.warn(
+        "[WhatsApp Webhook] Duplicate delivery detected — acknowledged without processing."
+      );
+      return Response.json({ ok: true, duplicate: true });
+    }
     // Anything after parsing (database, AI, send) is transient: 500 makes Meta
     // retry, and the wa_message_id dedup makes the retry safe.
     console.error("[WhatsApp Webhook] Error:", error);

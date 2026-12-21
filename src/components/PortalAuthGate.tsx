@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { KeyRound, Loader2, ShieldCheck, ArrowRight, AlertCircle } from "lucide-react";
+import { KeyRound, Loader2, ArrowRight, AlertCircle } from "lucide-react";
 
 type PortalRole = "admin" | "landlord" | "caretaker" | "tenant" | "workspace";
 
@@ -104,11 +104,13 @@ export function PortalAuthGate({
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] px-4 py-10">
       <div className="w-full max-w-md">
-        <div className="mb-6 flex items-center justify-center gap-2 text-[#064E3B]">
-          <ShieldCheck className="h-6 w-6" />
-          <span className="text-sm font-extrabold tracking-tight">
-            Ambua Nest Realty
-          </span>
+        <div className="mb-6 flex justify-center">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/brand/ambua-nest-realty-logo.png"
+            alt="Ambua Nest Realty"
+            className="h-20 w-auto"
+          />
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">

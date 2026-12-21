@@ -9,7 +9,14 @@ import { normalizeStaffRole, STAFF_ROLE_LABELS } from "@/lib/staff";
 import { createSession, portalPathForRole, withSessionCookie } from "@/lib/session";
 import { recordAuthEvent } from "@/lib/auth-audit";
 import { writeAuditLog } from "@/lib/audit";
-import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/rate-limit";
+import {
+  checkFailureRateLimit,
+  checkRateLimit,
+  clearRateLimitFailures,
+  clientIpFromRequest,
+  rateLimitResponse,
+  recordRateLimitFailure,
+} from "@/lib/rate-limit";
 import {
   evaluateSubscription,
   loadAgencySubscription,
@@ -36,10 +43,26 @@ export async function POST(request: NextRequest) {
     const ip = clientIpFromRequest(request);
     const userAgent = request.headers.get("user-agent") ?? "";
 
-    const limit = checkRateLimit({
+    const failLimit = checkFailureRateLimit({
       key: "agency-login",
       identity: ip,
-      limit: 8,
+      limit: 10,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!failLimit.ok) {
+      await recordAuthEvent({
+        event: "login_failed",
+        outcome: "denied",
+        detail: "Rate limited (failed agency login attempts)",
+        ip,
+        userAgent,
+      });
+      return rateLimitResponse(failLimit.retryAfterMs);
+    }
+    const limit = checkRateLimit({
+      key: "agency-login-req",
+      identity: ip,
+      limit: 30,
       windowMs: 5 * 60 * 1000,
     });
     if (!limit.ok) {
@@ -83,6 +106,11 @@ export async function POST(request: NextRequest) {
         staffUser.status !== "active" ||
         !verifyPassword(parsed.data.password, staffUser.passwordHash)
       ) {
+        recordRateLimitFailure({
+          key: "agency-login",
+          identity: ip,
+          windowMs: 15 * 60 * 1000,
+        });
         await recordAuthEvent({
           agencyId: staffAgencyId,
           role: "admin",
@@ -188,6 +216,7 @@ export async function POST(request: NextRequest) {
         userAgent,
       });
 
+      clearRateLimitFailures("agency-login", ip);
       return withSessionCookie(
         Response.json(
           {
@@ -233,6 +262,11 @@ export async function POST(request: NextRequest) {
 
     // Same response for unknown email and wrong password — no account probing.
     if (!agency || !verifyPassword(parsed.data.password, agency.passwordHash)) {
+      recordRateLimitFailure({
+        key: "agency-login",
+        identity: ip,
+        windowMs: 15 * 60 * 1000,
+      });
       await recordAuthEvent({
         agencyId: agency?.id ?? "",
         role: "admin",
@@ -341,6 +375,7 @@ export async function POST(request: NextRequest) {
       { headers: { "Cache-Control": "no-store" } }
     );
 
+    clearRateLimitFailures("agency-login", ip);
     return withSessionCookie(response, session.token, session.session.expiresAt);
   });
 }

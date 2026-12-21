@@ -1527,12 +1527,14 @@ export const portalAccessLinks = pgTable(
      * revocable, read-mostly credential — never a session token.
      */
     token: text("token").notNull().default(""),
-    /** caretaker | landlord */
+    /** caretaker | landlord | tenant */
     role: text("role").notNull().default("caretaker"),
     recipientName: text("recipient_name").notNull().default(""),
     recipientPhone: text("recipient_phone").notNull().default(""),
-    /** Required for caretaker links (single plot). */
+    /** Required for caretaker links (single plot) and tenant links (tenant's plot). */
     plotId: text("plot_id").notNull().default(""),
+    /** Required for tenant links (single active tenancy). */
+    tenantId: text("tenant_id").notNull().default(""),
     /** JSON array of plot ids for landlord links. */
     plotIdsJson: text("plot_ids_json").notNull().default("[]"),
     /** JSON object of booleans, e.g. {"water_bills":true,"maintenance":true}. */
@@ -1550,6 +1552,7 @@ export const portalAccessLinks = pgTable(
     uniqueIndex("uq_portal_links_token").on(table.tokenHash),
     index("idx_portal_links_agency").on(table.agencyId),
     index("idx_portal_links_plot").on(table.plotId),
+    index("idx_portal_links_tenant").on(table.tenantId),
     index("idx_portal_links_role").on(table.role),
   ]
 );

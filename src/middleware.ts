@@ -23,7 +23,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 const SESSION_COOKIE = "ambua_session";
 
-const PUBLIC_TOKEN_PORTAL = /^\/portal\/(caretaker|landlord)\/[A-Za-z0-9_-]{16,200}\/?$/;
+const PUBLIC_TOKEN_PORTAL = /^\/portal\/(caretaker|landlord|tenant)\/[A-Za-z0-9_-]{24,200}\/?$/;
 
 /** Routes that need a session cookie before the shell is rendered at all. */
 const SESSION_GATED = /^\/(dashboard|portal)(\/|$)/;

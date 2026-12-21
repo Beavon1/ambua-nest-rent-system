@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { db } from "@/db";
 import { payments, plots, tenants } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { getCurrentPeriod, getTodayISO, normalizeMpesaCode } from "@/lib/format";
@@ -23,6 +23,7 @@ import { isFieldAgent } from "@/lib/staff";
 import { paymentModeForRail, type ReceivingMode } from "@/lib/payment-rails";
 import { stageApproval, stagedResponse } from "@/lib/approvals";
 import { encodeTransactionMeta } from "@/lib/mpesa-parse";
+import { sanitizeMultilineText } from "@/lib/sanitize";
 import { formatKES } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -211,7 +212,12 @@ export async function POST(request: NextRequest) {
         const [existingCode] = await db
           .select()
           .from(payments)
-          .where(eq(payments.mpesaCode, mpesaCode))
+          .where(
+            and(
+              eq(payments.agencyId, plot.agencyId),
+              eq(payments.mpesaCode, mpesaCode)
+            )
+          )
           .limit(1);
 
         if (existingCode) {
@@ -226,7 +232,12 @@ export async function POST(request: NextRequest) {
         const [existingHash] = await db
           .select()
           .from(payments)
-          .where(eq(payments.rawMessageHash, rawMessageHash))
+          .where(
+            and(
+              eq(payments.agencyId, plot.agencyId),
+              eq(payments.rawMessageHash, rawMessageHash)
+            )
+          )
           .limit(1);
 
         if (existingHash) {
@@ -275,9 +286,9 @@ export async function POST(request: NextRequest) {
           paymentMethod: parsed.data.paymentMethod,
           paymentDate,
           billingPeriod,
-          notes: parsed.data.notes,
+          notes: sanitizeMultilineText(parsed.data.notes, 1000),
           stageReceiptJson: encodeTransactionMeta({
-            rawSms: parsed.data.rawMessage,
+            rawSms: sanitizeMultilineText(parsed.data.rawMessage, 2000),
             transactionTime: parsed.data.transactionTime,
             transactionAt: parsed.data.transactionAt,
             payerName: parsed.data.payerName,

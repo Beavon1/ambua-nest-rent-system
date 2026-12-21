@@ -14,7 +14,7 @@
 import crypto from "crypto";
 import { generatePortalToken } from "./agency-auth";
 
-export type PortalRole = "caretaker" | "landlord";
+export type PortalRole = "caretaker" | "landlord" | "tenant";
 
 export const PORTAL_PERMISSION_KEYS = [
   "roster",
@@ -49,10 +49,20 @@ export const LANDLORD_PERMISSIONS: PortalPermissions = {
   evictions: true,
 };
 
+export const TENANT_PERMISSIONS: PortalPermissions = {
+  roster: false,
+  occupancy: false,
+  water_bills: false,
+  maintenance: true,
+  financials: false,
+  statements: false,
+  evictions: false,
+};
+
 export function defaultPermissions(role: PortalRole): PortalPermissions {
-  return role === "landlord"
-    ? { ...LANDLORD_PERMISSIONS }
-    : { ...CARETAKER_PERMISSIONS };
+  if (role === "landlord") return { ...LANDLORD_PERMISSIONS };
+  if (role === "tenant") return { ...TENANT_PERMISSIONS };
+  return { ...CARETAKER_PERMISSIONS };
 }
 
 /** Merges a stored JSON blob over the role defaults (unknown keys ignored). */
@@ -62,16 +72,30 @@ export function parsePermissions(
 ): PortalPermissions {
   const base = defaultPermissions(role);
   const raw = (json ?? "").trim();
-  if (!raw) return base;
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    for (const key of PORTAL_PERMISSION_KEYS) {
-      if (typeof parsed[key] === "boolean") {
-        base[key] = parsed[key] as boolean;
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      for (const key of PORTAL_PERMISSION_KEYS) {
+        if (typeof parsed[key] === "boolean") {
+          base[key] = parsed[key] as boolean;
+        }
       }
+    } catch {
+      // Corrupt JSON falls back to role defaults rather than failing open.
     }
-  } catch {
-    // Corrupt JSON falls back to role defaults rather than failing open.
+  }
+  // Hard role invariants: tampered permissions_json can never widen privileges.
+  if (role === "caretaker") {
+    base.financials = false;
+    base.statements = false;
+    base.evictions = false;
+  } else if (role === "tenant") {
+    base.roster = false;
+    base.occupancy = false;
+    base.water_bills = false;
+    base.financials = false;
+    base.statements = false;
+    base.evictions = false;
   }
   return base;
 }
@@ -102,7 +126,9 @@ export function newPortalToken(): { token: string; tokenHash: string } {
 }
 
 export function portalPathForRole(role: PortalRole): string {
-  return role === "landlord" ? "/portal/landlord" : "/portal/caretaker";
+  if (role === "landlord") return "/portal/landlord";
+  if (role === "tenant") return "/portal/tenant";
+  return "/portal/caretaker";
 }
 
 export function portalLinkPath(role: PortalRole, token: string): string {
@@ -137,6 +163,15 @@ export function portalWhatsAppMessage(input: {
       `Powered by Ambua Nest Realty.`
     );
   }
+  if (input.role === "tenant") {
+    return (
+      `${who}here is your private tenant portal for ${input.plotLabel} ` +
+      `${by}. You can view your rent and water balances, track receipts, ` +
+      `submit M-Pesa payment references and log maintenance requests:\n${input.url}\n\n` +
+      `Keep this link private — it is your personal access key. ` +
+      `Powered by Ambua Nest Realty.`
+    );
+  }
   return (
     `${who}here is your private caretaker portal for ${input.plotLabel} ` +
     `${by}. You can view the tenant roster and occupancy, ` +
@@ -153,6 +188,7 @@ export interface PortalLinkRecord {
   recipientName: string;
   recipientPhone: string;
   plotId: string;
+  tenantId?: string;
   plotIds: string[];
   permissions: PortalPermissions;
   isActive: boolean;
@@ -162,5 +198,8 @@ export interface PortalLinkRecord {
 }
 
 export function normalizePortalRole(raw: string | null | undefined): PortalRole {
-  return (raw ?? "").trim().toLowerCase() === "landlord" ? "landlord" : "caretaker";
+  const val = (raw ?? "").trim().toLowerCase();
+  if (val === "landlord") return "landlord";
+  if (val === "tenant") return "tenant";
+  return "caretaker";
 }

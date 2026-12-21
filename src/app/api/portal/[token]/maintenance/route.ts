@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
 import { maintenanceRequests, tenants } from "@/db/schema";
-import { resolvePortalLink } from "@/lib/portal-link-server";
+import { resolvePortalLinkWithRateLimit } from "@/lib/portal-link-server";
 import { writeAuditLog } from "@/lib/audit";
 import {
   encodeMeta,
@@ -13,6 +13,7 @@ import {
   validatePhotos,
   type SubmissionMeta,
 } from "@/lib/submission-meta";
+import { sanitizeMultilineText, sanitizePlainLine } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
 
@@ -45,15 +46,10 @@ export async function POST(
 ) {
   return withDatabaseReady(async () => {
     const { token } = await params;
-    const resolved = await resolvePortalLink(token);
-    if (!resolved.ok) {
-      return Response.json(
-        { error: resolved.error, code: resolved.code },
-        { status: resolved.status, headers: { "Cache-Control": "no-store" } }
-      );
-    }
+    const resolved = await resolvePortalLinkWithRateLimit(request, token);
+    if (!resolved.ok) return resolved.response;
 
-    const { link, role, plotIds, permissions } = resolved.value;
+    const { link, role, plotIds, tenantId: boundTenantId, permissions } = resolved.value;
     if (!permissions.maintenance) {
       return Response.json(
         { error: "Maintenance tickets are not enabled on this link.", code: "FORBIDDEN" },
@@ -80,20 +76,65 @@ export async function POST(
       );
     }
 
-    // Optional tenant/unit context — validated against the link's own plots.
+    const cleanTitle = sanitizePlainLine(parsed.data.title, 150);
+    const cleanDescription = sanitizeMultilineText(parsed.data.description, 1500);
+    if (cleanTitle.length < 3) {
+      return Response.json(
+        { error: "Describe the issue.", code: "INVALID_INPUT" },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    // Derive tenant/unit strictly from token for tenant links; reject out-of-scope tenantId for others.
     let unitNumber = "";
     let tenantId = "";
-    const requestedTenant = parsed.data.tenantId;
-    if (requestedTenant) {
+    let reporterName =
+      link.recipientName ||
+      (role === "landlord" ? "Landlord" : role === "tenant" ? "Tenant" : "Caretaker");
+    let effectivePlotId = plotId;
+
+    if (role === "tenant") {
+      const [tenant] = await db
+        .select({
+          id: tenants.id,
+          plotId: tenants.plotId,
+          unitNumber: tenants.unitNumber,
+          fullName: tenants.fullName,
+        })
+        .from(tenants)
+        .where(and(eq(tenants.id, boundTenantId), eq(tenants.agencyId, link.agencyId)))
+        .limit(1);
+      if (!tenant) {
+        return Response.json(
+          { error: "Active tenancy not found.", code: "NOT_FOUND" },
+          { status: 404, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      tenantId = tenant.id;
+      unitNumber = tenant.unitNumber;
+      effectivePlotId = tenant.plotId;
+      reporterName = tenant.fullName || reporterName;
+    } else if (parsed.data.tenantId) {
       const [tenant] = await db
         .select({ id: tenants.id, plotId: tenants.plotId, unitNumber: tenants.unitNumber })
         .from(tenants)
-        .where(and(eq(tenants.id, requestedTenant), eq(tenants.agencyId, link.agencyId)))
+        .where(and(eq(tenants.id, parsed.data.tenantId), eq(tenants.agencyId, link.agencyId)))
         .limit(1);
-      if (tenant && plotIds.includes(tenant.plotId)) {
-        tenantId = tenant.id;
-        unitNumber = tenant.unitNumber;
+      if (!tenant) {
+        return Response.json(
+          { error: "Selected unit was not found.", code: "NOT_FOUND" },
+          { status: 404, headers: { "Cache-Control": "no-store" } }
+        );
       }
+      if (!plotIds.includes(tenant.plotId)) {
+        return Response.json(
+          { error: "This link cannot raise tickets for another property.", code: "FORBIDDEN" },
+          { status: 403, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      tenantId = tenant.id;
+      unitNumber = tenant.unitNumber;
+      effectivePlotId = tenant.plotId;
     }
 
     const photoCheck = validatePhotos(parsed.data.photos);
@@ -105,18 +146,15 @@ export async function POST(
     }
 
     const now = new Date();
-    const reporterName =
-      link.recipientName || (role === "landlord" ? "Landlord" : "Caretaker");
+    const metaRole = role === "landlord" ? "landlord" : "caretaker";
     const meta: SubmissionMeta = {
       kind: "repair",
-      // A landlord reporting on their own property is already past the
-      // caretaker step; a caretaker report starts the chain.
       workflow: role === "landlord" ? "admin_reviewed" : "caretaker_submitted",
-      scope: normalizeRepairScope(parsed.data.scope),
+      scope: role === "tenant" ? "unit" : normalizeRepairScope(parsed.data.scope),
       category: normalizeRepairCategory(parsed.data.category),
       photos: photoCheck.photos,
       submittedByToken: link.id,
-      submittedByRole: role,
+      submittedByRole: metaRole,
       submittedByName: reporterName,
       submittedAt: now.toISOString(),
       history: [
@@ -124,7 +162,7 @@ export async function POST(
           stage: role === "landlord" ? "admin_reviewed" : "caretaker_submitted",
           at: now.toISOString(),
           by: reporterName,
-          role,
+          role: metaRole,
           note: "Repair reported from portal link",
         },
       ],
@@ -135,13 +173,13 @@ export async function POST(
       .values({
         id: `mnt-${crypto.randomUUID().slice(0, 12)}`,
         agencyId: link.agencyId,
-        plotId,
+        plotId: effectivePlotId,
         tenantId,
         unitNumber,
         reportedByLinkId: link.id,
-        reportedByName: link.recipientName || (role === "landlord" ? "Landlord" : "Caretaker"),
-        title: parsed.data.title,
-        description: encodeMeta(parsed.data.description, meta),
+        reportedByName: reporterName,
+        title: cleanTitle,
+        description: encodeMeta(cleanDescription, meta),
         priority: parsed.data.priority,
         status: "open",
         createdAt: now,
@@ -152,17 +190,17 @@ export async function POST(
     await writeAuditLog({
       agencyId: link.agencyId,
       actorRole: role,
-      actorName: link.recipientName || role,
+      actorName: reporterName,
       actorPortal: role,
       actorScope: `portal_link:${link.id}`,
       action: "maintenance.create",
       entityType: "maintenance_request",
       entityId: ticket.id,
-      summary: `${role === "landlord" ? "Landlord" : "Caretaker"} raised: ${ticket.title}`,
+      summary: `${role === "landlord" ? "Landlord" : role === "tenant" ? "Tenant" : "Caretaker"} raised: ${ticket.title}`,
       after: {
         title: ticket.title,
         priority: ticket.priority,
-        plotId,
+        plotId: effectivePlotId,
         unitNumber,
         reportedByLinkId: link.id,
         scope: meta.scope,

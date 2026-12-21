@@ -3,7 +3,8 @@ import { pool } from "@/db";
 import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
 import { normalizeAmbuaBackupInput } from "@/lib/backup-v3";
 import { normalizeMpesaCode } from "@/lib/format";
-import { requireRoles, resolveActorContext } from "@/lib/rbac";
+import { forbiddenResponse, requireRoles, resolveActorContext } from "@/lib/rbac";
+import { staffCan } from "@/lib/staff";
 import type {
   AmbuaBackupV3,
   AmbuaBackupV3Agreement,
@@ -862,7 +863,7 @@ async function upsertAgreementsBatch(
           }
           stats.agreementsUpdated += 1;
         } else {
-          const signToken = `agr-${crypto.randomBytes(10).toString("hex")}`;
+          const signToken = `agr-${crypto.randomBytes(24).toString("base64url")}`;
           await client.query(
             `
             INSERT INTO agreements (
@@ -1094,6 +1095,9 @@ export async function POST(request: NextRequest) {
       "restore ambua-nest-v3 JSON backups"
     );
     if (denied) return denied;
+    if (!staffCan(actor, "direct_write")) {
+      return forbiddenResponse("Forbidden: field agents cannot restore full agency backups.");
+    }
 
     const writeDenied = await requireWriteAccess(actor);
     if (writeDenied) return writeDenied;

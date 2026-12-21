@@ -4,7 +4,7 @@ import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
 import crypto from "crypto";
 import { tenants, waterReminders } from "@/db/schema";
-import { resolvePortalLink, currentBillingMonth } from "@/lib/portal-link-server";
+import { resolvePortalLinkWithRateLimit, currentBillingMonth } from "@/lib/portal-link-server";
 import { writeAuditLog } from "@/lib/audit";
 import {
   encodeMeta,
@@ -12,6 +12,7 @@ import {
   validatePhotos,
   type SubmissionMeta,
 } from "@/lib/submission-meta";
+import { sanitizeMultilineText } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
 
@@ -51,17 +52,12 @@ export async function POST(
 ) {
   return withDatabaseReady(async () => {
     const { token } = await params;
-    const resolved = await resolvePortalLink(token);
-    if (!resolved.ok) {
-      return Response.json(
-        { error: resolved.error, code: resolved.code },
-        { status: resolved.status, headers: { "Cache-Control": "no-store" } }
-      );
-    }
+    const resolved = await resolvePortalLinkWithRateLimit(request, token);
+    if (!resolved.ok) return resolved.response;
 
     const { link, role, plotIds, permissions, agency } = resolved.value;
 
-    if (!permissions.water_bills) {
+    if (role === "tenant" || !permissions.water_bills) {
       return Response.json(
         { error: "Water bill capture is not enabled on this link.", code: "FORBIDDEN" },
         { status: 403, headers: { "Cache-Control": "no-store" } }
@@ -228,7 +224,7 @@ export async function POST(
         whatsappMessageId: "",
         messageBody: encodeMeta(
           `Meter reading ${reading} ${parsed.data.meterKind ?? "m3"} for ${tenant.unitNumber} (${parsed.data.billingMonth})${
-            parsed.data.notes ? ` — ${parsed.data.notes}` : ""
+            parsed.data.notes ? ` — ${sanitizeMultilineText(parsed.data.notes, 400)}` : ""
           }`,
           meterMeta
         ),

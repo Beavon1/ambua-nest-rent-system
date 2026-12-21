@@ -2,6 +2,13 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { signLandlordAgreement } from "@/lib/landlord-agreements";
+import {
+  checkFailureRateLimit,
+  checkRateLimit,
+  clientIpFromRequest,
+  rateLimitResponse,
+  recordRateLimitFailure,
+} from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +31,22 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const ip = clientIpFromRequest(request);
+  const failGate = checkFailureRateLimit({
+    key: "landlord-agreement-sign",
+    identity: ip,
+    limit: 10,
+    windowMs: 15 * 60 * 1000,
+  });
+  if (!failGate.ok) return rateLimitResponse(failGate.retryAfterMs);
+  const reqGate = checkRateLimit({
+    key: "landlord-agreement-sign-req",
+    identity: ip,
+    limit: 30,
+    windowMs: 5 * 60 * 1000,
+  });
+  if (!reqGate.ok) return rateLimitResponse(reqGate.retryAfterMs);
+
   const { id } = await params;
   return withDatabaseReady(async () => {
     const body = await request.json().catch(() => null);
@@ -49,6 +72,13 @@ export async function POST(
     });
 
     if (!result.ok) {
+      if (result.code === "NOT_FOUND") {
+        recordRateLimitFailure({
+          key: "landlord-agreement-sign",
+          identity: ip,
+          windowMs: 15 * 60 * 1000,
+        });
+      }
       const status =
         result.code === "NOT_FOUND" ? 404 : result.code === "ALREADY_SIGNED" ? 409 : 400;
       return Response.json({ error: result.error, code: result.code }, { status });

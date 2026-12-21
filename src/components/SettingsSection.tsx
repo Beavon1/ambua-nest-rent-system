@@ -23,6 +23,7 @@ import type {
 import { BrandLogo } from "./BrandLogo";
 import { OfficialStamp } from "./OfficialStamp";
 import { AgentSignature } from "./AgentSignature";
+import { LandlordPortalLinksSecurityCard } from "./PortalLinkSecurityControls";
 import {
   daysRemainingUntil,
   formatDateTimeKE,
@@ -1254,6 +1255,9 @@ function SettingsSectionInner({
           </div>
         </div>
       </section>
+
+      {/* Row 3b: Landlord Portal Link Security */}
+      <LandlordPortalLinksSecurityCard />
 
       {/* Row 4: System Audit Trail Log */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">

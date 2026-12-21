@@ -8,7 +8,7 @@ import {
   tenants,
 } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { parseMpesaMessage } from "@/lib/mpesa";
@@ -22,12 +22,14 @@ import {
 import { writeAuditLog } from "@/lib/audit";
 import {
   assertPlotScope,
+  getAccessiblePlotIds,
   requireRoles,
   resolveActorContext,
   requireActorScope,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { isFieldAgent } from "@/lib/staff";
+import { sanitizeMultilineText } from "@/lib/sanitize";
 import { stageApproval, stagedResponse } from "@/lib/approvals";
 
 export const dynamic = "force-dynamic";
@@ -51,6 +53,20 @@ export async function GET(request: NextRequest) {
 
     const rows = await withDatabaseReady(async () => {
       if (actor.role === "landlord" || actor.role === "tenant") return [];
+      if (actor.role === "caretaker") {
+        const plotIds = await getAccessiblePlotIds(actor);
+        if (!plotIds || plotIds.length === 0) return [];
+        return db
+          .select()
+          .from(mpesaSubmissions)
+          .where(
+            and(
+              eq(mpesaSubmissions.agencyId, actor.agencyId),
+              inArray(mpesaSubmissions.plotId, plotIds)
+            )
+          )
+          .orderBy(desc(mpesaSubmissions.createdAt));
+      }
       return db
         .select()
         .from(mpesaSubmissions)
@@ -92,7 +108,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const extracted = parseMpesaMessage(parsedInput.data.rawMessage);
+    const cleanRawMessage = sanitizeMultilineText(parsedInput.data.rawMessage, 2000);
+    parsedInput.data.rawMessage = cleanRawMessage;
+    const extracted = parseMpesaMessage(cleanRawMessage);
     const mpesaCode = normalizeMpesaCode(
       parsedInput.data.overrideCode || extracted.mpesaCode
     );
@@ -215,11 +233,16 @@ export async function POST(request: NextRequest) {
         };
       }
 
-      // STRICT DEDUPLICATION CHECK 1: Existing posted payment by M-Pesa code
+      // STRICT DEDUPLICATION CHECK 1: Existing posted payment by M-Pesa code (agency-scoped)
       const [dupCodePayment] = await db
         .select()
         .from(payments)
-        .where(eq(payments.mpesaCode, mpesaCode))
+        .where(
+          and(
+            eq(payments.agencyId, plot.agencyId),
+            eq(payments.mpesaCode, mpesaCode)
+          )
+        )
         .limit(1);
       if (dupCodePayment) {
         return {
@@ -228,11 +251,16 @@ export async function POST(request: NextRequest) {
         };
       }
 
-      // STRICT DEDUPLICATION CHECK 2: Existing posted payment by message hash
+      // STRICT DEDUPLICATION CHECK 2: Existing posted payment by message hash (agency-scoped)
       const [dupHashPayment] = await db
         .select()
         .from(payments)
-        .where(eq(payments.rawMessageHash, extracted.messageHash))
+        .where(
+          and(
+            eq(payments.agencyId, plot.agencyId),
+            eq(payments.rawMessageHash, extracted.messageHash)
+          )
+        )
         .limit(1);
       if (dupHashPayment) {
         return {
@@ -242,12 +270,13 @@ export async function POST(request: NextRequest) {
         };
       }
 
-      // STRICT DEDUPLICATION CHECK 3: Existing pending/approved submission by code or hash
+      // STRICT DEDUPLICATION CHECK 3: Existing pending/approved submission by code or hash (agency-scoped)
       const [dupSubCode] = await db
         .select()
         .from(mpesaSubmissions)
         .where(
           and(
+            eq(mpesaSubmissions.agencyId, plot.agencyId),
             eq(mpesaSubmissions.mpesaCode, mpesaCode),
             ne(mpesaSubmissions.status, "rejected")
           )
@@ -265,6 +294,7 @@ export async function POST(request: NextRequest) {
         .from(mpesaSubmissions)
         .where(
           and(
+            eq(mpesaSubmissions.agencyId, plot.agencyId),
             eq(mpesaSubmissions.messageHash, extracted.messageHash),
             ne(mpesaSubmissions.status, "rejected")
           )

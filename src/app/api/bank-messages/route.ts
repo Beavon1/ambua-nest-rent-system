@@ -22,6 +22,7 @@ import {
 } from "@/lib/rbac";
 
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { sanitizeMultilineText, sanitizePlainLine } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
 
@@ -97,7 +98,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const extracted = parseBankMessage(parsedInput.data.rawMessage);
+    const cleanRawMessage = sanitizeMultilineText(parsedInput.data.rawMessage, 4000);
+    const effectiveLandlordName =
+      actor.role === "landlord"
+        ? actor.landlordName || ""
+        : sanitizePlainLine(parsedInput.data.landlordName, 160);
+    if (actor.role === "landlord" && !effectiveLandlordName) {
+      return Response.json(
+        { error: "Landlord scope is missing from this session." },
+        { status: 403 }
+      );
+    }
+    const extracted = parseBankMessage(cleanRawMessage);
 
     const result = await withDatabaseReady(async () => {
       const agencyId = actor.agencyId || DEFAULT_AGENCY_ID;
@@ -121,6 +133,12 @@ export async function POST(request: NextRequest) {
       ).filter((p) => isPlotAccessibleByActor(actor, p));
       const plotMap = new Map(agencyPlots.map((p) => [p.id, p]));
       const plotIds = agencyPlots.map((p) => p.id);
+      if (parsedInput.data.plotId && !plotMap.has(parsedInput.data.plotId)) {
+        return {
+          error: "Forbidden: Selected plot is outside your accessible scope.",
+          status: 403 as const,
+        };
+      }
 
       const [allPayments, allTenants] = await Promise.all([
         plotIds.length > 0
@@ -223,10 +241,10 @@ export async function POST(request: NextRequest) {
           id,
           agencyId,
           plotId: parsedInput.data.plotId || matchedPayment?.plotId || "",
-          landlordName: parsedInput.data.landlordName,
+          landlordName: effectiveLandlordName,
           billingPeriod,
           bankName: extracted.bankName,
-          rawMessage: parsedInput.data.rawMessage,
+          rawMessage: cleanRawMessage,
           messageHash: extracted.messageHash,
           extractedAmount: extracted.extractedAmount,
           extractedRef: extracted.extractedRef,
@@ -250,7 +268,7 @@ export async function POST(request: NextRequest) {
           ? `Bank Alert Partial Match (${extracted.bankName})`
           : `Unmatched Landlord Bank Alert (${extracted.bankName})`;
 
-      const notifBody = `Landlord ${parsedInput.data.landlordName} posted a ${extracted.bankName} alert (${formatKES(extracted.extractedAmount)}${extracted.extractedRef ? `, Ref ${extracted.extractedRef}` : ""}). ${matchedSummary}`;
+      const notifBody = `Landlord ${effectiveLandlordName} posted a ${extracted.bankName} alert (${formatKES(extracted.extractedAmount)}${extracted.extractedRef ? `, Ref ${extracted.extractedRef}` : ""}). ${matchedSummary}`;
 
       await db.insert(systemNotifications).values([
         {

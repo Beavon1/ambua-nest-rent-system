@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowDownToLine, Home } from "lucide-react";
+import { ArrowDownToLine } from "lucide-react";
 
 export const metadata: Metadata = {
   title: "Download Ambua Nest Realty for Android",
@@ -12,8 +12,12 @@ export default function DownloadPage() {
   return (
     <main className="grid min-h-screen place-items-center bg-[#F8FAFC] px-5 py-12 text-slate-900">
       <section className="w-full max-w-xl rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-sm sm:p-12">
-        <div className="mx-auto mb-5 grid h-16 w-16 place-items-center rounded-2xl bg-[#064E3B] text-white"><Home size={30} aria-hidden="true" /></div>
-        <p className="mb-2 text-sm font-bold uppercase tracking-wider text-[#064E3B]">Ambua Nest Realty</p>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="/brand/ambua-nest-realty-logo.png"
+          alt="Ambua Nest Realty"
+          className="mx-auto mb-5 h-24 w-auto"
+        />
         <h1 className="text-3xl font-black tracking-tight">Download Ambua Nest Realty for Android</h1>
         <p className="mx-auto mt-4 max-w-md leading-7 text-slate-600">Landlords, caretakers, tenants, and agency staff all use the same app with their respective logins. An internet connection is required.</p>
         {apkUrl ? (

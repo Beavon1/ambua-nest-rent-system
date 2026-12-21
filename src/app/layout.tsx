@@ -81,6 +81,13 @@ export const metadata: Metadata = {
     "Rent management software for Kenyan property agencies: M-Pesa rent reconciliation, 5%–6% commission landlord statements, caretaker, landlord and tenant portals, and A4 or 80mm stamped receipts. 30-day free trial, no card required.",
   applicationName: "Ambua Nest Realty",
   manifest: "/manifest.webmanifest",
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "48x48" },
+      { url: "/favicon.svg", type: "image/svg+xml" },
+    ],
+    apple: "/apple-touch-icon.png",
+  },
   appleWebApp: { capable: true, statusBarStyle: "default", title: "Ambua Nest Realty" },
   authors: [{ name: "Ambua Nest Realty" }],
   creator: "Ambua Nest Realty",

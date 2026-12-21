@@ -11,7 +11,6 @@ import {
   CheckCircle2,
   ClipboardCheck,
   FileText,
-  Home,
   Landmark,
   MessageCircle,
   Printer,
@@ -145,10 +144,24 @@ const FAQS = [
   },
 ] as const;
 
+/** Full Ambua Nest Realty lockup (emblem + "Ambua Nest Realty" wordmark). */
 const logo = (
-  <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-forest text-white shadow-sm">
-    <Home className="h-4.5 w-4.5" aria-hidden />
-  </span>
+  // eslint-disable-next-line @next/next/no-img-element
+  <img
+    src="/brand/ambua-nest-realty-logo.png"
+    alt="Ambua Nest Realty"
+    className="h-20 w-auto sm:h-24"
+  />
+);
+
+/** Emblem-only mark for compact brand rows (footer). */
+const emblem = (
+  // eslint-disable-next-line @next/next/no-img-element
+  <img
+    src="/brand/ambua-nest-realty-emblem.png"
+    alt=""
+    className="h-11 w-auto"
+  />
 );
 
 export default async function LandingPage() {
@@ -209,16 +222,8 @@ export default async function LandingPage() {
       {/* ------------------------------------------------------------ header --- */}
       <header className="sticky top-0 z-40 border-b border-hairline bg-canvas/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <Link href="/" className="flex items-center gap-2.5" aria-label="Ambua Nest Realty home">
+          <Link href="/" className="flex items-center" aria-label="Ambua Nest Realty home">
             {logo}
-            <span className="leading-tight">
-              <span className="block text-[13px] font-black tracking-tight text-forest sm:text-sm">
-                Ambua Nest Realty
-              </span>
-              <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">
-                Rent & M-Pesa platform
-              </span>
-            </span>
           </Link>
 
           <nav aria-label="Sections" className="order-3 flex w-full items-center gap-4 text-[11.5px] font-bold text-slate-600 sm:order-none sm:w-auto sm:text-xs">
@@ -637,7 +642,7 @@ export default async function LandingPage() {
         <div className="mx-auto grid max-w-6xl gap-6 px-4 py-8 sm:px-6 lg:grid-cols-[1.4fr_1fr_1fr]">
           <div>
             <div className="flex items-center gap-2.5">
-              {logo}
+              {emblem}
               <span className="text-[13px] font-black tracking-tight text-white">Ambua Nest Realty</span>
             </div>
             <p className="mt-2 max-w-sm text-[11.5px] leading-relaxed">

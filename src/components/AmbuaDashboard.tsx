@@ -1350,9 +1350,12 @@ export function AmbuaDashboard({
   if (!workspace) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#F8FAFC] p-6">
-        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#064E3B] text-lg font-black text-white shadow-md">
-          <Building2 className="h-7 w-7" />
-        </div>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="/brand/ambua-nest-realty-logo.png"
+          alt="Ambua Nest Realty"
+          className="h-24 w-auto"
+        />
         <h1 className="mt-4 text-lg font-bold text-slate-900">Agency workspace</h1>
         {loadError ? (
           <div className="mt-3 w-full max-w-md rounded-2xl border border-rose-200 bg-white p-4 text-center shadow-sm">

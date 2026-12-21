@@ -12,6 +12,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { formatKES } from "@/lib/format";
+import { PhotoLightbox } from "./MaintenancePhotos";
 import {
   CHECKLIST_ITEMS,
   WORKFLOW_LABELS,
@@ -63,6 +64,7 @@ export function CaretakerSubmissionsSection({
 }: {
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }) {
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [rows, setRows] = useState<SubmissionRow[]>([]);
   const [counts, setCounts] = useState({ total: 0, awaitingAdmin: 0, awaitingLandlord: 0, decided: 0 });
   const [loading, setLoading] = useState(true);
@@ -213,7 +215,8 @@ export function CaretakerSubmissionsSection({
       <div className="space-y-2">
         {visible.map((row) => {
           const badge = WORKFLOW_LABELS[row.workflow] ?? WORKFLOW_LABELS.caretaker_submitted;
-          const needsReview = row.workflow === "caretaker_submitted";
+          const needsReview =
+            row.workflow === "caretaker_submitted" || row.workflow === "tenant_submitted";
           const awaitingLandlord = row.workflow === "pending_landlord_approval";
           const canDecideRepair = row.source === "maintenance";
           const canSettleDeposit = row.source === "inspection";
@@ -285,8 +288,16 @@ export function CaretakerSubmissionsSection({
               {row.photos?.length > 0 && (
                 <div className="mt-1 flex gap-1">
                   {row.photos.slice(0, 3).map((photo, index) => (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img key={index} src={photo} alt="Submission photo" className="h-16 w-16 rounded border border-slate-200 object-cover" />
+                    <button
+                      key={index}
+                      type="button"
+                      onClick={() => setLightboxSrc(photo)}
+                      className="h-16 w-16 overflow-hidden rounded border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      aria-label="View photo full-screen"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={photo} alt="Submission photo" className="h-full w-full object-cover" />
+                    </button>
                   ))}
                 </div>
               )}
@@ -410,6 +421,13 @@ export function CaretakerSubmissionsSection({
         Admin-only actions kept off the portal: deleting payments, issuing formal eviction notices,
         editing rates or commission, and revoking links.
       </p>
+      {lightboxSrc && (
+        <PhotoLightbox
+          src={lightboxSrc}
+          alt="Submission photo"
+          onClose={() => setLightboxSrc(null)}
+        />
+      )}
     </div>
   );
 }

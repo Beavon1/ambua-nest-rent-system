@@ -17,6 +17,7 @@ import { agencyUsers } from "@/db/schema";
 import { stageApproval, stagedResponse } from "@/lib/approvals";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 import { phoneForStorage } from "@/lib/phone";
+import { sanitizeMultilineText } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +39,8 @@ const createPlotSchema = z.object({
   commissionRate: z.coerce.number().min(0).max(100).optional().default(5),
   totalUnits: z.coerce.number().int().min(0).max(5000).optional().default(0),
   notes: z.string().trim().max(1000).optional().default(""),
+  houseRules: z.string().trim().max(3000).optional().default(""),
+  announcements: z.string().trim().max(2000).optional().default(""),
   restrictedAgentIds: z.array(z.string().trim()).optional(),
 });
 
@@ -155,6 +158,8 @@ export async function POST(request: NextRequest) {
           commissionRate: parsed.data.commissionRate,
           totalUnits: parsed.data.totalUnits,
           notes: parsed.data.notes,
+          houseRules: sanitizeMultilineText(parsed.data.houseRules, 3000),
+          announcements: sanitizeMultilineText(parsed.data.announcements, 2000),
           restrictedAgentIds,
           createdAt: now,
           updatedAt: now,

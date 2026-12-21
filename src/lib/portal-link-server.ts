@@ -16,7 +16,11 @@ import {
   plots,
   portalAccessLinks,
   tenants,
+  vacateNotices,
 } from "@/db/schema";
+import { decodeMeta } from "./submission-meta";
+import { sanitizeMultilineText } from "./sanitize";
+import { noticePeriodDaysForTenant } from "./vacate-notice";
 import { decodeTransactionMeta } from "./mpesa-parse";
 import {
   hashPortalToken,
@@ -221,6 +225,8 @@ export interface PortalRosterEntry {
   /** Only present for landlord links. */
   monthlyRent?: number;
   arrearsBroughtForward?: number;
+  /** Deposit on file — present for landlord and tenant views of their own tenancy. */
+  depositAmount?: number;
 }
 
 export interface PortalPaymentEntry {
@@ -246,6 +252,10 @@ export interface PortalPaymentEntry {
   approvedAt: string;
   approvedByName: string;
   verificationCode: string;
+  /** Itemized charge split (''-safe zeros for legacy rows). */
+  rentAmount: number;
+  waterAmount: number;
+  powerAmount: number;
 }
 
 export interface PortalPlotSummary {
@@ -256,6 +266,10 @@ export interface PortalPlotSummary {
   landlordName: string;
   caretakerName: string;
   caretakerPhone: string;
+  /** Tenant-facing plot house rules ('' when the agency has not set any). */
+  houseRules: string;
+  /** Latest plot-wide announcement for tenants ('' when none). */
+  announcements: string;
   totalUnits: number;
   occupiedUnits: number;
   vacantUnits: number;
@@ -286,6 +300,7 @@ export interface PortalEvictionEntry {
 export interface PortalMaintenanceEntry {
   id: string;
   title: string;
+  /** Human text only — the metadata envelope (incl. photo data) is stripped. */
   description: string;
   priority: string;
   status: string;
@@ -293,6 +308,39 @@ export interface PortalMaintenanceEntry {
   reportedByName: string;
   createdAt: string;
   resolvedAt: string;
+  /** Quick-tag category id (door_lock, plumbing, …); '' for legacy rows. */
+  category: string;
+  /** Number of attached photos (the bytes are served by the scoped endpoint). */
+  photoCount: number;
+  /** Photo ids in storage order — fetch via /maintenance-photos/[ticket]/[photo]. */
+  photoIds: string[];
+}
+
+export interface PortalVacateEntry {
+  id: string;
+  /** Tenant-facing reference `ANR/NTV/YYYY-NNN` ('' for caretaker-era rows). */
+  reference: string;
+  tenantId: string;
+  tenantName: string;
+  unitNumber: string;
+  plotName: string;
+  noticeDate: string;
+  vacateDate: string;
+  /** Human reason text (envelope stripped). */
+  reason: string;
+  /** M-Pesa number for the deposit refund (tenant-submitted notices). */
+  refundMpesaNumber: string;
+  status: string;
+  initiatedBy: string;
+  arrearsSnapshot: number;
+  /** Deposit Refund Checklist states (agency-owned, read-only in portals). */
+  checklist: {
+    keysReturned: string;
+    inspection: string;
+    finalWater: string;
+    refundStatus: string;
+  };
+  createdAt: string;
 }
 
 export interface PortalPendingSubmissionEntry {
@@ -339,6 +387,10 @@ export interface PortalPayload {
     waterDue: number;
   };
   activeEvictions: PortalEvictionEntry[];
+  /** Tenant/caretaker Notices to Vacate still in flight (landlord + own-tenant views). */
+  activeVacateNotices: PortalVacateEntry[];
+  /** Tenant view only: days of notice the signed agreement requires. */
+  noticePeriodDays?: number;
   openMaintenance: PortalMaintenanceEntry[];
   maintenance: PortalMaintenanceEntry[];
   /** Present only for `role === "tenant"`: their own queued payment references. */
@@ -454,6 +506,33 @@ export async function buildPortalPayload(
           .limit(50)
       : [];
 
+  // Notices to Vacate in flight: landlords see every open notice on their
+  // plots (the "Active notices to vacate" panel); a tenant sees only their own.
+  const vacateScope =
+    role === "tenant" && tenantId
+      ? and(
+          eq(vacateNotices.agencyId, link.agencyId),
+          eq(vacateNotices.tenantId, tenantId)
+        )
+      : role === "landlord" && plotIds.length
+        ? and(
+            eq(vacateNotices.agencyId, link.agencyId),
+            inArray(vacateNotices.plotId, plotIds)
+          )
+        : undefined;
+  const vacateRows = vacateScope
+    ? await db
+        .select()
+        .from(vacateNotices)
+        .where(vacateScope)
+        .orderBy(desc(vacateNotices.createdAt))
+        .limit(50)
+    : [];
+  const TERMINAL_VACATE_STATUSES = new Set(["cancelled", "withdrawn", "completed", "vacated"]);
+  const activeVacateRows = vacateRows.filter(
+    (row) => !TERMINAL_VACATE_STATUSES.has((row.status || "").toLowerCase())
+  );
+
   const maintenanceScope =
     role === "tenant" && tenantId
       ? and(
@@ -525,6 +604,7 @@ export async function buildPortalPayload(
       if (includeFinancials || isTenantView) {
         entry.monthlyRent = toNumber(tenant.monthlyRent);
         entry.arrearsBroughtForward = toNumber(tenant.arrearsBroughtForward);
+        entry.depositAmount = toNumber(tenant.depositAmount);
       }
       return entry;
     });
@@ -535,8 +615,13 @@ export async function buildPortalPayload(
       code: plot.code,
       location: plot.location,
       landlordName: isTenantView ? "" : plot.landlordName,
-      caretakerName: isTenantView ? "" : plot.caretakerName,
-      caretakerPhone: isTenantView ? "" : plot.caretakerPhone,
+      // The caretaker IS the tenant's plot contact ("call the caretaker"), and
+      // a tenant payload only ever contains their own plot — so name + phone
+      // are safe (and required) in the tenant view too.
+      caretakerName: plot.caretakerName,
+      caretakerPhone: plot.caretakerPhone,
+      houseRules: sanitizeMultilineText(plot.houseRules ?? "", 3000),
+      announcements: sanitizeMultilineText(plot.announcements ?? "", 2000),
       totalUnits,
       occupiedUnits,
       vacantUnits: isTenantView ? 0 : Math.max(0, totalUnits - occupiedUnits),
@@ -587,6 +672,9 @@ export async function buildPortalPayload(
           approvedAt: payment.approvedAt,
           approvedByName: payment.approvedByName,
           verificationCode: payment.verificationCode,
+          rentAmount: toNumber(payment.rentAmount),
+          waterAmount: toNumber(payment.waterAmount),
+          powerAmount: toNumber(payment.powerAmount),
         })),
       };
     }
@@ -597,6 +685,56 @@ export async function buildPortalPayload(
   const allRoster = portalPlots.flatMap((plot) => plot.roster);
   const totalUnits = portalPlots.reduce((sum, plot) => sum + plot.totalUnits, 0);
   const occupiedUnits = portalPlots.reduce((sum, plot) => sum + plot.occupiedUnits, 0);
+
+  // Maintenance rows carry their photo payloads + workflow inside the
+  // description envelope. The portal payload strips the envelope (so base64
+  // photos never bloat every refresh) and exposes photo ids instead — the
+  // bytes are served by the token-scoped maintenance-photos endpoint.
+  const toMaintenanceEntry = (row: (typeof maintenanceRows)[number]): PortalMaintenanceEntry => {
+    const { text, meta } = decodeMeta(row.description);
+    const photoIds = (meta?.photos ?? []).map((photo) => photo.id).filter(Boolean);
+    return {
+      id: row.id,
+      title: row.title,
+      description: text,
+      priority: row.priority,
+      status: row.status,
+      unitNumber: row.unitNumber,
+      reportedByName: row.reportedByName,
+      createdAt: row.createdAt.toISOString(),
+      resolvedAt: row.resolvedAt ? row.resolvedAt.toISOString() : "",
+      category: meta?.category ?? "",
+      photoCount: photoIds.length,
+      photoIds,
+    };
+  };
+
+  const plotNameById = new Map(plotRows.map((plot) => [plot.id, plot.name]));
+  const activeVacateNotices: PortalVacateEntry[] = activeVacateRows.map((row) => {
+    const { text, meta } = decodeMeta(row.reason);
+    return {
+      id: row.id,
+      reference: meta?.vacate?.reference ?? "",
+      tenantId: row.tenantId,
+      tenantName: tenantNameById.get(row.tenantId) ?? "",
+      unitNumber: tenantUnitById.get(row.tenantId) ?? "",
+      plotName: plotNameById.get(row.plotId) ?? "",
+      noticeDate: row.noticeDate,
+      vacateDate: row.vacateDate,
+      reason: text,
+      refundMpesaNumber: meta?.vacate?.refundMpesaNumber ?? "",
+      status: row.status,
+      initiatedBy: row.initiatedBy,
+      arrearsSnapshot: toNumber(row.arrearsSnapshot),
+      checklist: meta?.vacate?.checklist ?? {
+        keysReturned: "pending",
+        inspection: "pending",
+        finalWater: "pending",
+        refundStatus: "pending",
+      },
+      createdAt: row.createdAt.toISOString(),
+    };
+  });
 
   const totals = {
     totalUnits,
@@ -650,30 +788,14 @@ export async function buildPortalPayload(
       status: notice.status,
       arrearsSnapshot: toNumber(notice.arrearsSnapshot),
     })),
+    activeVacateNotices,
+    ...(role === "tenant" && tenantId
+      ? { noticePeriodDays: await noticePeriodDaysForTenant(link.agencyId, tenantId) }
+      : {}),
     openMaintenance: maintenanceRows
       .filter((row) => row.status !== "resolved")
-      .map((row) => ({
-        id: row.id,
-        title: row.title,
-        description: row.description,
-        priority: row.priority,
-        status: row.status,
-        unitNumber: row.unitNumber,
-        reportedByName: row.reportedByName,
-        createdAt: row.createdAt.toISOString(),
-        resolvedAt: row.resolvedAt ? row.resolvedAt.toISOString() : "",
-      })),
-    maintenance: maintenanceRows.map((row) => ({
-      id: row.id,
-      title: row.title,
-      description: row.description,
-      priority: row.priority,
-      status: row.status,
-      unitNumber: row.unitNumber,
-      reportedByName: row.reportedByName,
-      createdAt: row.createdAt.toISOString(),
-      resolvedAt: row.resolvedAt ? row.resolvedAt.toISOString() : "",
-    })),
+      .map(toMaintenanceEntry),
+    maintenance: maintenanceRows.map(toMaintenanceEntry),
     ...(role === "tenant"
       ? {
           pendingPayments: pendingPaymentsRows.map((row) => ({

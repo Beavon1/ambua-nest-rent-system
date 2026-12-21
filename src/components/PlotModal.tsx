@@ -28,6 +28,8 @@ interface PlotModalProps {
     commissionRate: number;
     totalUnits: number;
     notes: string;
+    houseRules: string;
+    announcements: string;
     restrictedAgentIds: string[];
   }) => Promise<void>;
 }
@@ -74,6 +76,8 @@ function PlotModalInner({
     String(editingPlot?.totalUnits ?? 10)
   );
   const [notes, setNotes] = useState(editingPlot?.notes ?? "");
+  const [houseRules, setHouseRules] = useState(editingPlot?.houseRules ?? "");
+  const [announcements, setAnnouncements] = useState(editingPlot?.announcements ?? "");
   const [restrictedAgentIds, setRestrictedAgentIds] = useState<string[]>(
     parseRestrictedAgentIds(editingPlot?.restrictedAgentIds)
   );
@@ -102,6 +106,8 @@ function PlotModalInner({
         commissionRate: Number(commissionRate) || 5,
         totalUnits: Math.max(0, Math.round(Number(totalUnits) || 0)),
         notes: notes.trim(),
+        houseRules: houseRules.trim(),
+        announcements: announcements.trim(),
         restrictedAgentIds,
       });
       onClose();
@@ -317,6 +323,34 @@ function PlotModalInner({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Optional management notes or utility instructions..."
+              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+              House rules (shown in the Tenant Portal)
+            </label>
+            <textarea
+              rows={3}
+              value={houseRules}
+              maxLength={3000}
+              onChange={(e) => setHouseRules(e.target.value)}
+              placeholder={"e.g. Quiet hours 10pm–6am. No subletting. Visitors must sign in at the gate…"}
+              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+              Plot announcement (shown to tenants)
+            </label>
+            <textarea
+              rows={2}
+              value={announcements}
+              maxLength={2000}
+              onChange={(e) => setAnnouncements(e.target.value)}
+              placeholder="Latest plot-wide notice — water interruption, gate works, visiting hours…"
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
             />
           </div>

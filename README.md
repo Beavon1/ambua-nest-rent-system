@@ -112,6 +112,64 @@ payload, then the existing `LandlordPortalView` / `CaretakerPortalView` /
 /portal/landlord/<token>    tokenized landlord link (no session needed)
 ```
 
+## Tenant self-service portal (`/app/[tenantToken]`)
+
+One personal link (portal token **or** tenant access code) opens a landing
+header with the web portal, an **Android APK download**
+(`NEXT_PUBLIC_ANDROID_APK_URL`, falling back to `/download`) and a **PWA
+install prompt**. The Agency Console has **Send App Link** per tenant and
+**Broadcast App Link to All Active Tenants**
+(`POST /api/tenants/[id]/app-link`, `POST /api/tenants/app-link-all`).
+
+The tokenized tenant portal (`TenantTokenPortal`) is fully self-service and
+derives tenant/plot/agency **only** from the validated token (32-byte
+`crypto.randomBytes` base64url, SHA-256 hashed at rest; body/query ids are
+ignored, out-of-scope → 403/404):
+
+- **Balances & receipts** — rent due, arrears, water balance, itemized payment
+  history (rent/water/power split), a *Paste M-Pesa Confirmation SMS* box that
+  queues into **Pending Verification** with agency-wide transaction-code +
+  message-hash deduplication (`POST /api/portal/[token]/mpesa-paste`), and a
+  one-click download of **Stage-3 (final-approved, landlord-signed/stamped)**
+  receipts via the token-scoped
+  `GET /api/portal/[token]/receipts/[paymentId]?download=1` (tenant's own
+  payments only; non-final → 403).
+- **Notice to Vacate** — vacate date + reason + M-Pesa refund number;
+  server-side notice-period enforcement from the signed agreement, an
+  auto-generated `ANR/NTV/YYYY-NNN` reference, an agency WhatsApp alert, a
+  landlord-portal *Active notices to vacate* entry, and a **Deposit Refund
+  Checklist** (Keys Returned / Inspection / Final Water / Refund Status)
+  (`POST /api/portal/[token]/vacate`, `src/lib/vacate-notice.ts`).
+- **Maintenance with broken-item photos** — quick tags (Door/Lock, Plumbing,
+  Electrical, Leak, Window, Other), urgency, description and/or up to 3 photos
+  (camera `capture` or gallery). Clients compress to a 1280px edge / ~500 KB
+  target via canvas re-encode (EXIF GPS stripped); the server enforces count,
+  size and image-header (magic-byte) checks plus token ownership
+  (`src/lib/compress-image.ts`, `validatePhotos`). Photos are **not** embedded
+  in payloads — they are served by the scoped
+  `GET /api/portal/[token]/maintenance-photos/[ticketId]/[photoId]` endpoint
+  and shown as clickable thumbnails/lightbox in the tenant portal, Landlord
+  Portal and Agency Console; WhatsApp alerts include the photo count.
+- **Lease summary** — tenancy start, deposit on file, monthly rent, plot
+  **house rules** and **announcements** (edited per plot in the plot editor,
+  `plots.house_rules` / `plots.announcements`), and a caretaker call/WhatsApp
+  contact button.
+
+**Landlord bulk HFCB/bank SMS import** (token portal): *Paste Bulk Bank /
+M-Pesa SMS* splits pasted multi-SMS blocks, deduplicates existing transaction
+codes, matches tenants across all of the landlord's plots, and classifies rows
+as **Matched Tenant** (checked, auto-assigned), **Needs Unit Selection**
+(dropdown) or **Ignore — Shop / Non-Rent** (unchecked). *Import Selected Rent
+Payments* records only checked rows as landlord-verified ledger payments
+(`POST /api/portal/[token]/bulk-import`).
+
+**Automatic WhatsApp landlord summaries:** an inbound WhatsApp message from a
+number matching `plots.landlord_phone` (any Kenyan format) bypasses the
+generic fallback and receives the live portfolio digest — occupancy, collected
+vs due, arrears, water due, pending approvals, plot-by-plot breakdown and the
+private `/portal/landlord/[token]` link (`src/lib/landlord-portfolio.ts`,
+webhook handler).
+
 ## Multi-tenant SaaS (agencies, trials, portal links)
 
 ```

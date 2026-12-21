@@ -169,6 +169,10 @@ export interface PlotSummary {
   commissionRate: number;
   totalUnits: number;
   notes: string;
+  /** Tenant-facing house rules for the Tenant Portal lease summary. */
+  houseRules?: string;
+  /** Latest plot-wide announcement for tenants. */
+  announcements?: string;
   /** JSON array of `agency_users.id` allowed on this plot ("" = everyone). */
   restrictedAgentIds: string;
   /** Water Paybill business number configured for this property. */

@@ -189,6 +189,18 @@ export const plots = pgTable(
       .notNull()
       .default(""),
     notes: text("notes").notNull().default(""),
+    /**
+     * Tenant-facing plot house rules (shown verbatim in the Tenant Portal's
+     * Lease Summary). Plain text managed from the plot editor; sanitized on
+     * write like every other free-text field.
+     */
+    houseRules: text("house_rules").notNull().default(""),
+    /**
+     * Latest plot-wide announcement shown to tenants of this plot (water
+     * interruptions, visiting hours, compound notices). Plain text, managed
+     * from the plot editor alongside the house rules.
+     */
+    announcements: text("announcements").notNull().default(""),
     // ---- Collection model & receiving rail override ------------------------
     /** `direct_to_landlord` | `agency_collected_remit` ('' = agency default). */
     collectionMode: text("collection_mode").notNull().default(""),

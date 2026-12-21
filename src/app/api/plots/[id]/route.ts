@@ -15,6 +15,7 @@ import { requireWriteAccess } from "@/lib/tenant-guard";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 import { writeAuditLog } from "@/lib/audit";
 import { phoneForStorage } from "@/lib/phone";
+import { sanitizeMultilineText } from "@/lib/sanitize";
 import { normalizePaybillValue } from "@/lib/water-billing";
 
 export const dynamic = "force-dynamic";
@@ -30,6 +31,10 @@ const updatePlotSchema = z.object({
   commissionRate: z.coerce.number().min(0).max(100).optional(),
   totalUnits: z.coerce.number().int().min(0).max(5000).optional(),
   notes: z.string().trim().max(1000).optional(),
+  /** Tenant-facing house rules shown in the Tenant Portal lease summary. */
+  houseRules: z.string().trim().max(3000).optional(),
+  /** Latest plot-wide announcement shown to tenants of this plot. */
+  announcements: z.string().trim().max(2000).optional(),
   /** Water Paybill business number for this property ("properties" = plots). */
   waterPaybillBusinessNo: z.string().trim().max(50).optional(),
   /** Default water account number for the property; tenants may override. */
@@ -131,6 +136,12 @@ export async function PATCH(
             : {}),
           ...(parsed.data.caretakerPhone !== undefined
             ? { caretakerPhone: phoneForStorage(parsed.data.caretakerPhone) }
+            : {}),
+          ...(parsed.data.houseRules !== undefined
+            ? { houseRules: sanitizeMultilineText(parsed.data.houseRules, 3000) }
+            : {}),
+          ...(parsed.data.announcements !== undefined
+            ? { announcements: sanitizeMultilineText(parsed.data.announcements, 2000) }
             : {}),
           ...(parsed.data.waterPaybillBusinessNo !== undefined
             ? {

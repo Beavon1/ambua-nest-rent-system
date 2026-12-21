@@ -27,6 +27,8 @@ import { LandlordApprovalsPanel } from "./LandlordApprovalsPanel";
 import { LandlordBulkImportCard } from "./LandlordBulkImportCard";
 import { PaymentVerificationList, type VerifiablePayment } from "./PaymentVerificationList";
 import { SignatureVaultPanel } from "./SignatureVaultPanel";
+import { MaintenancePhotos } from "./MaintenancePhotos";
+import { repairCategoryLabel } from "@/lib/submission-meta";
 
 interface RosterEntry {
   tenantId: string;
@@ -92,6 +94,30 @@ interface MaintenanceEntry {
   reportedByName: string;
   createdAt: string;
   resolvedAt: string;
+  category?: string;
+  photoCount?: number;
+  photoIds?: string[];
+}
+
+interface VacateNoticeEntry {
+  id: string;
+  reference: string;
+  tenantName: string;
+  unitNumber: string;
+  plotName: string;
+  noticeDate: string;
+  vacateDate: string;
+  reason: string;
+  refundMpesaNumber: string;
+  status: string;
+  initiatedBy: string;
+  arrearsSnapshot: number;
+  checklist: {
+    keysReturned: string;
+    inspection: string;
+    finalWater: string;
+    refundStatus: string;
+  };
 }
 
 export interface PortalPayloadView {
@@ -129,6 +155,7 @@ export interface PortalPayloadView {
     waterDue: number;
   };
   activeEvictions: EvictionEntry[];
+  activeVacateNotices?: VacateNoticeEntry[];
   openMaintenance: MaintenanceEntry[];
   maintenance: MaintenanceEntry[];
 }
@@ -760,6 +787,19 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
                   {ticket.description && (
                     <p className="mt-0.5 text-[10.5px] text-slate-500">{ticket.description}</p>
                   )}
+                  {(ticket.category || (ticket.photoCount ?? 0) > 0) && (
+                    <p className="mt-0.5 text-[9.5px] font-semibold text-slate-500">
+                      {ticket.category ? repairCategoryLabel(ticket.category) : ""}
+                      {(ticket.photoCount ?? 0) > 0
+                        ? ` · ${ticket.photoCount} photo${ticket.photoCount === 1 ? "" : "s"}`
+                        : ""}
+                    </p>
+                  )}
+                  <MaintenancePhotos
+                    token={token}
+                    ticketId={ticket.id}
+                    photoIds={ticket.photoIds ?? []}
+                  />
                   <p className="text-[9.5px] text-slate-400">
                     Raised {formatShortDate(ticket.createdAt)} by{" "}
                     {ticket.reportedByName || "portal user"}
@@ -773,16 +813,60 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
       )}
 
       {/* Landlord: notices */}
-      {isLandlord && payload.permissions.evictions && (
+      {isLandlord &&
+        (payload.permissions.evictions || (payload.activeVacateNotices?.length ?? 0) > 0) && (
         <section className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
           <p className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
             <Gavel className="h-4 w-4 text-rose-600" /> Active notices to vacate
           </p>
+          {(payload.activeVacateNotices?.length ?? 0) > 0 && (
+            <div className="mt-2 space-y-2">
+              {payload.activeVacateNotices!.map((notice) => (
+                <div
+                  key={notice.id}
+                  className="rounded-xl border border-rose-100 bg-rose-50/50 px-3 py-2.5 text-[11px]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <p className="font-extrabold text-slate-900">
+                      {notice.reference || "Notice to Vacate"}
+                      <span className="font-semibold text-slate-600">
+                        {" "}
+                        · {notice.tenantName} · Unit {notice.unitNumber}
+                        {notice.plotName ? ` · ${notice.plotName}` : ""}
+                      </span>
+                    </p>
+                    <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-800">
+                      {notice.status.replace("_", " ")}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-slate-600">
+                    Vacate by <strong className="text-slate-900">{formatShortDate(notice.vacateDate)}</strong>
+                    {notice.reason ? ` — ${notice.reason}` : ""}
+                  </p>
+                  <p className="mt-1 text-[10.5px] text-slate-500">
+                    Deposit refund checklist — Keys:{" "}
+                    <strong>{notice.checklist.keysReturned}</strong> · Inspection:{" "}
+                    <strong>{notice.checklist.inspection}</strong> · Final water:{" "}
+                    <strong>{notice.checklist.finalWater}</strong> · Refund:{" "}
+                    <strong>{notice.checklist.refundStatus}</strong>
+                    {notice.refundMpesaNumber
+                      ? ` · Refund to M-Pesa ${notice.refundMpesaNumber}`
+                      : ""}
+                    {notice.arrearsSnapshot > 0
+                      ? ` · Arrears snapshot ${formatKES(notice.arrearsSnapshot)}`
+                      : ""}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
           {payload.activeEvictions.length === 0 ? (
-            <p className="mt-1.5 text-[11px] text-slate-400">
-              No active notices. All tenancies on your property are in good
-              standing.
-            </p>
+            (payload.activeVacateNotices?.length ?? 0) === 0 ? (
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                No active notices. All tenancies on your property are in good
+                standing.
+              </p>
+            ) : null
           ) : (
             <div className="mt-2 overflow-x-auto">
               <table className="w-full min-w-[32rem] text-left text-[11px]">

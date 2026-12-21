@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { resolvePortalLink } from "@/lib/portal-link-server";
+import { resolvePortalLinkWithRateLimit } from "@/lib/portal-link-server";
 import {
   importLandlordBulk,
   parseLandlordBulk,
@@ -49,13 +49,8 @@ export async function POST(
 ) {
   return withDatabaseReady(async () => {
     const { token } = await params;
-    const resolved = await resolvePortalLink(token);
-    if (!resolved.ok) {
-      return Response.json(
-        { error: resolved.error, code: resolved.code },
-        { status: resolved.status, headers: { "Cache-Control": "no-store" } }
-      );
-    }
+    const resolved = await resolvePortalLinkWithRateLimit(request, token);
+    if (!resolved.ok) return resolved.response;
 
     const { link, role, plotIds, permissions } = resolved.value;
     if (role !== "landlord") {

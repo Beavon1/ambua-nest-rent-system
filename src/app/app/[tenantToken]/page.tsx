@@ -4,6 +4,8 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { agencies, plots, tenants } from "@/db/schema";
 import { verifyAccessCode } from "@/lib/access-codes";
+import { resolvePortalLink } from "@/lib/portal-link-server";
+import { PwaInstallButton } from "@/components/PwaInstallButton";
 import { Download, ExternalLink, Smartphone } from "lucide-react";
 
 export const dynamic = "force-dynamic";
@@ -45,11 +47,15 @@ function InvalidLink({ message }: { message: string }) {
 }
 
 /**
- * Public tenant app-access page (`/app/<access code>`).
+ * Public tenant app-access page (`/app/<token>`).
  *
- * One link does two jobs: open the personal web portal immediately (the
- * `/portal/tenant?code=…` one-click login) or download the Android app, with
- * PWA install instructions for tenants who prefer the browser app.
+ * Accepts BOTH credential shapes tenants actually receive:
+ *   • a long portal token (`/portal/tenant/<token>` links) — opens the
+ *     tokenized tenant portal directly; and
+ *   • a tenant access code (`ANR-XXXX-XXXX`) — opens the one-click session
+ *     portal (`/portal/tenant?code=…`).
+ * Either way the tenant can open the web portal immediately or download the
+ * Android app, with a PWA install prompt for tenants who prefer the browser.
  */
 export default async function TenantAppAccessPage({
   params,
@@ -64,12 +70,25 @@ export default async function TenantAppAccessPage({
     );
   }
 
+  // Long portal tokens resolve server-side to a bound tenancy; short access
+  // codes fall through to the code verifier. Neither trusts the client.
+  const portalResolved = await resolvePortalLink(rawToken).catch(() => null);
   const scope = await verifyAccessCode(rawToken).catch(() => null);
-  if (!scope || scope.role !== "tenant" || !scope.tenantId) {
+  const directTenantId =
+    portalResolved && portalResolved.ok && portalResolved.value.role === "tenant"
+      ? portalResolved.value.tenantId
+      : "";
+  const directAgencyId =
+    portalResolved && portalResolved.ok && portalResolved.value.role === "tenant"
+      ? portalResolved.value.link.agencyId
+      : "";
+  if (!directTenantId && (!scope || scope.role !== "tenant" || !scope.tenantId)) {
     return (
       <InvalidLink message="This app link was not found, has expired, or has been revoked." />
     );
   }
+  const tenantId = directTenantId || scope!.tenantId;
+  const agencyId = directAgencyId || scope!.agencyId;
 
   const [row] = await db
     .select({
@@ -84,7 +103,7 @@ export default async function TenantAppAccessPage({
     .innerJoin(plots, eq(plots.id, tenants.plotId))
     .innerJoin(agencies, eq(agencies.id, plots.agencyId))
     .where(
-      and(eq(tenants.id, scope.tenantId), eq(plots.agencyId, scope.agencyId))
+      and(eq(tenants.id, tenantId), eq(plots.agencyId, agencyId))
     )
     .limit(1);
 
@@ -96,7 +115,9 @@ export default async function TenantAppAccessPage({
 
   const firstName = row.fullName.split(/\s+/)[0] || "there";
   const agency = row.agencyDisplayName || row.agencyName || "your agency";
-  const portalHref = `/portal/tenant?code=${encodeURIComponent(rawToken)}`;
+  const portalHref = directTenantId
+    ? `/portal/tenant/${encodeURIComponent(rawToken)}`
+    : `/portal/tenant?code=${encodeURIComponent(rawToken)}`;
   const apkHref = APK_URL || "/download";
 
   return (
@@ -138,6 +159,8 @@ export default async function TenantAppAccessPage({
             <Download className="h-4 w-4" aria-hidden="true" />
             Download Android App (.apk)
           </a>
+
+          <PwaInstallButton className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-extrabold text-[#064E3B] shadow-sm transition hover:bg-emerald-50" />
 
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
             <p className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide text-slate-700">

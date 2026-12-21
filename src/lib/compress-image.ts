@@ -1,10 +1,16 @@
 /**
  * Client-side photo compression for portal submissions.
  *
- * Caretakers are on phones with limited data, and the database stores images in
- * text columns, so a raw phone photo (3–6 MB) can never be uploaded. Every photo
- * is down-scaled to a sane long edge, re-encoded as JPEG and checked against the
- * server's limits before it is sent.
+ * Caretakers and tenants are on phones with limited data, and the database
+ * stores images in text columns, so a raw phone photo (3–6 MB) can never be
+ * uploaded. Every photo is down-scaled to a 1280px long edge, re-encoded as
+ * JPEG targeting ~500 KB (the server hard limit), and checked against that
+ * limit before it is sent.
+ *
+ * Privacy: re-encoding through a <canvas> drops ALL source metadata —
+ * including EXIF GPS coordinates and device info — so nothing location-bearing
+ * ever leaves the phone. The server additionally verifies the file header
+ * (magic bytes) and size on arrival (`validatePhotos`).
  */
 import { MAX_PHOTOS, MAX_PHOTO_CHARS } from "./submission-meta";
 
@@ -15,8 +21,10 @@ export interface CompressedPhoto {
   kb: number;
 }
 
-const MAX_EDGE = 1000;
-const QUALITY = 0.62;
+/** Longest edge (px) any compressed photo may have. */
+const MAX_EDGE = 1280;
+/** Comfortable ceiling: stay under the server limit with headroom. */
+const TARGET_CHARS = Math.floor(MAX_PHOTO_CHARS * 0.92);
 
 function approxKb(dataUrl: string): number {
   return Math.round((dataUrl.length * 3) / 4 / 1024);
@@ -39,25 +47,33 @@ export async function compressPhoto(file: File): Promise<CompressedPhoto> {
 
   const sourceWidth = "width" in bitmap ? bitmap.width : 0;
   const sourceHeight = "height" in bitmap ? bitmap.height : 0;
-  const scale = Math.min(1, MAX_EDGE / Math.max(sourceWidth || 1, sourceHeight || 1));
-  const width = Math.max(1, Math.round((sourceWidth || MAX_EDGE) * scale));
-  const height = Math.max(1, Math.round((sourceHeight || MAX_EDGE) * scale));
+  let scale = Math.min(1, MAX_EDGE / Math.max(sourceWidth || 1, sourceHeight || 1));
 
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
   const context = canvas.getContext("2d");
   if (!context) throw new Error("This browser cannot compress photos.");
-  context.drawImage(bitmap as CanvasImageSource, 0, 0, width, height);
 
-  let quality = QUALITY;
-  let dataUrl = canvas.toDataURL("image/jpeg", quality);
-  // Step the quality down until the payload comfortably fits.
-  while (dataUrl.length > MAX_PHOTO_CHARS * 0.9 && quality > 0.3) {
-    quality -= 0.12;
+  let dataUrl = "";
+  // Quality steps first, then shrink the canvas — a photo-heavy WebP can stay
+  // large at quality 0.3, so the edge itself must come down as a last resort.
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const width = Math.max(1, Math.round((sourceWidth || MAX_EDGE) * scale));
+    const height = Math.max(1, Math.round((sourceHeight || MAX_EDGE) * scale));
+    canvas.width = width;
+    canvas.height = height;
+    context.drawImage(bitmap as CanvasImageSource, 0, 0, width, height);
+
+    let quality = 0.72;
     dataUrl = canvas.toDataURL("image/jpeg", quality);
+    while (dataUrl.length > TARGET_CHARS && quality > 0.32) {
+      quality -= 0.1;
+      dataUrl = canvas.toDataURL("image/jpeg", quality);
+    }
+    if (dataUrl.length <= TARGET_CHARS) break;
+    scale *= 0.75;
   }
-  if (dataUrl.length > MAX_PHOTO_CHARS) {
+
+  if (!dataUrl || dataUrl.length > MAX_PHOTO_CHARS) {
     throw new Error("That photo is still too large after compression — try another.");
   }
 

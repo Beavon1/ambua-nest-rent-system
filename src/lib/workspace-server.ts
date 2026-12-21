@@ -544,6 +544,8 @@ export async function getWorkspacePayload(
         commissionRate,
         totalUnits: Math.max(plot.totalUnits, activeTenantsList.length),
         notes: plot.notes,
+        houseRules: plot.houseRules || "",
+        announcements: plot.announcements || "",
         restrictedAgentIds: plot.restrictedAgentIds || "",
         waterPaybillBusinessNo: plot.waterPaybillBusinessNo || "",
         waterPaybillAccountNo: plot.waterPaybillAccountNo || "",

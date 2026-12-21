@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { compressPhotos, type CompressedPhoto } from "@/lib/compress-image";
+import { PhotoLightbox } from "./MaintenancePhotos";
 import {
   CHECKLIST_ITEMS,
   REPAIR_CATEGORIES,
@@ -174,6 +175,7 @@ export function CaretakerSubmissionsPanel({
   canUseMaintenance: boolean;
   canUseWater: boolean;
 }) {
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("mpesa");
   const [busy, setBusy] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
@@ -720,8 +722,16 @@ export function CaretakerSubmissionsPanel({
               {row.photos?.length > 0 && (
                 <div className="mt-1 flex gap-1">
                   {row.photos.slice(0, 3).map((photo, index) => (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img key={index} src={photo} alt="Submission photo" className="h-10 w-10 rounded border border-slate-200 object-cover" />
+                    <button
+                      key={index}
+                      type="button"
+                      onClick={() => setLightboxSrc(photo)}
+                      className="h-10 w-10 overflow-hidden rounded border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      aria-label="View photo full-screen"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={photo} alt="Submission photo" className="h-full w-full object-cover" />
+                    </button>
                   ))}
                 </div>
               )}
@@ -734,6 +744,13 @@ export function CaretakerSubmissionsPanel({
         <Trash2 className="h-3 w-3" /> Payment deletions, eviction notices, rate changes and link
         revocations stay with the agency admin.
       </p>
+      {lightboxSrc && (
+        <PhotoLightbox
+          src={lightboxSrc}
+          alt="Submission photo"
+          onClose={() => setLightboxSrc(null)}
+        />
+      )}
     </section>
   );
 }

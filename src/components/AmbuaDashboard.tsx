@@ -813,6 +813,8 @@ export function AmbuaDashboard({
     commissionRate: number;
     totalUnits: number;
     notes: string;
+    houseRules: string;
+    announcements: string;
     restrictedAgentIds: string[];
   }) => {
     const isEdit = Boolean(payload.id);

@@ -25,16 +25,22 @@
 export const META_START = "<!--ambua:meta ";
 export const META_END = " -->";
 
-/** Largest accepted data URL for a single photo (~120 KB of base64). */
-export const MAX_PHOTO_CHARS = 120_000;
+/**
+ * Largest accepted data URL for a single photo. Clients compress to the
+ * ~500 KB target (1280px long edge); the server hard limit is ~512 KB of
+ * binary (~700k base64 characters) per photo — anything bigger is rejected
+ * before it can bloat the text column the envelope lives in.
+ */
+export const MAX_PHOTO_CHARS = 700_000;
 /** Photos per submission. */
 export const MAX_PHOTOS = 3;
 /** Combined size guard for one submission envelope. */
-export const MAX_PHOTO_TOTAL_CHARS = 320_000;
+export const MAX_PHOTO_TOTAL_CHARS = 2_100_000;
 
 /** 3-stage chain: caretaker → admin → landlord. */
 export type WorkflowStage =
   | "caretaker_submitted"
+  | "tenant_submitted"
   | "admin_reviewed"
   | "pending_landlord_approval"
   | "approved"
@@ -55,8 +61,11 @@ export type SubmissionKind =
   | "eviction_authorization";
 
 export type RepairCategory =
+  | "door_lock"
   | "plumbing"
   | "electrical"
+  | "leak"
+  | "window"
   | "drainage"
   | "security"
   | "lighting"
@@ -65,13 +74,22 @@ export type RepairCategory =
 export type RepairScope = "unit" | "compound";
 
 export const REPAIR_CATEGORIES: { id: RepairCategory; label: string }[] = [
+  { id: "door_lock", label: "Door / Lock" },
   { id: "plumbing", label: "Plumbing / water" },
   { id: "electrical", label: "Electrical" },
+  { id: "leak", label: "Leak" },
+  { id: "window", label: "Window" },
   { id: "drainage", label: "Drainage / sewer" },
   { id: "security", label: "Security" },
   { id: "lighting", label: "Lighting" },
   { id: "other", label: "Other" },
 ];
+
+/** Human label for a repair category id (falls back to "Other"). */
+export function repairCategoryLabel(category: unknown): string {
+  const raw = typeof category === "string" ? category.trim().toLowerCase() : "";
+  return REPAIR_CATEGORIES.find((entry) => entry.id === raw)?.label ?? "Other";
+}
 
 export const REPAIR_SCOPES: { id: RepairScope; label: string }[] = [
   { id: "unit", label: "Inside one unit" },
@@ -103,7 +121,7 @@ export interface WorkflowEvent {
   stage: WorkflowStage;
   at: string;
   by: string;
-  role: "caretaker" | "landlord" | "admin" | "system";
+  role: "caretaker" | "landlord" | "admin" | "system" | "tenant";
   note?: string;
 }
 
@@ -129,7 +147,7 @@ export interface SubmissionMeta {
   };
   /** Portal access link that created the submission (audit + abuse tracing). */
   submittedByToken?: string;
-  submittedByRole?: "caretaker" | "landlord" | "admin";
+  submittedByRole?: "caretaker" | "landlord" | "admin" | "tenant";
   submittedByName?: string;
   submittedAt?: string;
   adminNotes?: string;
@@ -146,6 +164,23 @@ export interface SubmissionMeta {
     deductions: number;
     note: string;
   };
+  /**
+   * Tenant-submitted Notice to Vacate (`/api/portal/[token]/vacate`).
+   * The reference is the tenant-facing `ANR/NTV/YYYY-NNN` number; the refund
+   * number is the M-Pesa line the deposit must go back to; the checklist is
+   * the agency-owned Deposit Refund Checklist surfaced in both portals.
+   */
+  vacate?: {
+    reference: string;
+    refundMpesaNumber: string;
+    noticePeriodDays: number;
+    checklist: {
+      keysReturned: string;
+      inspection: string;
+      finalWater: string;
+      refundStatus: string;
+    };
+  };
   history?: WorkflowEvent[];
 }
 
@@ -157,6 +192,10 @@ export const WORKFLOW_LABELS: Record<
   caretaker_submitted: {
     label: "Caretaker submitted",
     className: "bg-sky-50 text-sky-800 ring-sky-200",
+  },
+  tenant_submitted: {
+    label: "Tenant submitted",
+    className: "bg-violet-50 text-violet-800 ring-violet-200",
   },
   admin_reviewed: {
     label: "Admin reviewed",
@@ -190,6 +229,7 @@ export const WORKFLOW_LABELS: Record<
 
 const STAGE_ORDER: WorkflowStage[] = [
   "caretaker_submitted",
+  "tenant_submitted",
   "admin_reviewed",
   "pending_landlord_approval",
   "approved",
@@ -314,6 +354,37 @@ export function stageForLandlordDecision(
 }
 
 /**
+ * Checks the decoded image header (magic bytes) so a renamed executable or a
+ * text file wearing an `image/` data-URL prefix can never be stored as a
+ * "photo". JPEG starts FFD8FF, PNG 89504E47, WebP is RIFF....WEBP.
+ */
+export function hasValidImageHeader(dataUrl: string): boolean {
+  const match = /^data:image\/(jpeg|jpg|png|webp);base64,(.+)$/.exec(dataUrl);
+  if (!match) return false;
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(match[2].slice(0, 64), "base64");
+  } catch {
+    return false;
+  }
+  if (bytes.length < 12) return false;
+  const mime = match[1];
+  if (mime === "jpeg" || mime === "jpg") {
+    return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (mime === "png") {
+    return (
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    );
+  }
+  // webp
+  return (
+    bytes.toString("ascii", 0, 4) === "RIFF" &&
+    bytes.toString("ascii", 8, 12) === "WEBP"
+  );
+}
+
+/**
  * Validates compressed photos before they are persisted.
  * Returns the accepted list or a human error for the portal to show.
  */
@@ -336,8 +407,11 @@ export function validatePhotos(
     if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) {
       return { ok: false, error: "Each photo must be a compressed JPEG, PNG or WebP image." };
     }
+    if (!hasValidImageHeader(dataUrl)) {
+      return { ok: false, error: "One of the photos is not a valid JPEG, PNG or WebP image." };
+    }
     if (dataUrl.length > MAX_PHOTO_CHARS) {
-      return { ok: false, error: "Each photo must be under 120 KB after compression." };
+      return { ok: false, error: "Each photo must be under 512 KB after compression." };
     }
     total += dataUrl.length;
     if (total > MAX_PHOTO_TOTAL_CHARS) {

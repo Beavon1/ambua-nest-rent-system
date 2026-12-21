@@ -1310,6 +1310,12 @@ async function runSchemaMigrations(): Promise<void> {
       `ALTER TABLE plots ADD COLUMN IF NOT EXISTS power_responsibility TEXT NOT NULL DEFAULT 'tenant';`
     );
     await client.query(
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS house_rules TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS announcements TEXT NOT NULL DEFAULT '';`
+    );
+    await client.query(
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS power_arrears NUMERIC(12,2) NOT NULL DEFAULT 0;`
     );
     await client.query(

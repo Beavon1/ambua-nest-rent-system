@@ -34,6 +34,7 @@ const SESSION_GATED = /^\/(dashboard|portal)(\/|$)/;
  * authenticated app and the tokenized public documents.
  */
 const PRIVATE_PREFIXES = [
+  "/app",
   "/dashboard",
   "/admin",
   "/super-admin",

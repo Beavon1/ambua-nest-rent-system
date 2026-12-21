@@ -907,5 +907,11 @@ export interface QueuedOfflinePayment {
   paymentDate: string;
   billingPeriod: string;
   notes: string;
+  /** Pasted M-Pesa SMS and the exact transaction time, when available. */
+  rawMessage?: string;
+  transactionTime?: string;
+  transactionAt?: string;
+  payerName?: string;
+  payerPhone?: string;
   queuedAt: string;
 }

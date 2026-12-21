@@ -24,6 +24,7 @@ import { formatKES, formatPeriodLabel, formatShortDate } from "@/lib/format";
 import { ComplianceFooter } from "./ComplianceFooter";
 import { CaretakerSubmissionsPanel } from "./CaretakerSubmissionsPanel";
 import { LandlordApprovalsPanel } from "./LandlordApprovalsPanel";
+import { PaymentVerificationList, type VerifiablePayment } from "./PaymentVerificationList";
 import { SignatureVaultPanel } from "./SignatureVaultPanel";
 
 interface RosterEntry {
@@ -41,13 +42,7 @@ interface RosterEntry {
   arrearsBroughtForward?: number;
 }
 
-interface PaymentEntry {
-  id: string;
-  tenantName: string;
-  unitNumber: string;
-  amount: number;
-  paymentDate: string;
-  billingPeriod: string;
+interface PaymentEntry extends VerifiablePayment {
   paymentMethod: string;
   mpesaCode: string;
 }
@@ -573,26 +568,11 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
           </div>
 
           {plot.financials && plot.financials.payments.length > 0 && (
-            <details className="mt-2 rounded-lg border border-slate-100 bg-slate-50/60 p-2">
-              <summary className="cursor-pointer text-[10.5px] font-bold text-slate-600">
-                {formatPeriodLabel(plot.financials.billingPeriod)} receipts (
-                {plot.financials.payments.length})
-              </summary>
-              <ul className="mt-1.5 divide-y divide-white/70 text-[10.5px]">
-                {plot.financials.payments.map((payment) => (
-                  <li key={payment.id} className="flex items-center justify-between gap-2 py-1">
-                    <span className="min-w-0 truncate text-slate-600">
-                      {formatShortDate(payment.paymentDate)} · {payment.tenantName} ·{" "}
-                      {payment.unitNumber} · {payment.paymentMethod}
-                      {payment.mpesaCode ? ` (${payment.mpesaCode})` : ""}
-                    </span>
-                    <span className="font-numeric font-bold text-emerald-700">
-                      {formatKES(payment.amount)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </details>
+            <PaymentVerificationList
+              token={token}
+              payments={plot.financials.payments}
+              onChanged={refresh}
+            />
           )}
         </section>
       ))}

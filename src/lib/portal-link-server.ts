@@ -16,6 +16,7 @@ import {
   portalAccessLinks,
   tenants,
 } from "@/db/schema";
+import { decodeTransactionMeta } from "./mpesa-parse";
 import {
   hashPortalToken,
   parsePermissions,
@@ -134,7 +135,21 @@ export interface PortalPaymentEntry {
   paymentDate: string;
   billingPeriod: string;
   paymentMethod: string;
+  /** M-Pesa transaction code (`payments.mpesa_code`). */
   mpesaCode: string;
+  /** Exact M-Pesa transaction time, HH:MM 24-hour ('' when not captured). */
+  transactionTime: string;
+  /** Exact transaction instant, ISO with +03:00 ('' when not captured). */
+  transactionAt: string;
+  payerName: string;
+  /** Receipt stage: under_review | agency_reviewed | final_approved | voided. */
+  approvalStage: string;
+  /** approved | pending_approval | rejected. */
+  approvalStatus: string;
+  /** Landlord (or agency) approval stamp; '' while not yet approved. */
+  approvedAt: string;
+  approvedByName: string;
+  verificationCode: string;
 }
 
 export interface PortalPlotSummary {
@@ -406,6 +421,14 @@ export async function buildPortalPayload(
           billingPeriod: payment.billingPeriod,
           paymentMethod: payment.paymentMethod,
           mpesaCode: payment.mpesaCode,
+          transactionTime: decodeTransactionMeta(payment.stageReceiptJson).transactionTime,
+          transactionAt: decodeTransactionMeta(payment.stageReceiptJson).transactionAt,
+          payerName: decodeTransactionMeta(payment.stageReceiptJson).payerName,
+          approvalStage: payment.approvalStage,
+          approvalStatus: payment.approvalStatus,
+          approvedAt: payment.approvedAt,
+          approvedByName: payment.approvedByName,
+          verificationCode: payment.verificationCode,
         })),
       };
     }

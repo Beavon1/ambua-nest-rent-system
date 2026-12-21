@@ -54,6 +54,7 @@ import {
   DoorOpen,
   ClipboardCheck,
   BadgeCheck,
+  Send,
 } from "lucide-react";
 import type {
   Agency,
@@ -925,6 +926,97 @@ export function AmbuaDashboard({
       await fetchWorkspace(billingPeriod);
     } else {
       pushToast("error", "Failed to remove tenant.");
+    }
+  };
+
+  // Copy / send the tenant's personal app-access link (/app/<code>).
+  const handleTenantAppLink = async (tenant: TenantLedgerItem) => {
+    try {
+      const res = await fetch(
+        `/api/tenants/${encodeURIComponent(tenant.id)}/app-link`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ send: true }),
+        }
+      );
+      const json = (await res.json().catch(() => null)) as {
+        url?: string;
+        sent?: boolean;
+        outcome?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.url) {
+        throw new Error(json?.error || "Could not create the app link.");
+      }
+      try {
+        await navigator.clipboard.writeText(json.url);
+      } catch {
+        // Clipboard blocked — the link still went out on WhatsApp.
+      }
+      if (json.sent) {
+        pushToast(
+          "success",
+          `App link copied & sent to ${tenant.fullName} on WhatsApp.`
+        );
+      } else {
+        pushToast(
+          "info",
+          `App link copied for ${tenant.fullName}.${
+            json.outcome ? ` WhatsApp: ${json.outcome}` : ""
+          }`
+        );
+      }
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Could not create the app link."
+      );
+    }
+  };
+
+  // Broadcast every active tenant their own link on WhatsApp.
+  const handleSendAppLinksToAll = async () => {
+    const activeCount =
+      workspace?.tenants.filter((t) => t.status === "active").length ?? 0;
+    if (!activeCount) {
+      pushToast("info", "No active tenants to send to.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Send each active tenant (${activeCount}) their personal app link on WhatsApp?`
+      )
+    ) {
+      return;
+    }
+    pushToast("info", "Sending personal app links…");
+    try {
+      const res = await fetch("/api/tenants/app-link-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const json = (await res.json().catch(() => null)) as {
+        message?: string;
+        failures?: Array<{ name: string }>;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(json?.error || "Could not send the app links.");
+      }
+      pushToast("success", json?.message || "App links sent.");
+      if (json?.failures?.length) {
+        pushToast(
+          "info",
+          `Not delivered: ${json.failures.map((f) => f.name).join(", ")}.`
+        );
+      }
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Could not send the app links."
+      );
     }
   };
 
@@ -3401,17 +3493,27 @@ export function AmbuaDashboard({
                             notes & unit assignments
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingTenant(null);
-                            setTenantModalOpen(true);
-                          }}
-                          className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white hover:bg-[#047857]"
-                        >
-                          <Plus className="h-4 w-4" />
-                          Add Tenant
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleSendAppLinksToAll()}
+                            className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            <Send className="h-4 w-4" />
+                            Send App Link to All Active Tenants
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTenant(null);
+                              setTenantModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white hover:bg-[#047857]"
+                          >
+                            <Plus className="h-4 w-4" />
+                            Add Tenant
+                          </button>
+                        </div>
                       </div>
 
                       <div className="overflow-x-auto">
@@ -3518,6 +3620,15 @@ export function AmbuaDashboard({
                                             {msgCount}
                                           </span>
                                         )}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleTenantAppLink(t)}
+                                        title="Copy / send this tenant's personal app link"
+                                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                                      >
+                                        <Link2 className="h-3.5 w-3.5" />
+                                        App Link
                                       </button>
                                       <button
                                         type="button"

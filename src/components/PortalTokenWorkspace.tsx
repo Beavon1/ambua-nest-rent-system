@@ -24,6 +24,7 @@ import { formatKES, formatPeriodLabel, formatShortDate } from "@/lib/format";
 import { ComplianceFooter } from "./ComplianceFooter";
 import { CaretakerSubmissionsPanel } from "./CaretakerSubmissionsPanel";
 import { LandlordApprovalsPanel } from "./LandlordApprovalsPanel";
+import { LandlordBulkImportCard } from "./LandlordBulkImportCard";
 import { PaymentVerificationList, type VerifiablePayment } from "./PaymentVerificationList";
 import { SignatureVaultPanel } from "./SignatureVaultPanel";
 
@@ -418,6 +419,26 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
 
       {/* Landlord approval queue (3-stage chain: caretaker → admin → landlord) */}
       {isLandlord && <LandlordApprovalsPanel token={token} />}
+
+      {/* Mixed-account bulk SMS import (HFCB-style accounts that mix shop
+          inflows with rent across several plots). */}
+      {isLandlord && payload.permissions.financials && (
+        <LandlordBulkImportCard
+          token={token}
+          plots={payload.plots.map((plot) => ({
+            plotId: plot.plotId,
+            name: plot.name,
+            roster: plot.roster.map((entry) => ({
+              tenantId: entry.tenantId,
+              unitNumber: entry.unitNumber,
+              fullName: entry.fullName,
+              status: entry.status,
+            })),
+          }))}
+          onImported={refresh}
+          onToast={(_type, text) => flash(text)}
+        />
+      )}
 
       {/* Landlord signature & custom stamp (used on management agreements and
           Stage-3 receipt sign-off, e.g. BENOM ENTERPRISES). */}

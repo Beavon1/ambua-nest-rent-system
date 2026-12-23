@@ -29,7 +29,8 @@ import { parseMpesaMessage } from "./mpesa";
 import { normalizeKenyanPhone, phoneVariants, samePhone } from "./phone";
 import { writeAuditLog } from "./audit";
 import { ingestMpesaConfirmation } from "./mpesa-reconcile";
-import { aliasMap, payerAliasKey, recordAliasUse } from "./payer-aliases";
+import { aliasMap, recordAliasUse } from "./payer-aliases";
+import { nameKey, namesLooselyMatch, payerAliasKey, referenceMatchesUnit } from "./payer-match";
 import type { PaymentMode } from "./payment-rails";
 import { stampApprovedPayment } from "./receipt-signing";
 
@@ -115,25 +116,6 @@ export function parseIntakeLine(line: string): ParsedIntakeLine {
   };
 }
 
-/** Case/space-insensitive name key for repeat-payer matching. */
-export function nameKey(name: string): string {
-  return (name ?? "")
-    .toLowerCase()
-    .replace(/[^a-z\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/** Last-name-and-first-initial overlap — tolerant of "Grace W." vs "Grace Wanjiku". */
-export function namesLooselyMatch(a: string, b: string): boolean {
-  const left = nameKey(a).split(" ").filter(Boolean);
-  const right = nameKey(b).split(" ").filter(Boolean);
-  if (!left.length || !right.length) return false;
-  if (left.join(" ") === right.join(" ")) return true;
-  const shared = left.filter((token) => token.length > 2 && right.includes(token));
-  return shared.length >= 2;
-}
-
 interface TenantCandidate {
   tenantId: string;
   tenantName: string;
@@ -175,16 +157,6 @@ async function loadTenantCandidates(
     monthlyRent: Number(row.monthlyRent) || 0,
     chargeType: "rent",
   }));
-}
-
-/** Unit/reference comparison: "HFCB-04" ↔ unit "04". */
-export function referenceMatchesUnit(reference: string, unitNumber: string): boolean {
-  const ref = (reference ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const unit = (unitNumber ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (!ref || !unit) return false;
-  if (ref === unit) return true;
-  // HFCB04 / AMBUA04 → ends with the unit and starts with a known prefix
-  return ref.endsWith(unit) && /^(HFCB|AMBUA|ANR|RENT|[A-Z]{2,6})\d/.test(ref);
 }
 
 export interface IntakeMatch {

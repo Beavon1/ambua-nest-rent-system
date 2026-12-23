@@ -93,24 +93,20 @@ body {
   scrollbar-width: none;
 }
 
-/* Sidebar group label: Operations / Payments & Arrears / Notices & Field … */
+/* Sidebar group label: Core / Tenancy / Documents / Settings */
 .nav-section-label {
-  padding: 0.9rem 0.75rem 0.35rem;
-  font-size: 9.5px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
+  min-height: 2.25rem;
+  padding: 0.5rem 0.75rem 0.25rem;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: rgb(167 243 208 / 0.55);
+  color: rgb(209 250 229 / 0.75);
 }
 
 /* Hairline separators that match the tokenised border colour */
 .hairline {
   border-color: var(--color-hairline);
-}
-
-/* Sticky table group header inside the rent ledger */
-.ledger-group-row {
-  background-color: var(--color-group);
 }
 
 /* Touch targets for the mobile portals (WCAG 2.5.5 / Android 48dp guidance) */

@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Loader2, Plus, Trash2 } from "lucide-react";
-import type { PaymentItem } from "@/lib/types";
+import type { PaymentItem, TenantLedgerItem } from "@/lib/types";
 import type { DuplicatePaymentGroup } from "@/lib/payment-adjustments";
 import { formatKES, formatPeriodLabel, formatShortDate } from "@/lib/format";
 import {
@@ -13,6 +13,7 @@ import {
   type AllocationCategory,
 } from "@/lib/payment-allocation";
 import { DialogError, LedgerDialog, ReasonField, readJson } from "./LedgerDialog";
+import { Field, field, primaryButton, quietButton } from "./ui-kit";
 
 interface DraftLine {
   key: string;
@@ -60,18 +61,52 @@ function currentLines(rows: PaymentItem[]): DraftLine[] {
   });
 }
 
-/** Re-categorise a payment, move it to another month, or split it. */
-export function EditPaymentModal({
-  payment,
-  payments,
-  onClose,
-  onSaved,
-}: {
+interface EditPaymentProps {
   payment: PaymentItem;
   payments: PaymentItem[];
+  tenants: TenantLedgerItem[];
   onClose: () => void;
   onSaved: (message: string) => Promise<void>;
-}) {
+}
+
+const EDIT_TABS = [
+  { id: "split", label: "Edit or split" },
+  { id: "reassign", label: "Reassign plot / unit" },
+] as const;
+export type EditPaymentTab = (typeof EDIT_TABS)[number]["id"];
+
+/** Split a payment, change what it paid for, or move it to the right unit. */
+export function EditPaymentModal({ initialTab = "split", ...props }: EditPaymentProps & { initialTab?: EditPaymentTab }) {
+  const { payment, onClose } = props;
+  const [tab, setTab] = useState<EditPaymentTab>(initialTab);
+  return (
+    <LedgerDialog
+      title="Edit payment"
+      subtitle={`${payment.mpesaCode || payment.paymentMethod}, ${payment.tenantName}, Unit ${payment.unitNumber}, paid ${formatShortDate(payment.paymentDate)}`}
+      onClose={onClose}
+    >
+      <div role="tablist" aria-label="Edit payment" className="grid grid-cols-2 gap-1 rounded-xl bg-group p-1">
+        {EDIT_TABS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.id}
+            onClick={() => setTab(item.id)}
+            className={`min-h-10 rounded-lg px-2 text-sm font-semibold ${
+              tab === item.id ? "bg-white text-forest shadow-sm" : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      {tab === "split" ? <SplitForm {...props} /> : <ReassignForm {...props} />}
+    </LedgerDialog>
+  );
+}
+
+function SplitForm({ payment, payments, onClose, onSaved }: EditPaymentProps) {
   const groupId = paymentGroupId(payment);
   const group = payments
     .filter((row) => paymentGroupId(row) === groupId)
@@ -149,120 +184,318 @@ export function EditPaymentModal({
   };
 
   return (
-    <LedgerDialog
-      title="Edit / split payment"
-      subtitle={`${payment.mpesaCode || payment.paymentMethod} · ${payment.tenantName}, Unit ${payment.unitNumber} · paid ${formatShortDate(payment.paymentDate)}`}
-      onClose={onClose}
-    >
-      <form onSubmit={save} className="space-y-4">
-        <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-3 text-sm">
-          <span className="text-slate-600">Verified amount</span>
-          <strong className="font-numeric text-slate-900">{formatKES(total)}</strong>
-        </div>
+    <form onSubmit={save} className="space-y-4">
+      <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-3 text-sm">
+        <span className="text-slate-600">Verified amount</span>
+        <strong className="font-numeric text-slate-900">{formatKES(total)}</strong>
+      </div>
 
-        <ul className="space-y-3">
-          {lines.map((line, index) => (
-            <li
-              key={line.key}
-              className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-[1fr_7rem_9.5rem_auto]"
+      <ul className="space-y-3">
+        {lines.map((line, index) => (
+          <li
+            key={line.key}
+            className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-[1fr_7rem_9.5rem_auto]"
+          >
+            <label className="text-[11px] font-semibold text-slate-600">
+              Category
+              <select
+                value={line.category}
+                onChange={(event) =>
+                  patch(line.key, { category: event.target.value as AllocationCategory })
+                }
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-semibold text-slate-900"
+              >
+                {ALLOCATION_CATEGORIES.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {category.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="text-[11px] font-semibold text-slate-600">
+              Amount
+              <input
+                type="number"
+                min="0"
+                step="any"
+                inputMode="decimal"
+                value={line.amount}
+                onChange={(event) => patch(line.key, { amount: event.target.value })}
+                className="font-numeric mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs font-semibold text-slate-900"
+              />
+            </label>
+            <label className="text-[11px] font-semibold text-slate-600">
+              Billing month
+              <input
+                type="month"
+                value={line.billingPeriod}
+                onChange={(event) => patch(line.key, { billingPeriod: event.target.value })}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs font-semibold text-slate-900"
+              />
+            </label>
+            <button
+              type="button"
+              disabled={lines.length === 1}
+              onClick={() => setLines((prev) => prev.filter((item) => item.key !== line.key))}
+              aria-label={`Remove allocation ${index + 1}`}
+              className="self-end justify-self-end rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
             >
-              <label className="text-[11px] font-semibold text-slate-600">
-                Category
-                <select
-                  value={line.category}
-                  onChange={(event) =>
-                    patch(line.key, { category: event.target.value as AllocationCategory })
-                  }
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-semibold text-slate-900"
-                >
-                  {ALLOCATION_CATEGORIES.map((category) => (
-                    <option key={category.id} value={category.id}>
-                      {category.label}
+              <Trash2 className="h-4 w-4" />
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={addLine}
+          disabled={lines.length >= 12}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          Split into another allocation
+        </button>
+        <p
+          aria-live="polite"
+          className={`font-numeric text-xs font-bold ${left === 0 ? "text-emerald-800" : "text-red-700"}`}
+        >
+          {left === 0
+            ? "Allocations match the total"
+            : left > 0
+              ? `${formatKES(left)} still to allocate`
+              : `${formatKES(-left)} too much`}
+        </p>
+      </div>
+
+      <ReasonField
+        value={reason}
+        onChange={setReason}
+        placeholder="e.g. Tenant paid deposit and January rent together"
+      />
+      <DialogError text={error} />
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          disabled={saving || Boolean(invalid)}
+          className="inline-flex items-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-sm font-semibold text-white hover:bg-collected disabled:opacity-50"
+        >
+          {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+          {lines.length > 1 ? "Save split" : "Save changes"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+interface SentMessage {
+  outcome: string;
+  error: string;
+  waLink: string;
+}
+interface ReassignReply {
+  total: number;
+  from: { tenantName: string; unitNumber: string; plotName: string };
+  to: { tenantName: string; unitNumber: string; plotName: string };
+  warnings: string[];
+  correction: SentMessage | null;
+  receipt: SentMessage | null;
+}
+
+/** Moves a payment that was posted to the wrong unit, code and all. */
+function ReassignForm({ payment, payments, tenants, onClose, onSaved }: EditPaymentProps) {
+  const groupId = paymentGroupId(payment);
+  // Split lines on this unit move together, the same as on the server.
+  const total = roundMoney(
+    payments
+      .filter((row) => paymentGroupId(row) === groupId && row.tenantId === payment.tenantId)
+      .reduce((sum, row) => sum + row.amount, 0)
+  );
+  const units = tenants.filter(
+    (row) => (row.status === "active" || row.status === "notice") && row.id !== payment.tenantId
+  );
+  const plots = [...new Map(units.map((row) => [row.plotId, row.plotName]))];
+  const [plotId, setPlotId] = useState(
+    plots.some(([id]) => id === payment.plotId) ? payment.plotId : (plots[0]?.[0] ?? "")
+  );
+  const [unitId, setUnitId] = useState("");
+  const [reason, setReason] = useState("");
+  const [notifyOriginal, setNotifyOriginal] = useState(false);
+  const [sendReceipt, setSendReceipt] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState<ReassignReply | null>(null);
+  const target = units.find((row) => row.id === unitId);
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError("");
+    if (!target) return setError("Choose the correct unit.");
+    if (reason.trim().length < 5) return setError("Give a short reason for the audit trail.");
+    setSaving(true);
+    try {
+      const reply = await readJson<ReassignReply>(
+        await fetch(`/api/payments/${encodeURIComponent(payment.id)}/reassign`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fromTenantId: payment.tenantId,
+            toTenantId: target.id,
+            reason: reason.trim(),
+            notifyOriginal,
+            sendReceipt,
+          }),
+        }),
+        "Could not move the payment."
+      );
+      const unsent = [reply.correction, reply.receipt].some((message) => message && message.outcome !== "sent");
+      const stay = unsent || reply.warnings.length > 0;
+      if (stay) setDone(reply);
+      await onSaved(`Moved ${formatKES(reply.total)} to ${reply.to.tenantName}, Unit ${reply.to.unitNumber}.`);
+      if (!stay) onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not move the payment.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (done) {
+    return (
+      <div className="space-y-4 text-sm">
+        <p className="font-semibold text-slate-900">
+          {formatKES(done.total)} is now on {done.to.plotName}, Unit {done.to.unitNumber} ({done.to.tenantName}).
+        </p>
+        {done.warnings.map((warning) => (
+          <p key={warning} className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950">
+            {warning}
+          </p>
+        ))}
+        <MessageResult label={`Correction note to ${done.from.tenantName}`} message={done.correction} />
+        <MessageResult label={`Receipt to ${done.to.tenantName}`} message={done.receipt} />
+        <div className="flex justify-end">
+          <button type="button" onClick={onClose} className={primaryButton}>
+            Done
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const checkbox = "flex min-h-11 items-start gap-3 py-2 text-sm text-slate-800";
+  return (
+    <form onSubmit={save} className="space-y-4">
+      <div className="flex items-center justify-between gap-4 rounded-xl bg-slate-50 px-3.5 py-3 text-sm">
+        <span className="text-slate-600">
+          Now on {payment.plotName}, Unit {payment.unitNumber}
+        </span>
+        <strong className="num shrink-0 text-slate-900">{formatKES(total)}</strong>
+      </div>
+      {units.length === 0 ? (
+        <p className="text-sm text-slate-600">There is no other unit with a current tenant to move it to.</p>
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Correct plot">
+              <select
+                value={plotId}
+                onChange={(event) => {
+                  setPlotId(event.target.value);
+                  setUnitId("");
+                }}
+                className={field}
+              >
+                {plots.map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Correct unit and tenant">
+              <select value={unitId} onChange={(event) => setUnitId(event.target.value)} className={field} required>
+                <option value="">Choose a unit</option>
+                {units
+                  .filter((row) => row.plotId === plotId)
+                  .map((row) => (
+                    <option key={row.id} value={row.id}>
+                      {row.unitNumber}, {row.fullName}
                     </option>
                   ))}
-                </select>
-              </label>
-              <label className="text-[11px] font-semibold text-slate-600">
-                Amount
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  inputMode="decimal"
-                  value={line.amount}
-                  onChange={(event) => patch(line.key, { amount: event.target.value })}
-                  className="font-numeric mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs font-semibold text-slate-900"
-                />
-              </label>
-              <label className="text-[11px] font-semibold text-slate-600">
-                Billing month
-                <input
-                  type="month"
-                  value={line.billingPeriod}
-                  onChange={(event) => patch(line.key, { billingPeriod: event.target.value })}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs font-semibold text-slate-900"
-                />
-              </label>
-              <button
-                type="button"
-                disabled={lines.length === 1}
-                onClick={() => setLines((prev) => prev.filter((item) => item.key !== line.key))}
-                aria-label={`Remove allocation ${index + 1}`}
-                className="self-end justify-self-end rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </li>
-          ))}
-        </ul>
+              </select>
+            </Field>
+          </div>
+          {target ? (
+            <p className="text-sm text-slate-600">
+              {target.fullName}{" "}
+              {target.balanceForPeriod > 0
+                ? `owes ${formatKES(target.balanceForPeriod)}`
+                : target.balanceForPeriod < 0
+                  ? `has ${formatKES(-target.balanceForPeriod)} in credit`
+                  : "owes nothing"}{" "}
+              before this move.
+            </p>
+          ) : null}
+          <ReasonField value={reason} onChange={setReason} placeholder="Posted to A4 instead of B3" />
+          <div>
+            <label className={checkbox}>
+              <input
+                type="checkbox"
+                className="mt-0.5 h-5 w-5 shrink-0 accent-emerald-800"
+                checked={notifyOriginal}
+                onChange={(event) => setNotifyOriginal(event.target.checked)}
+              />
+              Send a WhatsApp correction note to {payment.tenantName}
+            </label>
+            <label className={checkbox}>
+              <input
+                type="checkbox"
+                className="mt-0.5 h-5 w-5 shrink-0 accent-emerald-800"
+                checked={sendReceipt}
+                onChange={(event) => setSendReceipt(event.target.checked)}
+              />
+              Send the WhatsApp receipt to {target ? target.fullName : "the correct tenant"}
+            </label>
+          </div>
+        </>
+      )}
+      <DialogError text={error} />
+      <div className="flex justify-end gap-2">
+        <button type="button" onClick={onClose} className={quietButton}>
+          Cancel
+        </button>
+        <button type="submit" disabled={saving || !target} className={primaryButton}>
+          {saving ? "Moving…" : "Move payment"}
+        </button>
+      </div>
+    </form>
+  );
+}
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={addLine}
-            disabled={lines.length >= 12}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Split into another allocation
-          </button>
-          <p
-            aria-live="polite"
-            className={`font-numeric text-xs font-bold ${left === 0 ? "text-emerald-800" : "text-red-700"}`}
-          >
-            {left === 0
-              ? "Allocations match the total"
-              : left > 0
-                ? `${formatKES(left)} still to allocate`
-                : `${formatKES(-left)} too much`}
-          </p>
-        </div>
-
-        <ReasonField
-          value={reason}
-          onChange={setReason}
-          placeholder="e.g. Tenant paid deposit and January rent together"
-        />
-        <DialogError text={error} />
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={saving || Boolean(invalid)}
-            className="inline-flex items-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-sm font-semibold text-white hover:bg-collected disabled:opacity-50"
-          >
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            {lines.length > 1 ? "Save split" : "Save changes"}
-          </button>
-        </div>
-      </form>
-    </LedgerDialog>
+function MessageResult({ label, message }: { label: string; message: SentMessage | null }) {
+  if (!message) return null;
+  const sent = message.outcome === "sent";
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline p-3">
+      <div className="min-w-0">
+        <p className="text-slate-800">{label}</p>
+        <p className={sent ? "text-emerald-800" : "text-slate-600"}>
+          {sent ? "Sent" : message.waLink ? "Not sent automatically" : message.error || "Not sent"}
+        </p>
+      </div>
+      {!sent && message.waLink ? (
+        <a href={message.waLink} target="_blank" rel="noopener" className={quietButton}>
+          Send in WhatsApp
+        </a>
+      ) : null}
+    </div>
   );
 }
 

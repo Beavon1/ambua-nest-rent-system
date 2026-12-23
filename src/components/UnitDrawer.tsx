@@ -6,19 +6,19 @@ import { X } from "lucide-react";
 import { formatKES, formatPeriodLabel, formatPhoneDisplay, formatShortDate, getCurrentPeriod } from "@/lib/format";
 import { sendNow } from "@/lib/offline-queue";
 import { chargeLabel } from "@/lib/payment-allocation";
-import type { HouseInspectionItem, PaymentItem, TenantLedgerItem } from "@/lib/types";
+import type { AgreementItem, HouseInspectionItem, PaymentItem, TenantLedgerItem } from "@/lib/types";
 import type { MeterUnit } from "@/lib/water-readings";
 import { PhotoForm, ReadingRow, type Save } from "./FieldWork";
 import { PayableCard } from "./PayableCard";
 import { PhotoCompare } from "./PhotoCompare";
+import { TenantStatusPill } from "./TenantStatusPill";
 import { Field, MoneyRow, Pill, api, card, errorText, field, primaryButton, quietButton } from "./ui-kit";
 
 const TABS = [
-  { id: "profile", label: "Profile" },
+  { id: "overview", label: "Overview" },
   { id: "payments", label: "Payments" },
   { id: "water", label: "Water" },
-  { id: "photos", label: "Photos" },
-  { id: "portal", label: "Portal link" },
+  { id: "documents", label: "Agreement & photos" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
@@ -35,8 +35,10 @@ export interface UnitDrawerProps {
   payments: PaymentItem[];
   voidedPayments: PaymentItem[];
   inspection: HouseInspectionItem | null;
+  /** The unit's newest tenancy agreement. */
+  agreement: AgreementItem | null;
   period: string;
-  /** Owner and office manager: split, void, move-out, payment plans. */
+  /** Owner and office manager: split, move, void, move-out, payment plans. */
   canManage: boolean;
   sendingLink: boolean;
   onClose: () => void;
@@ -48,7 +50,10 @@ export interface UnitDrawerProps {
   onLockout: () => void;
   onReceipt: (payment: PaymentItem) => void;
   onSplit: (payment: PaymentItem) => void;
+  onReassign: (payment: PaymentItem) => void;
   onVoid: (payment: PaymentItem) => void;
+  onOpenAgreement: (agreementId: string) => void;
+  onShowAgreements: () => void;
   onSendLink: () => void;
   onManageLinks: () => void;
 }
@@ -59,7 +64,7 @@ export function thermalReceiptHref(paymentId: string): string {
 
 export function UnitDrawer(props: UnitDrawerProps) {
   const { tenant, onClose } = props;
-  const [tab, setTab] = useState<Tab>("profile");
+  const [tab, setTab] = useState<Tab>("overview");
   const panel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -93,7 +98,8 @@ export function UnitDrawer(props: UnitDrawerProps) {
         aria-modal="true"
         aria-label={`Unit ${tenant.unitNumber}, ${tenant.fullName}`}
         onClick={(event) => event.stopPropagation()}
-        className="flex h-full w-full max-w-xl flex-col bg-canvas shadow-2xl outline-none"
+        style={{ outline: "none" }}
+        className="flex h-full w-full max-w-xl flex-col bg-canvas shadow-2xl"
       >
         <header className="bg-forest px-4 pt-4 text-white sm:px-5">
           <div className="flex items-start justify-between gap-3">
@@ -102,7 +108,8 @@ export function UnitDrawer(props: UnitDrawerProps) {
                 Unit {tenant.unitNumber}
                 {occupied ? `, ${tenant.fullName}` : ""}
               </h2>
-              <p className="text-sm text-emerald-100">{tenant.plotName}</p>
+              <p className="mt-0.5 mb-1.5 text-sm text-emerald-100">{tenant.plotName}</p>
+              <TenantStatusPill tenant={tenant} />
             </div>
             <button
               type="button"
@@ -131,11 +138,15 @@ export function UnitDrawer(props: UnitDrawerProps) {
           </div>
         </header>
         <div role="tabpanel" className="flex-1 space-y-3 overflow-y-auto overscroll-contain p-4 sm:p-5">
-          {tab === "profile" ? <Profile {...props} occupied={occupied} /> : null}
+          {tab === "overview" ? <Overview {...props} occupied={occupied} /> : null}
           {tab === "payments" ? <Payments {...props} occupied={occupied} /> : null}
           {tab === "water" ? <Water {...props} occupied={occupied} /> : null}
-          {tab === "photos" ? <Photos {...props} occupied={occupied} /> : null}
-          {tab === "portal" ? <Portal {...props} occupied={occupied} /> : null}
+          {tab === "documents" ? (
+            <>
+              <Agreement {...props} occupied={occupied} />
+              <Photos {...props} occupied={occupied} />
+            </>
+          ) : null}
         </div>
       </div>
     </div>
@@ -144,18 +155,19 @@ export function UnitDrawer(props: UnitDrawerProps) {
 
 type SectionProps = UnitDrawerProps & { occupied: boolean };
 
-function Profile({
-  tenant,
-  period,
-  occupied,
-  canManage,
-  onRecordPayment,
-  onEdit,
-  onMessage,
-  onMoveOut,
-  onLockout,
-  onChanged,
-}: SectionProps) {
+function Overview(props: SectionProps) {
+  const {
+    tenant,
+    period,
+    occupied,
+    canManage,
+    onRecordPayment,
+    onEdit,
+    onMessage,
+    onMoveOut,
+    onLockout,
+    onChanged,
+  } = props;
   if (!occupied) {
     return (
       <div className={card}>
@@ -180,7 +192,7 @@ function Profile({
           Send message
         </button>
         <button type="button" className={quietButton} onClick={onEdit}>
-          Edit details
+          Edit tenant
         </button>
         {tenant.lockoutActive || tenant.balanceForPeriod > 0 ? (
           <button type="button" className={quietButton} onClick={onLockout}>
@@ -188,6 +200,7 @@ function Profile({
           </button>
         ) : null}
       </div>
+      <Portal {...props} />
       <div className={card}>
         <div className="divide-y divide-hairline">
           <MoneyRow
@@ -196,7 +209,9 @@ function Profile({
           />
           <MoneyRow label="ID number" value={tenant.idNumber || "Not on file"} />
           <MoneyRow label="Moved in" value={tenant.moveInDate ? formatShortDate(tenant.moveInDate) : "Not on file"} />
-          <MoneyRow label="Deposit held in trust" value={formatKES(tenant.depositOnFile)} />
+          <MoneyRow
+            label={tenant.collectionMode === "direct_to_landlord" ? "Deposit, held by the landlord" : "Deposit held in trust"}
+            value={formatKES(tenant.depositOnFile)} />
           {tenant.lockoutActive ? (
             <MoneyRow label="Lockout penalty" value={formatKES(tenant.lockoutPenaltyDue)} />
           ) : null}
@@ -295,6 +310,7 @@ function Payments({
   onRecordPayment,
   onReceipt,
   onSplit,
+  onReassign,
   onVoid,
 }: SectionProps) {
   const small = "inline-flex min-h-11 items-center px-1 text-sm font-semibold underline-offset-2 hover:underline";
@@ -326,15 +342,18 @@ function Payments({
           </div>
           <div className="mt-1 flex flex-wrap gap-x-4 text-forest">
             <a className={small} href={thermalReceiptHref(payment.id)} target="_blank" rel="noopener">
-              80mm Thermal Receipt
+              80mm receipt
             </a>
             <button type="button" className={small} onClick={() => onReceipt(payment)}>
-              A4 Receipt
+              A4 receipt
             </button>
             {canManage ? (
               <>
                 <button type="button" className={small} onClick={() => onSplit(payment)}>
-                  Split
+                  Edit / split
+                </button>
+                <button type="button" className={small} onClick={() => onReassign(payment)}>
+                  Reassign unit
                 </button>
                 <button type="button" className={`${small} text-rose-700`} onClick={() => onVoid(payment)}>
                   Void
@@ -403,6 +422,9 @@ function Water({ tenant, occupied, onChanged }: SectionProps) {
           value={formatKES(tenant.currentWaterBill)}
         />
         <MoneyRow label="Earlier water unpaid" value={formatKES(tenant.waterArrears)} />
+        <MoneyRow label="Water balance" value={formatKES(tenant.waterTotalDue)} strong />
+      </div>
+      <div className={card}>
         <Field label="Reading for">
           <input
             type="month"
@@ -412,6 +434,12 @@ function Water({ tenant, occupied, onChanged }: SectionProps) {
             onChange={(event) => event.target.value && setPeriod(event.target.value)}
           />
         </Field>
+        {unit && !unit.shared ? (
+          <div className="mt-2 divide-y divide-hairline">
+            <MoneyRow label="Previous reading" value={unit.previousReading === null ? "Not taken" : String(unit.previousReading)} />
+            <MoneyRow label="Current reading" value={unit.currentReading === null ? "Not taken" : String(unit.currentReading)} />
+          </div>
+        ) : null}
       </div>
       {unit === undefined ? <p className="text-sm text-slate-600">Loading…</p> : null}
       {unit?.shared ? (
@@ -434,6 +462,49 @@ function Water({ tenant, occupied, onChanged }: SectionProps) {
         <p className={`${card} text-sm text-slate-600`}>{message || "This unit has no water meter reading to take."}</p>
       ) : null}
     </>
+  );
+}
+
+const AGREEMENT_STAGE: Record<AgreementItem["workflowStage"], string> = {
+  draft: "Draft",
+  pending_caretaker: "Waiting for the caretaker",
+  pending_agent: "Waiting for the agency",
+  pending_landlord: "Waiting for the landlord",
+  pending_tenant: "Waiting for the tenant",
+  executed: "Signed",
+};
+
+function Agreement({ agreement, occupied, onOpenAgreement, onShowAgreements }: SectionProps) {
+  if (!agreement) {
+    return occupied ? (
+      <div className={card}>
+        <h3 className="font-semibold text-slate-900">Tenancy agreement</h3>
+        <p className="mt-1 text-sm text-slate-600">This tenant has no agreement yet.</p>
+        <button type="button" className={`${quietButton} mt-3`} onClick={onShowAgreements}>
+          Go to Agreements
+        </button>
+      </div>
+    ) : null;
+  }
+  const signed = agreement.workflowStage === "executed" || Boolean(agreement.signedFileUrl);
+  const signedOn = agreement.tenantSignedAt || agreement.signedAt;
+  return (
+    <div className={card}>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="font-semibold text-slate-900">Tenancy agreement</h3>
+        <Pill tone={signed ? "good" : "warn"}>{signed ? "Signed" : AGREEMENT_STAGE[agreement.workflowStage]}</Pill>
+      </div>
+      <div className="mt-1 divide-y divide-hairline">
+        <MoneyRow
+          label="Term"
+          value={[agreement.startDate, agreement.endDate].filter(Boolean).map(formatShortDate).join(" to ") || "Not set"}
+        />
+        <MoneyRow label="Tenant signed" value={signedOn ? formatShortDate(signedOn) : "Not yet"} />
+      </div>
+      <button type="button" className={`${quietButton} mt-3`} onClick={() => onOpenAgreement(agreement.id)}>
+        Open agreement
+      </button>
+    </div>
   );
 }
 

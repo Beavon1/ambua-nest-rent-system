@@ -1,21 +1,17 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { Camera, LayoutDashboard, Menu, Plus, Users, Wallet, X } from "lucide-react";
 
-type Icon = React.ComponentType<{ className?: string }>;
+import type { NavItem, NavSection } from "./DashboardSidebar";
 
-const MAIN: Array<{ id: string; label: string; icon: Icon }> = [
+const MAIN: Array<Pick<NavItem, "id" | "label" | "icon">> = [
   { id: "overview", label: "Ledger", icon: LayoutDashboard },
   { id: "payments", label: "Payments", icon: Wallet },
   { id: "tenants", label: "Tenants", icon: Users },
   { id: "inspections", label: "Inspect", icon: Camera },
 ];
-
-export interface NavGroup {
-  label: string;
-  items: Array<{ id: string; label: string; icon: Icon; badge?: number }>;
-}
 
 /** Bottom bar, "Record Payment" button and the sheet with every other screen. */
 export function MobileNav({
@@ -26,14 +22,17 @@ export function MobileNav({
   children,
 }: {
   active: string;
-  groups: NavGroup[];
+  groups: NavSection[];
   onSelect: (id: string) => void;
   onRecordPayment: () => void;
   /** Extra controls at the end of the "More" sheet. */
-  children?: React.ReactNode;
+  children?: (close: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const inMain = MAIN.some((item) => item.id === active);
+  const waiting = groups.some((group) =>
+    [...group.items, ...group.extra].some((item) => item.alert && !MAIN.some((main) => main.id === item.id))
+  );
   const go = (id: string) => {
     setOpen(false);
     onSelect(id);
@@ -45,7 +44,7 @@ export function MobileNav({
     }`;
 
   return (
-    <div className="no-print lg:hidden">
+    <div className="no-print md:hidden">
       {open ? (
         <div className="fixed inset-0 z-40 flex flex-col justify-end bg-slate-950/50" onClick={() => setOpen(false)}>
           <div
@@ -69,40 +68,51 @@ export function MobileNav({
               </button>
             </div>
             {groups.map((group) => {
-              const items = group.items.filter((item) => !MAIN.some((main) => main.id === item.id));
+              const items = [...group.items, ...group.extra].filter((item) => !MAIN.some((main) => main.id === item.id));
               return items.length === 0 ? null : (
-                <div key={group.label} className="mt-3">
+                <div key={group.id} className="mt-3">
                   <h3 className="text-sm font-semibold text-slate-500">{group.label}</h3>
                   <div className="mt-1 grid grid-cols-2 gap-2">
-                    {items.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => go(item.id)}
-                        aria-current={active === item.id ? "page" : undefined}
-                        className={`flex min-h-12 items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm font-semibold ${
-                          active === item.id
-                            ? "border-forest bg-forest text-white"
-                            : "border-hairline bg-white text-slate-800"
-                        }`}
-                      >
-                        <item.icon className="h-4 w-4 shrink-0" aria-hidden />
-                        <span className="min-w-0 flex-1">{item.label}</span>
-                        {item.badge ? <span className="num text-xs font-bold">{item.badge}</span> : null}
-                      </button>
-                    ))}
+                    {items.map((item) => {
+                      const current = active === item.id;
+                      const className = `flex min-h-12 items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm font-semibold ${
+                        current ? "border-forest bg-forest text-white" : "border-hairline bg-white text-slate-800"
+                      }`;
+                      const content = (
+                        <>
+                          <item.icon className="h-4 w-4 shrink-0" aria-hidden />
+                          <span className="min-w-0 flex-1">{item.label}</span>
+                          {item.badge ? <span className="num text-xs font-bold">{item.badge}</span> : null}
+                        </>
+                      );
+                      return item.href ? (
+                        <Link key={item.id} href={item.href} prefetch={false} className={className}>
+                          {content}
+                        </Link>
+                      ) : (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => go(item.id)}
+                          aria-current={current ? "page" : undefined}
+                          className={className}
+                        >
+                          {content}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               );
             })}
-            {children}
+            {children?.(() => setOpen(false))}
           </div>
         </div>
       ) : (
         <button
           type="button"
           onClick={onRecordPayment}
-          className="fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] z-30 inline-flex min-h-14 items-center gap-2 rounded-full bg-forest px-5 text-sm font-bold text-white shadow-lg active:bg-forest-deep"
+          className="fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] z-30 inline-flex min-h-14 items-center gap-2 rounded-full bg-emerald-700 px-5 text-sm font-bold text-white shadow-lg active:bg-emerald-800"
         >
           <Plus className="h-5 w-5" aria-hidden />
           Record Payment
@@ -128,8 +138,14 @@ export function MobileNav({
           );
         })}
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={tab(open || !inMain)}>
-          <Menu className="h-5 w-5" aria-hidden />
+          <span className="relative">
+            <Menu className="h-5 w-5" aria-hidden />
+            {waiting ? (
+              <span className="absolute -top-0.5 -right-1.5 h-2 w-2 rounded-full bg-amber-500" aria-hidden />
+            ) : null}
+          </span>
           More
+          {waiting ? <span className="sr-only">, something needs attention</span> : null}
         </button>
       </nav>
     </div>

@@ -7,31 +7,7 @@ import crypto from "crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { payerAliases, plots, tenants } from "@/db/schema";
-import { normalizeKenyanPhone } from "./phone";
-
-export interface AliasKey {
-  key: string;
-  type: "phone" | "name";
-}
-
-/**
- * The key a payment is remembered under. The phone wins whenever M-Pesa shows
- * it. A name is only used when the phone is missing or masked, and only when it
- * has at least two words, because a first name alone fits too many people.
- */
-export function payerAliasKey(sender: {
-  senderPhone?: string | null;
-  senderName?: string | null;
-}): AliasKey | null {
-  const phone = normalizeKenyanPhone((sender.senderPhone ?? "").trim());
-  if (phone) return { key: phone, type: "phone" };
-  const words = (sender.senderName ?? "")
-    .toUpperCase()
-    .replace(/[^A-Z\s'-]/g, " ")
-    .split(/\s+/)
-    .filter((word) => word.length > 1);
-  return words.length >= 2 ? { key: `NAME:${words.join(" ")}`, type: "name" } : null;
-}
+import { payerAliasKey, type AliasKey } from "./payer-match";
 
 /** Tenancies this sender is remembered for. */
 export async function aliasTenantIds(

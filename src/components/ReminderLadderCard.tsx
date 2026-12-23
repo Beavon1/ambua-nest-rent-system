@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { Play } from "lucide-react";
 import type { ReminderLadder } from "@/lib/types";
+import { ordinal } from "@/lib/plot-terms";
 import { Field, Pill, api, card, errorText, field, primaryButton, quietButton } from "./ui-kit";
 
 interface RunResult {
@@ -13,7 +14,7 @@ interface RunResult {
   error: string;
 }
 
-type DayField = "rentDueDay" | "preDueDays" | "overdueDays" | "lockoutDays" | "lockoutPenalty";
+type DayField = "preDueDays" | "overdueDays" | "lockoutDays" | "lockoutPenalty";
 
 /** Automatic reminders before and after the due date, and lockout protection. */
 export function ReminderLadderCard({
@@ -120,7 +121,12 @@ export function ReminderLadderCard({
       <div className="mt-3 divide-y divide-hairline">
         <div className={step}>
           {toggle("ladderEnabled", "Run the reminders automatically")}
-          {number("rentDueDay", 1, 31, "Rent due on day")}
+          <p className="text-sm text-slate-600">
+            Each plot&apos;s own due day, or the agency&apos;s {ordinal(form.rentDueDay)}.{" "}
+            <a className="font-semibold text-accent underline" href="/settings/payments#commission">
+              Change
+            </a>
+          </p>
         </div>
         <div className={step}>
           {toggle("preDueEnabled", "Remind before the due date")}

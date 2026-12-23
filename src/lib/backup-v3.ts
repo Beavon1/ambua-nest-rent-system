@@ -10,6 +10,8 @@ import type {
   StampMode,
   StampPosition,
 } from "./types";
+import { z } from "zod";
+import { agencyTermsShape, plotTermsShape } from "./plot-terms-input";
 import { getCurrentPeriod, getTodayISO, normalizeMpesaCode } from "./format";
 
 type AnyRecord = Record<string, unknown>;
@@ -18,6 +20,12 @@ function asRecord(val: unknown): AnyRecord | null {
   return val && typeof val === "object" && !Array.isArray(val)
     ? (val as AnyRecord)
     : null;
+}
+
+/** Terms from the file, or undefined when missing or invalid. */
+function pickTerms(value: unknown, schema: z.ZodType<Record<string, string | number | null | undefined>>) {
+  const parsed = value ? schema.safeParse(value) : null;
+  return parsed?.success ? (parsed.data as Record<string, string | number | null>) : undefined;
 }
 
 function asArray(val: unknown): unknown[] {
@@ -208,6 +216,7 @@ export function normalizeAmbuaBackupInput(rawInput: unknown): NormalizedBackupRe
       ? pickOptionalString(rawAgency, ["displayName", "display_name", "brandAlias"])
       : undefined,
     defaultCommissionRate: defaultCommission,
+    terms: rawAgency ? pickTerms(rawAgency.terms, z.object(agencyTermsShape)) : undefined,
     currency: rawAgency ? pickString(rawAgency, ["currency"], "KES") : "KES",
     phone: rawAgency ? pickOptionalString(rawAgency, ["phone", "phoneNumber", "contact"]) : undefined,
     secondaryPhone: rawAgency
@@ -320,6 +329,7 @@ export function normalizeAmbuaBackupInput(rawInput: unknown): NormalizedBackupRe
         Math.round(pickNumber(rec, ["totalUnits", "total_units", "unitsCount", "units"], 0))
       ),
       notes: pickString(rec, ["notes", "description"]),
+      terms: pickTerms(rec.terms, z.object(plotTermsShape)),
     };
     plots.push(normalizedPlot);
 

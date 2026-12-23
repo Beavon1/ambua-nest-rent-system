@@ -9,6 +9,7 @@ import {
 import { withDatabaseReady } from "@/db/bootstrap";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { eatDateISO } from "@/lib/time-eat";
 import crypto from "crypto";
 import { getWorkspacePayload } from "@/lib/workspace-server";
 import { renderReminderBody, type ReminderSlot } from "@/lib/reminders";
@@ -71,8 +72,13 @@ export async function POST(request: NextRequest) {
       (t) => t.status === "active" || t.status === "notice"
     );
 
-    const dueTenants = activeTenants.filter((t) =>
-      schedule.stopWhenPaid ? t.balanceForPeriod > 0 : true
+    // The 5th and 10th reminders ask for rent that is due, so a plot with a later
+    // due day is left out until its own date.
+    const today = eatDateISO();
+    const dueTenants = activeTenants.filter(
+      (t) =>
+        (schedule.stopWhenPaid ? t.balanceForPeriod > 0 : true) &&
+        (slot === "last_day" || t.rentDueDate <= today)
     );
     const paidSkippedTenants = activeTenants.filter(
       (t) => t.balanceForPeriod <= 0

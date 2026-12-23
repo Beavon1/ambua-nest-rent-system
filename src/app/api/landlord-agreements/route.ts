@@ -7,6 +7,8 @@ import { withDatabaseReady } from "@/db/bootstrap";
 import { requireActorScope, requireRoles, resolveActorContext } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import {
+  agreementFee,
+  agreementSettlement,
   AGREEMENT_STATUS,
   agreementWhatsAppMessage,
   createLandlordAgreement,
@@ -51,8 +53,8 @@ export async function GET(request: NextRequest) {
           landlordIdRef: row.landlordIdRef,
           plotIds: safeArray(row.plotIdsJson),
           plotNames: safeArray(row.plotNamesJson),
-          managementFeeRate: row.managementFeeRate,
-          payoutDay: row.payoutDay,
+          fee: agreementFee(row),
+          settlement: agreementSettlement(row),
           payoutRules: row.payoutRules,
           status: row.status,
           signedAt: row.signedAt,
@@ -76,8 +78,8 @@ const createSchema = z.object({
   landlordPhone: z.string().trim().min(9, "Enter the landlord's phone").max(30),
   landlordIdRef: z.string().trim().max(40).optional().default(""),
   plotIds: z.array(z.string().trim().min(1)).min(1, "Choose at least one property").max(60),
-  managementFeeRate: z.coerce.number().min(0).max(6).optional().default(5),
-  payoutDay: z.coerce.number().int().min(1).max(28).optional().default(11),
+  managementFeeRate: z.coerce.number().min(0).max(100).optional(),
+  payoutDay: z.coerce.number().int().min(1).max(31).optional(),
   payoutRules: z.string().trim().max(2000).optional().default(""),
   sendWhatsApp: z.boolean().optional().default(true),
 });
@@ -132,8 +134,8 @@ export async function POST(request: NextRequest) {
         body: agreementWhatsAppMessage({
           landlordName: parsed.data.landlordName,
           plotNames: result.plotNames ?? [],
-          managementFeeRate: result.managementFeeRate ?? 5,
-          payoutDay: result.payoutDay ?? 11,
+          fee: result.fee ?? "",
+          settlement: result.settlement ?? "",
           signUrl,
         }),
       });
@@ -144,8 +146,8 @@ export async function POST(request: NextRequest) {
         ok: true,
         agreementId: result.agreementId,
         signUrl,
-        managementFeeRate: result.managementFeeRate,
-        payoutDay: result.payoutDay,
+        fee: result.fee,
+        settlement: result.settlement,
         plotNames: result.plotNames,
         message: `Agreement drafted for ${parsed.data.landlordName}.`,
       },

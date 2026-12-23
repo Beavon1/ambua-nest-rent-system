@@ -89,6 +89,8 @@ export function WhatsAppStatusBadge({
 
 import { complianceFooterHtml, PLATFORM_CREDIT } from "./ComplianceFooter";
 import { agencyLogoSrc, brandInitials } from "@/lib/brand-mark";
+import { tenantPayTo } from "@/lib/pay-to";
+import { ordinal, tenantRentDueDate } from "@/lib/plot-terms";
 import { paymentModeLabel } from "@/lib/payment-modes";
 
 export function ReceiptModal(props: ReceiptModalProps) {
@@ -211,12 +213,17 @@ function ReceiptModalInner({
     }
   }
 
+  const dueText = tenant
+    ? `${formatShortDate(tenantRentDueDate(payment.billingPeriod, tenant, tenant.moveInDate))} (${ordinal(tenant.rentDueDay)} monthly)`
+    : "";
+  const payTo = tenant ? tenantPayTo(tenant, agency) : `Paybill ${agency.paybillNumber}`;
+
   const formattedReceiptMessage = `*OFFICIAL RENT RECEIPT — ${brandName.toUpperCase()}*
 Receipt No: *${receiptNo}*
 Tenant: *${payment.tenantName}*
 Property & Unit: *${payment.plotName} — Unit ${payment.unitNumber}*
 Rent Period: *${formatPeriodLabel(payment.billingPeriod)}*
-
+${dueText ? `Rent Due Date: *${dueText}*\n` : ""}
 ${receiptChargeLines.length ? `${receiptChargeLines.map((line) => `${line.label}: ${formatKES(line.amount, agency.currency)}`).join(" · ")}\n` : ""}Amount Paid: *${formatKES(payment.amount, agency.currency)}*
 Payment Ref: *${payment.paymentMethod}${payment.mpesaCode ? ` · ${payment.mpesaCode}` : ""}*
 Date of Payment: *${formatShortDate(payment.paymentDate)}*
@@ -386,7 +393,7 @@ ${agency.receiptThankYouNote}
       <div class="grid">
         <div><div style="font-size:11px;color:#64748b;">TENANT</div><strong>${payment.tenantName}</strong><div style="font-size:12px;color:#475569;">${tenant?.phone || ""}</div></div>
         <div><div style="font-size:11px;color:#64748b;">PROPERTY & UNIT</div><strong>${payment.plotName} — Unit ${payment.unitNumber}</strong></div>
-        <div><div style="font-size:11px;color:#64748b;">RENT BILLING PERIOD</div><strong>${formatPeriodLabel(payment.billingPeriod)}</strong></div>
+        <div><div style="font-size:11px;color:#64748b;">RENT BILLING PERIOD</div><strong>${formatPeriodLabel(payment.billingPeriod)}</strong>${dueText ? `<div style="font-size:12px;color:#475569;">Due ${dueText}</div>` : ""}</div>
         <div><div style="font-size:11px;color:#64748b;">PAYMENT REFERENCE</div><strong style="font-family:monospace;">${payment.paymentMethod}${payment.mpesaCode ? ` · ${payment.mpesaCode}` : ""}</strong></div>
         <div><div style="font-size:11px;color:#64748b;">DATE OF PAYMENT</div><strong>${formatShortDate(payment.paymentDate)}</strong></div>
         <div><div style="font-size:11px;color:#64748b;">DATE LOGGED TO SYSTEM</div><strong>${formatDateTimeKE(payment.createdAt)}</strong></div>
@@ -419,7 +426,7 @@ ${agency.receiptThankYouNote}
             <strong>${agency.agentSignatureName || agency.name}</strong><br />
             ${agency.agentSignatureTitle || "Authorized Managing Agent"}
           </div>
-          <div style="font-size:10px;color:#64748b;margin-top:6px;">Paybill: <strong>${agency.paybillNumber}</strong> · Prefix: <strong>${agency.accountPrefix}</strong></div>
+          <div style="font-size:10px;color:#64748b;margin-top:6px;">Pay to: <strong>${payTo}</strong> · Prefix: <strong>${agency.accountPrefix}</strong></div>
         </div>
         <div>${stampHtml}</div>
       </div>
@@ -706,6 +713,7 @@ ${agency.receiptThankYouNote}
               <p className="mt-0.5 text-sm font-bold text-slate-800">
                 {formatPeriodLabel(payment.billingPeriod)}
               </p>
+              {dueText ? <p className="text-xs text-slate-600">Due {dueText}</p> : null}
             </div>
 
             <div>
@@ -885,9 +893,9 @@ ${agency.receiptThankYouNote}
               )}
               <div className="space-y-0.5 text-[11px] text-slate-600">
                 <p>
-                  M-Pesa Paybill:{" "}
+                  Pay to:{" "}
                   <strong className="font-numeric text-slate-800">
-                    {agency.paybillNumber}
+                    {payTo}
                   </strong>{" "}
                   · Prefix:{" "}
                   <strong className="font-numeric text-slate-800">
@@ -896,7 +904,7 @@ ${agency.receiptThankYouNote}
                 </p>
                 {/* Every active receiving rail, so a tenant can pay the balance
                     into whichever account their agency actually collects on. */}
-                {(agency.receivingRails ?? []).slice(0, 3).map((line) => (
+                {(tenant?.collectionMode === "direct_to_landlord" ? [] : (agency.receivingRails ?? [])).slice(0, 3).map((line) => (
                   <p key={line} className="text-[10px] text-slate-500">
                     {line}
                   </p>

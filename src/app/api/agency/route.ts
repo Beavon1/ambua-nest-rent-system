@@ -13,6 +13,9 @@ import {
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { forbiddenResponse } from "@/lib/rbac";
 import { staffCan } from "@/lib/staff";
+import { writeAuditLog } from "@/lib/audit";
+import { agencyTerms, commissionLabel, ordinal, settlementLabel } from "@/lib/plot-terms";
+import { AGENCY_TERMS_KEYS, agencyTermsShape, windowError } from "@/lib/plot-terms-input";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +23,7 @@ const updateAgencySchema = z.object({
   agencyId: z.string().trim().optional(),
   name: z.string().trim().min(1).max(160).optional(),
   displayName: z.string().trim().max(160).optional(),
-  defaultCommissionRate: z.coerce.number().min(0).max(100).optional(),
+  ...agencyTermsShape,
   currency: z.string().trim().min(1).max(10).optional(),
   phone: z.string().trim().max(80).optional(),
   secondaryPhone: z.string().trim().max(80).optional(),
@@ -137,11 +140,17 @@ export async function PATCH(request: NextRequest) {
     const { agencyId: _ignored, ...restData } = parsed.data;
     void _ignored;
 
-    if (!staffCan(actor, "edit_commission") && restData.defaultCommissionRate !== undefined) {
+    const termsChange = AGENCY_TERMS_KEYS.some((key) => restData[key] !== undefined);
+    if (termsChange && !staffCan(actor, "edit_commission")) {
       return forbiddenResponse(
-        "Forbidden: the management commission rate can only be changed by the agency owner (CEO)."
+        "Forbidden: commission, due dates and settlement defaults can only be changed by the agency owner (CEO)."
       );
     }
+    const badWindow = windowError(
+      restData.settlementStartDayDefault,
+      restData.settlementEndDayDefault
+    );
+    if (badWindow) return Response.json({ error: badWindow }, { status: 400 });
     if (!staffCan(actor, "edit_paybill") && restData.paybillNumber !== undefined) {
       return forbiddenResponse(
         "Forbidden: the agency Paybill / Till number can only be changed by the agency owner (CEO)."
@@ -160,6 +169,19 @@ export async function PATCH(request: NextRequest) {
 
     if (!updated) {
       return Response.json({ error: "Agency not found" }, { status: 404 });
+    }
+
+    if (termsChange) {
+      const terms = agencyTerms(updated);
+      await writeAuditLog({
+        agencyId: actor.agencyId,
+        actor,
+        action: "agency_terms_updated",
+        entityType: "agency",
+        entityId: actor.agencyId,
+        summary: `Agency defaults set: commission ${commissionLabel(terms)}, rent due on the ${ordinal(terms.rentDueDay)}, settlement ${settlementLabel(terms)}.`,
+        after: { ...terms },
+      });
     }
 
     return Response.json(

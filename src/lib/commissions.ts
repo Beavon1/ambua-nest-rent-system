@@ -1,20 +1,11 @@
 /**
- * Landlord commission ledger (settled on each plot's payout day).
- *
- * One row per plot for the billing period:
- *
- *   gross collected  = live rent payments received in the period
- *   commission       = gross × plot rate (falls back to the agency default)
- *   arrears          = rent still owed by tenants on that plot
- *   deductions       = agreed costs carried against the payout
- *   net remitted     = gross − commission − deductions + arrears carry? no —
- *                      arrears reduce the payout, they are never a cost of the
- *                      agency, so: net = gross − commission − deductions
+ * Landlord commission ledger: one row per plot and month, from the same
+ * settlement figures as the payout statement.
  *
  * Status rules
- *   PAID     — a remittance row for this plot+period has a verified proof
- *   OVERDUE  — today (EAT) is past the payout day and nothing is verified
- *   PENDING  — the payout day has not arrived yet
+ *   PAID     the month is settled (remitted, or the commission was received)
+ *   OVERDUE  today (EAT) is past the end of the plot's settlement window
+ *   PENDING  anything else
  *
  * The commission proof paste (`recordCommissionProof`) stores the landlord's
  * M-Pesa proof verbatim, stamps the remittance with
@@ -22,20 +13,19 @@
  * audit entry.
  */
 import crypto from "crypto";
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import {
-  agencies,
   commissionProofs,
-  payments,
   plots,
   remittances,
   tenants,
 } from "@/db/schema";
-import { rentCredit } from "./payment-allocation";
-import { formatKES, formatPeriodLabel, normalizeMpesaCode } from "./format";
+import { buildSettlements } from "./collection-modes";
+import { commissionLabel, type CollectionMode } from "./plot-terms";
+import { formatKESDecimal, formatPeriodLabel, normalizeMpesaCode } from "./format";
 import { parseMpesaMessage } from "./mpesa";
-import { commissionDueDate, daysUntilEAT, eatDateISO, formatEAT } from "./time-eat";
+import { daysUntilEAT, eatDateISO, formatEAT } from "./time-eat";
 import { dispatchWhatsApp } from "./whatsapp-dispatch";
 import { writeAuditLog } from "./audit";
 
@@ -51,11 +41,17 @@ export interface CommissionLedgerRow {
   landlordPhone: string;
   billingPeriod: string;
   grossCollected: number;
+  collectionMode: CollectionMode;
   commissionRate: number;
+  /** "7.5%" or "KES 3,000 flat". */
+  commissionLabel: string;
   commissionAmount: number;
   arrearsAmount: number;
   deductionAmount: number;
+  /** Payable to the landlord; 0 when the landlord collects the rent. */
   netRemitted: number;
+  /** Payable to the agency; 0 when the agency collects the rent. */
+  amountDueToAgency: number;
   dueDate: string;
   status: CommissionStatus;
   daysToDue: number;
@@ -75,130 +71,70 @@ export interface CommissionLedger {
     grossCollected: number;
     commissionAmount: number;
     netRemitted: number;
+    amountDueToAgency: number;
     paid: number;
     pending: number;
     overdue: number;
   };
 }
 
-/** Rates are set per plot (usually 5% or 6%); anything invalid uses the default. */
-export function normaliseCommissionRate(value: unknown, fallback = 5): number {
-  const rate = Number(value);
-  if (!Number.isFinite(rate) || rate < 0 || rate > 100) return fallback;
-  return Math.round(rate * 100) / 100;
-}
-
-/**
- * Builds the commission ledger for one period across the caller's plots.
- */
+/** Builds the commission ledger for one period across the caller's plots. */
 export async function buildCommissionLedger(
   agencyId: string,
   options: { plotIds?: string[]; period: string }
 ): Promise<CommissionLedger> {
   const period = /^\d{4}-\d{2}$/.test(options.period) ? options.period : eatDateISO().slice(0, 7);
-
-  const [plotRows, agencyRow] = await Promise.all([
-    db.select().from(plots).where(eq(plots.agencyId, agencyId)),
-    db.select().from(agencies).where(eq(agencies.id, agencyId)).limit(1),
-  ]);
-
-  const scoped = options.plotIds?.length
-    ? plotRows.filter((plot) => options.plotIds?.includes(plot.id))
-    : plotRows;
-  if (scoped.length === 0) {
-    return {
-      rows: [],
-      totals: {
-        plots: 0,
-        grossCollected: 0,
-        commissionAmount: 0,
-        netRemitted: 0,
-        paid: 0,
-        pending: 0,
-        overdue: 0,
-      },
-    };
-  }
-
-  const plotIds = scoped.map((plot) => plot.id);
-  const [paymentRows, tenantRows, remittanceRows] = await Promise.all([
-    db
-      .select()
-      .from(payments)
-      .where(and(eq(payments.agencyId, agencyId), inArray(payments.plotId, plotIds))),
-    db
-      .select()
-      .from(tenants)
-      .where(and(eq(tenants.agencyId, agencyId), inArray(tenants.plotId, plotIds))),
-    db
-      .select()
-      .from(remittances)
-      .where(
-        and(
-          eq(remittances.agencyId, agencyId),
-          inArray(remittances.plotId, plotIds),
-          eq(remittances.billingPeriod, period)
-        )
-      ),
-  ]);
-
-  const defaultRate = normaliseCommissionRate(agencyRow[0]?.defaultCommissionRate, 5);
+  const snapshots = await buildSettlements({ agencyId, plotIds: options.plotIds, periods: [period] });
+  const plotIds = snapshots.map((row) => row.plotId);
+  const [tenantRows, remittanceRows] = plotIds.length
+    ? await Promise.all([
+        db
+          .select()
+          .from(tenants)
+          .where(and(eq(tenants.agencyId, agencyId), inArray(tenants.plotId, plotIds))),
+        db
+          .select()
+          .from(remittances)
+          .where(
+            and(
+              eq(remittances.agencyId, agencyId),
+              inArray(remittances.plotId, plotIds),
+              eq(remittances.billingPeriod, period)
+            )
+          ),
+      ])
+    : [[], []];
   const today = eatDateISO();
 
-  const rows: CommissionLedgerRow[] = scoped.map((plot) => {
-    const dueDate = commissionDueDate(period, plot.payoutDay);
-    const grossCollected = paymentRows
-      .filter(
-        (payment) =>
-          payment.plotId === plot.id &&
-          payment.billingPeriod === period &&
-          payment.approvalStage !== "voided"
-      )
-      .reduce((sum, payment) => sum + rentCredit(payment), 0);
-
-    const arrearsAmount = tenantRows
-      .filter((tenant) => tenant.plotId === plot.id && tenant.status === "active")
-      .reduce(
-        (sum, tenant) => sum + (Number(tenant.arrearsBroughtForward) || 0),
-        0
-      );
-
-    const rate = normaliseCommissionRate(plot.commissionRate, defaultRate);
-    const remittance = remittanceRows.find((row) => row.plotId === plot.id);
-    const deductionAmount = Number(remittance?.deductionAmount) || 0;
-    const commissionAmount = Math.round(grossCollected * rate) / 100;
-    const netRemitted =
-      Math.round((grossCollected - commissionAmount - deductionAmount) * 100) / 100;
-
-    const verifiedAt = remittance?.verifiedAt ?? "";
-    const status: CommissionStatus = verifiedAt
-      ? "PAID"
-      : dueDate && today > dueDate
-        ? "OVERDUE"
-        : "PENDING";
-
+  const rows = snapshots.map((row): CommissionLedgerRow => {
+    const remittance = remittanceRows.find((item) => item.plotId === row.plotId);
     return {
-      plotId: plot.id,
-      plotName: plot.name,
-      landlordName: plot.landlordName,
-      landlordPhone: plot.landlordPhone,
+      plotId: row.plotId,
+      plotName: row.plotName,
+      landlordName: row.landlordName,
+      landlordPhone: row.landlordPhone,
       billingPeriod: period,
-      grossCollected,
-      commissionRate: rate,
-      commissionAmount,
-      arrearsAmount,
-      deductionAmount,
-      netRemitted,
-      dueDate,
-      status,
-      daysToDue: dueDate ? daysUntilEAT(dueDate, today) : 0,
+      grossCollected: row.payable.rentCollected,
+      collectionMode: row.collectionMode,
+      commissionRate: row.payable.commissionRate,
+      commissionLabel: commissionLabel(row.payable),
+      commissionAmount: row.payable.commissionAmount,
+      arrearsAmount: tenantRows
+        .filter((tenant) => tenant.plotId === row.plotId && tenant.status === "active")
+        .reduce((sum, tenant) => sum + (Number(tenant.arrearsBroughtForward) || 0), 0),
+      deductionAmount: row.payable.expensesAmount,
+      netRemitted: row.payable.netLandlordPayable,
+      amountDueToAgency: row.payable.amountDueToAgency,
+      dueDate: row.windowEnd,
+      status: row.flag === "settled" ? "PAID" : row.flag === "overdue" ? "OVERDUE" : "PENDING",
+      daysToDue: daysUntilEAT(row.windowEnd, today),
       remittanceId: remittance?.id ?? "",
-      verifiedAt,
+      verifiedAt: remittance?.verifiedAt ?? "",
       verifiedBy: remittance?.verifiedBy ?? "",
       proofCode: remittance?.proofCode ?? "",
       proofAmount: Number(remittance?.proofAmount) || 0,
       proofMessageAt: remittance?.proofMessageAt ?? "",
-      stampLabel: remittance?.stampLabel ?? "COLLECTED & REMITTED TO LANDLORD",
+      stampLabel: remittance?.stampLabel ?? "",
     };
   });
 
@@ -209,6 +145,7 @@ export async function buildCommissionLedger(
       grossCollected: rows.reduce((s, r) => s + r.grossCollected, 0),
       commissionAmount: rows.reduce((s, r) => s + r.commissionAmount, 0),
       netRemitted: rows.reduce((s, r) => s + r.netRemitted, 0),
+      amountDueToAgency: rows.reduce((s, r) => s + r.amountDueToAgency, 0),
       paid: rows.filter((r) => r.status === "PAID").length,
       pending: rows.filter((r) => r.status === "PENDING").length,
       overdue: rows.filter((r) => r.status === "OVERDUE").length,
@@ -235,7 +172,7 @@ export interface RecordCommissionProofInput {
 export interface RecordCommissionProofResult {
   ok: boolean;
   error?: string;
-  code?: "PLOT_NOT_FOUND" | "AMOUNT_MISMATCH" | "DUPLICATE_PROOF";
+  code?: "PLOT_NOT_FOUND" | "DUPLICATE_PROOF" | "ALREADY_SETTLED" | "AGENCY_COLLECTS";
   proofId?: string;
   remittanceId?: string;
   commissionAmount?: number;
@@ -296,11 +233,21 @@ export async function recordCommissionProof(
     period,
   });
   const row = ledger.rows[0];
+  if (row?.collectionMode === "agency_collected_remit") {
+    return {
+      ok: false,
+      error: "The agency collects rent on this plot and has already kept its commission, so the landlord owes nothing.",
+      code: "AGENCY_COLLECTS",
+    };
+  }
+  if (row?.status === "PAID") {
+    return { ok: false, error: "This month's commission is already settled.", code: "ALREADY_SETTLED" };
+  }
   const commissionAmount = row?.commissionAmount ?? 0;
-  const netRemitted = row?.netRemitted ?? 0;
+  const amountDue = row?.amountDueToAgency ?? 0;
 
   const now = new Date().toISOString();
-  const dueDate = commissionDueDate(period, plot.payoutDay);
+  const dueDate = row?.dueDate ?? "";
 
   let [remittance] = await db
     .select()
@@ -309,7 +256,10 @@ export async function recordCommissionProof(
       and(
         eq(remittances.agencyId, input.agencyId),
         eq(remittances.plotId, plot.id),
-        eq(remittances.billingPeriod, period)
+        eq(remittances.billingPeriod, period),
+        // Rows written by the payouts screen, and earlier proofs, stay as they are.
+        eq(remittances.payoutBatchId, ""),
+        eq(remittances.proofCode, "")
       )
     )
     .limit(1);
@@ -320,7 +270,8 @@ export async function recordCommissionProof(
     landlordName: plot.landlordName,
     billingPeriod: period,
     grossCollected: row?.grossCollected ?? 0,
-    commissionRate: row?.commissionRate ?? normaliseCommissionRate(plot.commissionRate),
+    commissionRate: row?.commissionRate ?? 0,
+    collectionMode: "direct_to_landlord",
     commissionAmount,
     netRemitted: 0,
     arrearsAmount: row?.arrearsAmount ?? 0,
@@ -331,7 +282,7 @@ export async function recordCommissionProof(
     paymentMethod: "M-Pesa",
     status: "remitted",
     stampLabel: COMMISSION_STAMP_LABEL,
-    notes: `Commission proof ${mpesaCode} · ${formatKES(amount)} received ${messageAt}`,
+    notes: `Commission proof ${mpesaCode} · ${formatKESDecimal(amount)} received ${messageAt}`,
     proofRawMessage: input.rawMessage.slice(0, 2000),
     proofCode: mpesaCode,
     proofAmount: amount,
@@ -387,10 +338,10 @@ export async function recordCommissionProof(
       "AMBUA NEST REALTY · COMMISSION VERIFIED",
       `Property: ${plot.name}`,
       `Period: ${formatPeriodLabel(period)}`,
-      `Commission (${row?.commissionRate ?? 5}%): ${formatKES(commissionAmount)}`,
-      `Net payout: ${formatKES(netRemitted)}`,
-      `Proof: ${mpesaCode} · ${formatKES(amount)}`,
-      `Settlement date: ${dueDate || "payout day of next month"}`,
+      `Commission (${row?.commissionLabel ?? ""}): ${formatKESDecimal(commissionAmount)}`,
+      `Total due to the agency: ${formatKESDecimal(amountDue)}`,
+      `Proof: ${mpesaCode} · ${formatKESDecimal(amount)}`,
+      `Due by: ${dueDate}`,
       "",
       `${COMMISSION_STAMP_LABEL}`,
     ].join("\n"),
@@ -405,7 +356,7 @@ export async function recordCommissionProof(
     action: "commission.proof_verified",
     entityType: "remittance",
     entityId: remittance.id,
-    summary: `Commission proof ${mpesaCode} (${formatKES(amount)}) verified for ${plot.name} · ${formatPeriodLabel(period)}`,
+    summary: `Commission proof ${mpesaCode} (${formatKESDecimal(amount)}) verified for ${plot.name} · ${formatPeriodLabel(period)}`,
     before: { stampLabel: "COLLECTED & REMITTED TO LANDLORD", verifiedAt: "" },
     after: {
       stampLabel: COMMISSION_STAMP_LABEL,
@@ -429,20 +380,6 @@ export async function recordCommissionProof(
     stampLabel: COMMISSION_STAMP_LABEL,
     whatsappOutcome: dispatch.outcome,
   };
-}
-
-/** Counts voided / non-void payments for the reconciliation summary. */
-export async function livePaymentsForPlot(agencyId: string, plotId: string) {
-  return db
-    .select()
-    .from(payments)
-    .where(
-      and(
-        eq(payments.agencyId, agencyId),
-        eq(payments.plotId, plotId),
-        ne(payments.approvalStage, "voided")
-      )
-    );
 }
 
 /** Human label for the commission status, used in the ledger table. */

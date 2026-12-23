@@ -19,7 +19,7 @@ import {
   Stamp,
   Trash2,
 } from "lucide-react";
-import { formatKES } from "@/lib/format";
+import { formatKESDecimal } from "@/lib/format";
 
 interface AlertRow {
   key: string;
@@ -35,9 +35,11 @@ interface LedgerRow {
   landlordName: string;
   billingPeriod: string;
   grossCollected: number;
-  commissionRate: number;
+  collectionMode: string;
+  commissionLabel: string;
   commissionAmount: number;
   netRemitted: number;
+  amountDueToAgency: number;
   dueDate: string;
   status: "PENDING" | "PAID" | "OVERDUE";
   daysToDue: number;
@@ -49,8 +51,8 @@ interface AgreementRow {
   id: string;
   landlordName: string;
   plotNames: string[];
-  managementFeeRate: number;
-  payoutDay: number;
+  fee: string;
+  settlement: string;
   status: string;
   signedAtLabel: string;
   documentHash: string;
@@ -111,7 +113,7 @@ export function Phase2OpsSection({
 
   const [period, setPeriod] = useState(() => new Date().toISOString().slice(0, 7));
   const [ledger, setLedger] = useState<LedgerRow[]>([]);
-  const [totals, setTotals] = useState({ commissionAmount: 0, netRemitted: 0, grossCollected: 0 });
+  const [totals, setTotals] = useState({ commissionAmount: 0, netRemitted: 0, amountDueToAgency: 0, grossCollected: 0 });
   const [ledgerBusy, setLedgerBusy] = useState(false);
 
   const [proofPlotId, setProofPlotId] = useState(plots[0]?.id ?? "");
@@ -122,8 +124,8 @@ export function Phase2OpsSection({
   const [agreementName, setAgreementName] = useState("");
   const [agreementPhone, setAgreementPhone] = useState("");
   const [agreementIdRef, setAgreementIdRef] = useState("");
-  const [agreementFee, setAgreementFee] = useState("5");
-  const [agreementDay, setAgreementDay] = useState("11");
+  const [agreementFee, setAgreementFee] = useState("");
+  const [agreementDay, setAgreementDay] = useState("");
   const [agreementPlots, setAgreementPlots] = useState<string[]>([]);
   const [agreementBusy, setAgreementBusy] = useState(false);
 
@@ -260,8 +262,8 @@ export function Phase2OpsSection({
           landlordPhone: agreementPhone,
           landlordIdRef: agreementIdRef,
           plotIds: agreementPlots,
-          managementFeeRate: Number(agreementFee) || 5,
-          payoutDay: Number(agreementDay) || 11,
+          managementFeeRate: agreementFee.trim() ? Number(agreementFee) : undefined,
+          payoutDay: agreementDay.trim() ? Number(agreementDay) : undefined,
         }),
       });
       const data = (await response.json().catch(() => null)) as
@@ -376,7 +378,7 @@ export function Phase2OpsSection({
         return;
       }
       setScoutQuote(data.quote);
-      onToast("success", `Quote logged — payable now ${formatKES(data.quote.payableNow)}.`);
+      onToast("success", `Quote logged — payable now ${formatKESDecimal(data.quote.payableNow)}.`);
     } finally {
       setScoutBusy(false);
     }
@@ -494,7 +496,7 @@ export function Phase2OpsSection({
               <BadgeCheck className="h-4 w-4 text-emerald-700" /> Commission ledger &amp; proof paste
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              Each plot uses its own commission rate and payout day.
+              Each plot uses its own commission and settlement days. Paste a proof only for plots whose landlord collects the rent.
             </p>
           </div>
           <div className="flex items-end gap-1.5">
@@ -516,7 +518,8 @@ export function Phase2OpsSection({
                 <th className="py-1">Gross</th>
                 <th className="py-1">Rate</th>
                 <th className="py-1">Commission</th>
-                <th className="py-1">Net</th>
+                <th className="py-1">To landlord</th>
+                <th className="py-1">To agency</th>
                 <th className="py-1">Due</th>
                 <th className="py-1">Status</th>
               </tr>
@@ -525,10 +528,11 @@ export function Phase2OpsSection({
               {ledger.map((row) => (
                 <tr key={row.plotId} className="border-b border-slate-100">
                   <td className="py-1 font-semibold">{row.plotName}</td>
-                  <td className="py-1">{formatKES(row.grossCollected)}</td>
-                  <td className="py-1">{row.commissionRate}%</td>
-                  <td className="py-1 font-bold">{formatKES(row.commissionAmount)}</td>
-                  <td className="py-1">{formatKES(row.netRemitted)}</td>
+                  <td className="py-1">{formatKESDecimal(row.grossCollected)}</td>
+                  <td className="py-1">{row.commissionLabel}</td>
+                  <td className="py-1 font-bold">{formatKESDecimal(row.commissionAmount)}</td>
+                  <td className="py-1">{row.netRemitted ? formatKESDecimal(row.netRemitted) : "-"}</td>
+                  <td className="py-1">{row.amountDueToAgency ? formatKESDecimal(row.amountDueToAgency) : "-"}</td>
                   <td className="py-1">{row.dueDate}</td>
                   <td className="py-1">
                     <span
@@ -547,7 +551,7 @@ export function Phase2OpsSection({
               ))}
               {ledger.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-3 text-center text-slate-500">
+                  <td colSpan={8} className="py-3 text-center text-slate-500">
                     No commission rows for this period.
                   </td>
                 </tr>
@@ -556,10 +560,11 @@ export function Phase2OpsSection({
             <tfoot>
               <tr className="text-[10.5px] font-black">
                 <td className="py-1">Totals</td>
-                <td className="py-1">{formatKES(totals.grossCollected)}</td>
+                <td className="py-1">{formatKESDecimal(totals.grossCollected)}</td>
                 <td />
-                <td className="py-1">{formatKES(totals.commissionAmount)}</td>
-                <td className="py-1">{formatKES(totals.netRemitted)}</td>
+                <td className="py-1">{formatKESDecimal(totals.commissionAmount)}</td>
+                <td className="py-1">{formatKESDecimal(totals.netRemitted)}</td>
+                <td className="py-1">{formatKESDecimal(totals.amountDueToAgency)}</td>
                 <td colSpan={2} />
               </tr>
             </tfoot>
@@ -601,7 +606,7 @@ export function Phase2OpsSection({
           <FileSignature className="h-4 w-4 text-emerald-700" /> Landlord management agreements
         </h2>
         <p className="mt-0.5 text-[11px] text-slate-500">
-          Draft, send for digital signature, and keep the stamped A4 copy with its immutable hash.
+          The fee and settlement day come from the chosen plots. Fill them in only to use different ones.
         </p>
         <div className="mt-2 grid gap-2 sm:grid-cols-5">
           <div>
@@ -617,11 +622,11 @@ export function Phase2OpsSection({
             <input className={`${field} mt-1`} value={agreementIdRef} onChange={(e) => setAgreementIdRef(e.target.value)} />
           </div>
           <div>
-            <p className={label}>Fee %</p>
+            <p className={label}>Fee % (optional)</p>
             <input className={`${field} mt-1`} value={agreementFee} onChange={(e) => setAgreementFee(e.target.value)} inputMode="decimal" />
           </div>
           <div>
-            <p className={label}>Payout day</p>
+            <p className={label}>Settlement day (optional)</p>
             <input className={`${field} mt-1`} value={agreementDay} onChange={(e) => setAgreementDay(e.target.value)} inputMode="numeric" />
           </div>
         </div>
@@ -658,7 +663,7 @@ export function Phase2OpsSection({
             <div key={agreement.id} className="rounded-xl border border-slate-200 px-2 py-1.5 text-[10.5px]">
               <div className="flex flex-wrap items-center justify-between gap-1">
                 <p className="font-bold text-slate-900">
-                  {agreement.landlordName} · {agreement.managementFeeRate}% · payout {agreement.payoutDay}th
+                  {agreement.landlordName} · {agreement.fee} · {agreement.settlement}
                 </p>
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-[9px] font-black ${
@@ -911,10 +916,10 @@ export function Phase2OpsSection({
         {scoutQuote && (
           <div className="mt-2 grid gap-1.5 sm:grid-cols-4">
             {[
-              ["Viewing fee", formatKES(scoutQuote.viewingFee * scoutQuote.viewingFeeCount)],
-              ["Commitment", formatKES(scoutQuote.commitmentFee)],
-              ["Shop commission", formatKES(scoutQuote.shopCommission)],
-              ["Payable now", formatKES(scoutQuote.payableNow)],
+              ["Viewing fee", formatKESDecimal(scoutQuote.viewingFee * scoutQuote.viewingFeeCount)],
+              ["Commitment", formatKESDecimal(scoutQuote.commitmentFee)],
+              ["Shop commission", formatKESDecimal(scoutQuote.shopCommission)],
+              ["Payable now", formatKESDecimal(scoutQuote.payableNow)],
             ].map(([key, value]) => (
               <div key={key} className="rounded-xl bg-slate-50 px-2 py-1.5">
                 <p className="text-[9px] font-bold uppercase tracking-wide text-slate-500">{key}</p>
@@ -1117,8 +1122,8 @@ export function Phase2OpsSection({
           <div className="mt-2 rounded-xl bg-slate-50 px-2 py-1.5 text-[10.5px]">
             <p className="font-bold text-slate-900">{checkResult.summary}</p>
             <p className="text-slate-600">
-              Refundable {formatKES(checkResult.refundable)} · shortfall{" "}
-              {formatKES(checkResult.shortfall)} · deductions {formatKES(checkResult.deductions)}
+              Refundable {formatKESDecimal(checkResult.refundable)} · shortfall{" "}
+              {formatKESDecimal(checkResult.shortfall)} · deductions {formatKESDecimal(checkResult.deductions)}
             </p>
           </div>
         )}

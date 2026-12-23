@@ -106,6 +106,7 @@ function AgreementModalInner({
       monthlyRent: opts.rent,
       depositAmount: opts.deposit,
       rentDueDay: opts.dueDay,
+      payTo: tenant?.payTo,
       rentDueTime: opts.dueTime,
       lockoutPenalty: opts.lockout,
       agreementFee: opts.agrFee,
@@ -128,6 +129,8 @@ function AgreementModalInner({
   const initDeposit =
     editingAgreement?.depositAmount ?? (firstTenant?.depositAmount || initRent);
 
+  const defaultDueDay = tenants.find((t) => t.id === initTenantId)?.rentDueDay ?? 5;
+
   const [tenantId, setTenantId] = useState(initTenantId);
   const [agreementDate, setAgreementDate] = useState(initAgreementDate);
   const [startDate, setStartDate] = useState(initStartDate);
@@ -135,7 +138,7 @@ function AgreementModalInner({
   const [monthlyRent, setMonthlyRent] = useState(String(initRent));
   const [depositAmount, setDepositAmount] = useState(String(initDeposit));
   const [rentDueDay, setRentDueDay] = useState(
-    String(editingAgreement?.rentDueDay || 10)
+    String(editingAgreement?.rentDueDay || defaultDueDay)
   );
   const [rentDueTime, setRentDueTime] = useState(
     editingAgreement?.rentDueTime || "5:00 PM"
@@ -189,6 +192,7 @@ function AgreementModalInner({
       setMonthlyRent(String(rent));
       setDepositAmount(String(deposit));
       setStartDate(stDate);
+      setRentDueDay(String(match.rentDueDay));
       setTerms(
         generateDraft({
           tId: nextId,
@@ -197,7 +201,7 @@ function AgreementModalInner({
           enDate: endDate,
           rent,
           deposit,
-          dueDay: Number(rentDueDay) || 10,
+          dueDay: match.rentDueDay,
           dueTime: rentDueTime || "5:00 PM",
           lockout: Number(lockoutPenalty) || 1000,
           agrFee: Number(agreementFee) || 1000,
@@ -217,7 +221,7 @@ function AgreementModalInner({
         enDate: endDate,
         rent: Math.max(0, Number(monthlyRent) || 0),
         deposit: Math.max(0, Number(depositAmount) || 0),
-        dueDay: Math.max(1, Math.min(31, Number(rentDueDay) || 10)),
+        dueDay: Math.max(1, Math.min(31, Number(rentDueDay) || defaultDueDay)),
         dueTime: rentDueTime || "5:00 PM",
         lockout: Math.max(0, Number(lockoutPenalty) || 0),
         agrFee: Math.max(0, Number(agreementFee) || 0),
@@ -251,7 +255,7 @@ function AgreementModalInner({
         signedAt: editingAgreement?.signedAt || "",
         monthlyRent: Math.max(0, Number(monthlyRent) || 0),
         depositAmount: Math.max(0, Number(depositAmount) || 0),
-        rentDueDay: Math.max(1, Math.min(31, Number(rentDueDay) || 10)),
+        rentDueDay: Math.max(1, Math.min(31, Number(rentDueDay) || defaultDueDay)),
         rentDueTime: rentDueTime.trim() || "5:00 PM",
         lockoutPenalty: Math.max(0, Number(lockoutPenalty) || 0),
         agreementFee: Math.max(0, Number(agreementFee) || 0),

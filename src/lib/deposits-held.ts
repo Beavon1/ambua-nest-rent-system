@@ -4,8 +4,9 @@
  */
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/db";
-import { payments, tenants } from "@/db/schema";
+import { agencies, payments, plots, tenants } from "@/db/schema";
 import { depositCredit, depositOnFile, roundMoney } from "./payment-allocation";
+import { resolvePlotTerms } from "./plot-terms";
 
 export interface DepositsHeld {
   total: number;
@@ -56,4 +57,21 @@ export async function depositsHeldForPlot(
     .filter((unit) => unit.amount > 0)
     .sort((a, b) => a.unitNumber.localeCompare(b.unitNumber, "en", { numeric: true }));
   return { total: roundMoney(units.reduce((sum, unit) => sum + unit.amount, 0)), units };
+}
+
+/** Deposits by who holds them: the agency, or landlords who collect their own rent. */
+export async function depositsHeldForAgency(
+  agencyId: string
+): Promise<{ agency: number; landlords: number }> {
+  const [agency] = await db.select().from(agencies).where(eq(agencies.id, agencyId)).limit(1);
+  const plotRows = await db.select().from(plots).where(eq(plots.agencyId, agencyId));
+  const held = await Promise.all(
+    plotRows.map(async (plot) => ({
+      direct: resolvePlotTerms(plot, agency).collectionMode === "direct_to_landlord",
+      total: (await depositsHeldForPlot(agencyId, plot.id)).total,
+    }))
+  );
+  const sum = (direct: boolean) =>
+    roundMoney(held.filter((row) => row.direct === direct).reduce((total, row) => total + row.total, 0));
+  return { agency: sum(false), landlords: sum(true) };
 }

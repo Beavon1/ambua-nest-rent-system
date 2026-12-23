@@ -33,6 +33,9 @@ import {
 import { sanitizeMultilineText } from "./sanitize";
 import { noticePeriodDaysForTenant } from "./vacate-notice";
 import { decodeTransactionMeta } from "./mpesa-parse";
+import { payToLabel } from "./pay-to";
+import { ordinal, rentIsOverdue, resolvePlotTerms, tenantRentDueDate } from "./plot-terms";
+import { eatDateISO } from "./time-eat";
 import {
   hashPortalToken,
   normalizePortalRole,
@@ -291,6 +294,12 @@ export interface PortalPlotSummary {
   vacantUnits: number;
   occupancyRate: number;
   roster: PortalRosterEntry[];
+  /** "5th" */
+  rentDueDay: string;
+  /** This month's due date (`YYYY-MM-DD`). */
+  rentDueDate: string;
+  /** Till, Paybill or bank account rent on this plot is paid into. */
+  payTo: string;
   /** Landlord-only financial block. */
   financials?: {
     billingPeriod: string;
@@ -623,6 +632,7 @@ export async function buildPortalPayload(
 
   const portalPlots: PortalPlotSummary[] = plotRows.map((plot) => {
     const isTenantView = role === "tenant";
+    const terms = resolvePlotTerms(plot, agency);
     // Former tenants stay on the agency's books, not on staff and landlord lists.
     const plotTenants = (tenantByPlot.get(plot.id) ?? []).filter(
       (tenant) => isTenantView || tenant.status !== "vacated"
@@ -703,6 +713,9 @@ export async function buildPortalPayload(
       occupancyRate:
         totalUnits > 0 ? Math.round((occupiedUnits / totalUnits) * 100) : 0,
       roster,
+      rentDueDay: ordinal(terms.rentDueDay),
+      rentDueDate: tenantRentDueDate(month, terms, isTenantView ? plotTenants[0]?.moveInDate : ""),
+      payTo: payToLabel(agency, plot),
     };
 
     if (includeFinancials || isTenantView) {
@@ -724,7 +737,15 @@ export async function buildPortalPayload(
         billingPeriod: month,
         rentDue,
         rentCollected,
-        rentArrears: Math.max(0, rentDue - rentCollected),
+        // Rent that is not overdue yet is not arrears.
+        rentArrears: (isTenantView ? plotTenants : activeTenants).reduce((sum, tenant) => {
+          const paid = currentMonthPayments
+            .filter((p) => p.tenantId === tenant.id && p.billingPeriod === month)
+            .reduce((total, p) => total + rentCredit(p), 0);
+          const late = rentIsOverdue(tenantRentDueDate(month, terms, tenant.moveInDate), terms, eatDateISO());
+          const owed = toNumber(tenant.arrearsBroughtForward) + (late ? toNumber(tenant.monthlyRent) : 0);
+          return sum + Math.max(0, owed - paid);
+        }, 0),
         waterDue: (isTenantView ? plotTenants : activeTenants).reduce(
           (sum, tenant) =>
             sum + toNumber(tenant.currentWaterBill) + toNumber(tenant.waterArrears),

@@ -127,6 +127,19 @@ export const agencies = pgTable("agencies", {
     .notNull()
     .default("agency_collected_remit"),
   /** STK Push is only offered when the agency has a Lipa Na M-Pesa shortcode. */
+  // ---- Commission, rent due day and settlement defaults (see plot-terms.ts) -
+  /** `percent` uses `defaultCommissionRate`; `flat` uses `defaultCommissionFlat`. */
+  commissionTypeDefault: text("commission_type_default").notNull().default("percent"),
+  defaultCommissionFlat: doublePrecision("default_commission_flat").notNull().default(0),
+  /** Day of the month rent falls due (1–31). */
+  rentDueDayDefault: integer("rent_due_day_default").notNull().default(5),
+  /** Days after the due day before unpaid rent is overdue. */
+  rentGraceDaysDefault: integer("rent_grace_days_default").notNull().default(0),
+  /** First and last day for paying the landlord or receiving the commission. */
+  settlementStartDayDefault: integer("settlement_start_day_default").notNull().default(15),
+  settlementEndDayDefault: integer("settlement_end_day_default").notNull().default(15),
+  /** 0 = settled in the rent month, 1 = in the following month. */
+  settlementMonthOffsetDefault: integer("settlement_month_offset_default").notNull().default(1),
   stkEnabled: boolean("stk_enabled").notNull().default(false),
   /** Public Lipa Na M-Pesa shortcode / till used for STK (never the passkey). */
   stkShortcode: text("stk_shortcode").notNull().default(""),
@@ -166,7 +179,18 @@ export const plots = pgTable(
     caretakerSignatureCode: text("caretaker_signature_code")
       .notNull()
       .default(""),
+    /** `percent` | `flat` ('' = the agency's default commission). */
+    commissionType: text("commission_type").notNull().default(""),
+    /** Used only while `commissionType` is `percent`. */
     commissionRate: doublePrecision("commission_rate").notNull().default(5),
+    /** Flat monthly fee in KES, used only while `commissionType` is `flat`. */
+    commissionFlat: doublePrecision("commission_flat").notNull().default(0),
+    /** Null in any of these follows the agency default (see plot-terms.ts). */
+    rentDueDay: integer("rent_due_day"),
+    rentGraceDays: integer("rent_grace_days"),
+    settlementStartDay: integer("settlement_start_day"),
+    settlementEndDay: integer("settlement_end_day"),
+    settlementMonthOffset: integer("settlement_month_offset"),
     /**
      * Optional per-plot field-agent restriction (JSON array of `agency_users.id`).
      * Empty string = office-wide visibility, i.e. every field agent in the
@@ -249,7 +273,7 @@ export const plots = pgTable(
      */
     powerMode: text("power_mode").notNull().default("individual_postpaid"),
     // ---- Landlord payout & sub-billing defaults ----------------------------
-    /** Day of the following month the landlord is paid (1–28). */
+    /** Superseded by the settlement window above; read only by the 0014 backfill. */
     payoutDay: integer("payout_day").notNull().default(15),
     /**
      * Water/power money collected on this plot is passed on to the landlord.
@@ -843,7 +867,7 @@ export const reminderSchedules = pgTable("reminder_schedules", {
   lastRunSlot: text("last_run_slot").notNull().default(""),
   // ---- Automatic ladder (approved WhatsApp templates) & lockout protection --
   ladderEnabled: boolean("ladder_enabled").notNull().default(false),
-  /** Day of the month rent falls due (1–28). */
+  /** Superseded by `agencies.rentDueDayDefault` and `plots.rentDueDay`. */
   rentDueDay: integer("rent_due_day").notNull().default(5),
   preDueEnabled: boolean("pre_due_enabled").notNull().default(true),
   preDueDays: integer("pre_due_days").notNull().default(3),
@@ -1762,7 +1786,12 @@ export const landlordAgreements = pgTable(
     managementFeeRate: doublePrecision("management_fee_rate")
       .notNull()
       .default(5),
+    /** Flat monthly fee; 0 while `managementFeeRate` applies. */
+    managementFeeFlat: doublePrecision("management_fee_flat").notNull().default(0),
     payoutDay: integer("payout_day").notNull().default(11),
+    collectionMode: text("collection_mode").notNull().default("agency_collected_remit"),
+    /** "15th–16th of the following month"; empty on older agreements. */
+    settlementLabel: text("settlement_label").notNull().default(""),
     payoutRules: text("payout_rules").notNull().default(""),
     status: text("status").notNull().default("pending_signature"),
     signToken: text("sign_token").notNull().default(""),
@@ -2183,7 +2212,14 @@ export const landlordPayoutBatches = pgTable(
     commissionRate: doublePrecision("commission_rate").notNull().default(0),
     commissionAmount: doublePrecision("commission_amount").notNull().default(0),
     expensesAmount: doublePrecision("expenses_amount").notNull().default(0),
+    /** What the agency pays the landlord; 0 when the landlord collects the rent. */
     netLandlordPayable: doublePrecision("net_landlord_payable").notNull().default(0),
+    /** What the landlord pays the agency; 0 when the agency collects the rent. */
+    amountDueToAgency: doublePrecision("amount_due_to_agency").notNull().default(0),
+    /** Paid so far towards whichever of the two applies. */
+    settledAmount: doublePrecision("settled_amount").notNull().default(0),
+    commissionType: text("commission_type").notNull().default("percent"),
+    commissionFlat: doublePrecision("commission_flat").notNull().default(0),
     /** Expenses typed on the batch itself; itemised ones live in `plot_expenses`. */
     manualExpensesAmount: doublePrecision("manual_expenses_amount").notNull().default(0),
     /** Water collected in the period, as shown on the statement. */
@@ -2196,8 +2232,9 @@ export const landlordPayoutBatches = pgTable(
     utilitiesRemitted: boolean("utilities_remitted").notNull().default(true),
     /** Tenant deposits in trust when the batch was built. Never paid out. */
     depositsHeldSnapshot: doublePrecision("deposits_held_snapshot").notNull().default(0),
-    /** Payout date promised to the landlord (plot payout day, next month). */
+    /** First and last day of the settlement window. */
     payoutDueDate: text("payout_due_date").notNull().default(""),
+    settlementEndDate: text("settlement_end_date").notNull().default(""),
     /** `draft` | `pending_approval` | `approved` | `paid` | `rejected` */
     status: text("status").notNull().default("draft"),
     payoutRail: text("payout_rail").notNull().default(""),
@@ -3022,3 +3059,28 @@ export const rentLadderEvents = pgTable(
 export type PlotExpenseRow = typeof plotExpenses.$inferSelect;
 export type PayerAliasRow = typeof payerAliases.$inferSelect;
 export type MoveOutSettlementRow = typeof moveOutSettlements.$inferSelect;
+
+/**
+ * Money actually paid against an approved settlement: remittances to the
+ * landlord, or commission received from the landlord. A settlement may be paid
+ * in parts; one transfer may also cover several plots.
+ */
+export const settlementPayments = pgTable(
+  "settlement_payments",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    batchId: text("batch_id")
+      .notNull()
+      .references(() => landlordPayoutBatches.id, { onDelete: "cascade" }),
+    amount: doublePrecision("amount").notNull(),
+    referenceCode: text("reference_code").notNull(),
+    rail: text("rail").notNull().default(""),
+    paidDate: text("paid_date").notNull(),
+    recordedByName: text("recorded_by_name").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("uq_settlement_payment_ref").on(table.batchId, table.referenceCode)]
+);

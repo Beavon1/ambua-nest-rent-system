@@ -1,20 +1,19 @@
 /**
- * Dual collection models, per plot (agency default as the fallback).
+ * Monthly settlement between the agency and each landlord.
  *
  *   `agency_collected_remit`
- *     Tenants pay the agency. The agency keeps its commission, deducts approved
- *     expenses, and remits `netLandlordPayable` to the landlord — that is a
- *     `landlord_payout_batches` row that needs CEO approval and a reference
- *     number before it is marked paid.
+ *     The agency holds the rent. It keeps its commission, deducts approved
+ *     expenses and pays `netLandlordPayable` to the landlord.
  *
  *   `direct_to_landlord`
- *     Tenants pay the landlord directly (their Paybill/Till/number). The agency
- *     never holds the rent, so there is no payable — the landlord instead owes
- *     the agency commission, which is settled and recorded as a remittance of
- *     type `commission`.
+ *     The landlord holds the rent, so there is nothing to pay out. The landlord
+ *     owes the agency `amountDueToAgency`: the commission on the rent collected
+ *     plus the approved expenses the agency paid for the plot.
  *
- * Commission is ALWAYS computed on rent only. Water, power and penalties are
- * pass-through utility money and must never change the commission figure.
+ * Either way there is one `landlord_payout_batches` row per plot and month: a
+ * draft until the CEO approves it, then paid through `settlement_payments`.
+ * Commission is charged on rent only, never on water, power, penalties or
+ * deposits.
  */
 import crypto from "crypto";
 import { and, eq, inArray, ne } from "drizzle-orm";
@@ -26,51 +25,28 @@ import {
   plotExpenses,
   plots,
   remittances,
+  settlementPayments,
 } from "@/db/schema";
-import { formatKES, shiftPeriod } from "./format";
+import { formatKESDecimal, formatPeriodLabel, formatShortDate } from "./format";
 import { writeAuditLog } from "./audit";
-import { normaliseCommissionRate } from "./commissions";
 import { dispatchWhatsApp } from "./whatsapp-dispatch";
 import { eatDateISO } from "./time-eat";
 import { roundMoney } from "./payment-allocation";
 import { depositsHeldForPlot } from "./deposits-held";
+import {
+  commissionLabel,
+  commissionOn,
+  resolvePlotTerms,
+  settlementFlag,
+  settlementWindow,
+  type CollectionMode,
+  type CommissionType,
+  type PlotTerms,
+  type SettlementFlag,
+} from "./plot-terms";
 
-export type CollectionMode = "direct_to_landlord" | "agency_collected_remit";
-
-export const COLLECTION_MODES: Array<{
-  id: CollectionMode;
-  label: string;
-  hint: string;
-}> = [
-  {
-    id: "agency_collected_remit",
-    label: "Agency collects, then remits",
-    hint: "Tenants pay the agency; the landlord is paid net of commission and approved expenses.",
-  },
-  {
-    id: "direct_to_landlord",
-    label: "Direct to landlord",
-    hint: "Tenants pay the landlord's own Paybill/Till; the landlord owes the agency commission.",
-  },
-];
-
-export function isCollectionMode(value: unknown): value is CollectionMode {
-  return value === "direct_to_landlord" || value === "agency_collected_remit";
-}
-
-export function collectionModeLabel(mode: string): string {
-  return COLLECTION_MODES.find((m) => m.id === mode)?.label ?? "Agency collects, then remits";
-}
-
-/** Plot override first, then the agency default. */
-export function resolveCollectionMode(input: {
-  plotMode?: string | null;
-  agencyDefault?: string | null;
-}): CollectionMode {
-  if (isCollectionMode(input.plotMode)) return input.plotMode;
-  if (isCollectionMode(input.agencyDefault)) return input.agencyDefault;
-  return "agency_collected_remit";
-}
+type Batch = typeof landlordPayoutBatches.$inferSelect;
+type CommissionTerms = Pick<PlotTerms, "commissionType" | "commissionRate" | "commissionFlat">;
 
 export interface ChargeSplit {
   rent: number;
@@ -126,58 +102,70 @@ export function chargeSplitOf(payment: {
   };
 }
 
-export interface LandlordPayableInput {
-  grossCollected: number;
-  /** Rent component only — commission is computed on this. */
-  rentCollected: number;
-  commissionRate: number;
-  expensesAmount?: number;
-  /** False when the agency pays the water/power bills out of this money. */
-  remitUtilities?: boolean;
-}
-
-export interface LandlordPayable {
+export interface LandlordPayable extends CommissionTerms {
   grossCollected: number;
   rentCollected: number;
-  commissionBase: number;
-  commissionRate: number;
   commissionAmount: number;
   expensesAmount: number;
+  /** Agency pays this to the landlord; 0 when the landlord collects the rent. */
   netLandlordPayable: number;
+  /** Landlord pays this to the agency; 0 when the agency collects the rent. */
+  amountDueToAgency: number;
   /** Utility money that passes straight through (never commissionable). */
   passThroughUtilities: number;
   /** Commission + expenses beyond the money collected (net is never negative). */
   shortfall: number;
 }
 
-/** Money math for one plot+period, rounded to the cent. */
-export function computeLandlordPayable(input: LandlordPayableInput): LandlordPayable {
-  const round = (value: number) => Math.round((Number(value) || 0) * 100) / 100;
-  const gross = round(Math.max(input.grossCollected, 0));
-  const rent = round(Math.min(Math.max(input.rentCollected, 0), gross));
-  const rate = Math.min(Math.max(Number(input.commissionRate) || 0, 0), 100);
-  const commission = round((rent * rate) / 100);
-  const expenses = round(Math.max(input.expensesAmount ?? 0, 0));
-  const base = input.remitUtilities === false ? rent : gross;
-  const net = round(base - commission - expenses);
+/** Money math for one plot and month, rounded to the cent. */
+export function computeLandlordPayable(input: {
+  collectionMode: CollectionMode;
+  terms: CommissionTerms;
+  grossCollected: number;
+  /** Rent component only; commission is computed on this. */
+  rentCollected: number;
+  expensesAmount?: number;
+  /** False when the agency pays the water/power bills out of this money. */
+  remitUtilities?: boolean;
+}): LandlordPayable {
+  const gross = roundMoney(Math.max(input.grossCollected, 0));
+  const rent = roundMoney(Math.min(Math.max(input.rentCollected, 0), gross));
+  const commission = commissionOn(rent, input.terms);
+  const expenses = roundMoney(Math.max(input.expensesAmount ?? 0, 0));
+  const direct = input.collectionMode === "direct_to_landlord";
+  const net = roundMoney((input.remitUtilities === false ? rent : gross) - commission - expenses);
   return {
+    commissionType: input.terms.commissionType,
+    commissionRate: input.terms.commissionRate,
+    commissionFlat: input.terms.commissionFlat,
     grossCollected: gross,
     rentCollected: rent,
-    commissionBase: rent,
-    commissionRate: rate,
     commissionAmount: commission,
     expensesAmount: expenses,
-    netLandlordPayable: Math.max(net, 0),
-    passThroughUtilities: round(gross - rent),
-    shortfall: Math.max(round(-net), 0),
+    netLandlordPayable: direct ? 0 : Math.max(net, 0),
+    amountDueToAgency: direct ? roundMoney(commission + expenses) : 0,
+    passThroughUtilities: roundMoney(gross - rent),
+    shortfall: direct ? 0 : Math.max(roundMoney(-net), 0),
   };
 }
 
-/** The plot's payout day in the month after `period`, as `YYYY-MM-DD`. */
-export function payoutDueDate(period: string, payoutDay: number): string {
-  if (!/^\d{4}-\d{2}$/.test(period)) return "";
-  const day = Math.min(Math.max(Math.round(Number(payoutDay) || 15), 1), 28);
-  return `${shiftPeriod(period, 1)}-${String(day).padStart(2, "0")}`;
+/** The one figure that changes hands, whichever way it goes. */
+export function amountToSettle(
+  figures: Pick<LandlordPayable, "netLandlordPayable" | "amountDueToAgency">
+): number {
+  return roundMoney(figures.netLandlordPayable + figures.amountDueToAgency);
+}
+
+const isFixed = (batch: Batch | null | undefined): batch is Batch =>
+  batch?.status === "approved" || batch?.status === "paid";
+
+export function batchCommissionTerms(batch: Batch): CommissionTerms {
+  const type: CommissionType = batch.commissionType === "flat" ? "flat" : "percent";
+  return {
+    commissionType: type,
+    commissionRate: type === "flat" ? 0 : batch.commissionRate,
+    commissionFlat: type === "flat" ? batch.commissionFlat : 0,
+  };
 }
 
 export interface PlotCollectionSnapshot {
@@ -185,131 +173,229 @@ export interface PlotCollectionSnapshot {
   plotName: string;
   landlordName: string;
   landlordPhone: string;
-  collectionMode: CollectionMode;
   billingPeriod: string;
+  collectionMode: CollectionMode;
+  /** Current terms of the plot. */
+  terms: PlotTerms;
+  /** Figures from today's ledger. */
+  live: LandlordPayable;
+  /** Approved figures once there are any, otherwise the same as `live`. */
   payable: LandlordPayable;
-  commissionRate: number;
+  batch: Batch | null;
   payoutStatus: string;
   payoutBatchId: string;
   referenceCode: string;
+  settledDate: string;
   approvedByName: string;
   waterCollected: number;
   otherUtilitiesCollected: number;
   remitUtilities: boolean;
   /** Itemised expenses approved for this plot and period. */
   approvedExpenses: number;
-  payoutDueDate: string;
-  /** For direct-to-landlord plots: commission the agency is owed. */
-  commissionOwedToAgency: number;
+  windowStart: string;
+  windowEnd: string;
+  /** Amount to pay the landlord, or to receive from the landlord. */
+  amount: number;
+  settledAmount: number;
+  outstanding: number;
+  flag: SettlementFlag;
 }
 
 /**
- * Builds the payout picture for one plot and period, from live (non-voided,
- * approved) payments only.
- *
- * This is the read model the payouts screen and the landlord prompt use; it
- * never reads another agency's rows (both `plots` and `payments` are filtered by
- * `agency_id`).
+ * The settlement picture of every requested plot and month, from approved,
+ * non-voided payments of this agency only. Statements, the payouts board, the
+ * commission ledger and the dashboard figures all come from here.
  */
+export async function buildSettlements(input: {
+  agencyId: string;
+  periods: string[];
+  /** All plots of the agency when omitted. */
+  plotIds?: string[];
+}): Promise<PlotCollectionSnapshot[]> {
+  if (input.periods.length === 0 || input.plotIds?.length === 0) return [];
+  const { agencyId, periods, plotIds } = input;
+  const [plotRows, [agency]] = await Promise.all([
+    db
+      .select()
+      .from(plots)
+      .where(and(eq(plots.agencyId, agencyId), plotIds ? inArray(plots.id, plotIds) : undefined))
+      .orderBy(plots.name),
+    db.select().from(agencies).where(eq(agencies.id, agencyId)).limit(1),
+  ]);
+  if (plotRows.length === 0 || !agency) return [];
+  const ids = plotRows.map((plot) => plot.id);
+  const [paymentRows, expenseRows, batchRows, remittanceRows] = await Promise.all([
+    db
+      .select()
+      .from(payments)
+      .where(
+        and(
+          eq(payments.agencyId, agencyId),
+          inArray(payments.plotId, ids),
+          inArray(payments.billingPeriod, periods),
+          ne(payments.approvalStage, "voided"),
+          eq(payments.approvalStatus, "approved")
+        )
+      ),
+    db
+      .select()
+      .from(plotExpenses)
+      .where(
+        and(
+          eq(plotExpenses.agencyId, agencyId),
+          inArray(plotExpenses.plotId, ids),
+          inArray(plotExpenses.billingPeriod, periods),
+          eq(plotExpenses.status, "approved")
+        )
+      ),
+    db
+      .select()
+      .from(landlordPayoutBatches)
+      .where(
+        and(
+          eq(landlordPayoutBatches.agencyId, agencyId),
+          inArray(landlordPayoutBatches.plotId, ids),
+          inArray(landlordPayoutBatches.billingPeriod, periods)
+        )
+      ),
+    // Settlements recorded outside the payouts screen (older remittance records
+    // and pasted commission proofs). Batches write a linked row, excluded here.
+    db
+      .select()
+      .from(remittances)
+      .where(
+        and(
+          eq(remittances.agencyId, agencyId),
+          inArray(remittances.plotId, ids),
+          inArray(remittances.billingPeriod, periods),
+          eq(remittances.payoutBatchId, ""),
+          eq(remittances.status, "remitted")
+        )
+      ),
+  ]);
+  const today = eatDateISO();
+
+  return plotRows.flatMap((plot) =>
+    periods.map((billingPeriod): PlotCollectionSnapshot => {
+      const mine = <T extends { plotId: string; billingPeriod: string }>(rows: T[]) =>
+        rows.filter((row) => row.plotId === plot.id && row.billingPeriod === billingPeriod);
+      let gross = 0;
+      let rent = 0;
+      let water = 0;
+      for (const payment of mine(paymentRows)) {
+        const split = chargeSplitOf(payment);
+        // A deposit is a refundable liability, not landlord income.
+        gross += split.total - split.deposit;
+        rent += split.rent;
+        water += split.water;
+      }
+      const terms = resolvePlotTerms(plot, agency);
+      const batch = mine(batchRows)[0] ?? null;
+      const approvedExpenses = roundMoney(
+        mine(expenseRows).reduce((sum, item) => sum + Number(item.amount), 0)
+      );
+      const live = computeLandlordPayable({
+        collectionMode: terms.collectionMode,
+        terms,
+        grossCollected: gross,
+        rentCollected: rent,
+        expensesAmount: approvedExpenses + (batch?.manualExpensesAmount ?? 0),
+        remitUtilities: plot.remitUtilities,
+      });
+      const fixed = isFixed(batch) ? batch : null;
+      const mode = fixed ? (fixed.collectionMode as CollectionMode) : terms.collectionMode;
+      const direct = mode === "direct_to_landlord";
+      const remitUtilities = fixed ? fixed.utilitiesRemitted : plot.remitUtilities;
+      const payable: LandlordPayable = fixed
+        ? {
+            ...batchCommissionTerms(fixed),
+            grossCollected: fixed.grossCollected,
+            rentCollected: fixed.rentCollected,
+            commissionAmount: fixed.commissionAmount,
+            expensesAmount: fixed.expensesAmount,
+            netLandlordPayable: fixed.netLandlordPayable,
+            amountDueToAgency: fixed.amountDueToAgency,
+            passThroughUtilities: roundMoney(fixed.grossCollected - fixed.rentCollected),
+            shortfall: direct
+              ? 0
+              : Math.max(
+                  roundMoney(
+                    fixed.commissionAmount +
+                      fixed.expensesAmount -
+                      (remitUtilities ? fixed.grossCollected : fixed.rentCollected)
+                  ),
+                  0
+                ),
+          }
+        : live;
+
+      const amount = amountToSettle(payable);
+      const elsewhere = mine(remittanceRows).filter((row) =>
+        direct ? row.proofCode !== "" : row.proofCode === "" && row.netRemitted > 0
+      );
+      // An older remittance record closes the month whatever its figure was;
+      // a commission proof counts for the amount in its message.
+      const settledElsewhere = direct
+        ? elsewhere.reduce((sum, row) => sum + row.proofAmount, 0)
+        : elsewhere.length > 0
+          ? amount
+          : 0;
+      const settledAmount = roundMoney((batch?.settledAmount ?? 0) + settledElsewhere);
+      const outstanding = Math.max(roundMoney(amount - settledAmount), 0);
+      const settled = batch?.status === "paid" || (elsewhere.length > 0 && outstanding === 0);
+      const window = settlementWindow(billingPeriod, terms);
+      const windowStart = fixed?.payoutDueDate || window.start;
+      const windowEnd = fixed ? fixed.settlementEndDate || windowStart : window.end;
+
+      return {
+        plotId: plot.id,
+        plotName: plot.name,
+        landlordName: fixed?.landlordName || plot.landlordName,
+        landlordPhone: plot.landlordPhone,
+        billingPeriod,
+        collectionMode: mode,
+        terms,
+        live,
+        payable,
+        batch,
+        payoutStatus: settled ? "paid" : (batch?.status ?? "draft"),
+        payoutBatchId: batch?.id ?? "",
+        referenceCode: [batch?.referenceCode ?? "", ...elsewhere.map((row) => row.referenceCode)]
+          .filter(Boolean)
+          .join(", "),
+        settledDate: settled
+          ? (batch?.paidAt || (elsewhere.at(-1)?.remittanceDate ?? "")).slice(0, 10)
+          : "",
+        approvedByName: fixed?.approvedByName ?? "",
+        waterCollected: fixed ? fixed.waterCollected : roundMoney(water),
+        otherUtilitiesCollected: fixed
+          ? fixed.otherUtilitiesCollected
+          : roundMoney(gross - rent - water),
+        remitUtilities,
+        approvedExpenses,
+        windowStart,
+        windowEnd,
+        amount,
+        settledAmount,
+        outstanding,
+        flag: settlementFlag({ settled, outstanding, start: windowStart, end: windowEnd, today }),
+      };
+    })
+  );
+}
+
+/** The settlement picture of one plot and month. */
 export async function plotCollectionSnapshot(input: {
   agencyId: string;
   plotId: string;
   billingPeriod: string;
 }): Promise<PlotCollectionSnapshot | null> {
-  const [row] = await db
-    .select({ plot: plots, agency: agencies })
-    .from(plots)
-    .innerJoin(agencies, eq(agencies.id, plots.agencyId))
-    .where(and(eq(plots.id, input.plotId), eq(plots.agencyId, input.agencyId)))
-    .limit(1);
-  if (!row) return null;
-
-  const list = await db
-    .select()
-    .from(payments)
-    .where(
-      and(
-        eq(payments.agencyId, input.agencyId),
-        eq(payments.plotId, input.plotId),
-        eq(payments.billingPeriod, input.billingPeriod),
-        ne(payments.approvalStage, "voided"),
-        eq(payments.approvalStatus, "approved")
-      )
-    );
-
-  let gross = 0;
-  let rent = 0;
-  let water = 0;
-  for (const payment of list) {
-    const split = chargeSplitOf(payment);
-    // A deposit is a refundable liability, not landlord income.
-    gross += split.total - split.deposit;
-    rent += split.rent;
-    water += split.water;
-  }
-
-  const mode = resolveCollectionMode({
-    plotMode: row.plot.collectionMode,
-    agencyDefault: row.agency.collectionModeDefault,
+  const [snapshot] = await buildSettlements({
+    agencyId: input.agencyId,
+    plotIds: [input.plotId],
+    periods: [input.billingPeriod],
   });
-  const rate = normaliseCommissionRate(
-    row.plot.commissionRate,
-    normaliseCommissionRate(row.agency.defaultCommissionRate, 5)
-  );
-  const expenseRows = await db
-    .select({ amount: plotExpenses.amount })
-    .from(plotExpenses)
-    .where(
-      and(
-        eq(plotExpenses.agencyId, input.agencyId),
-        eq(plotExpenses.plotId, input.plotId),
-        eq(plotExpenses.billingPeriod, input.billingPeriod),
-        eq(plotExpenses.status, "approved")
-      )
-    );
-  const approvedExpenses = expenseRows.reduce((sum, item) => sum + Number(item.amount), 0);
-
-  const [batch] = await db
-    .select()
-    .from(landlordPayoutBatches)
-    .where(
-      and(
-        eq(landlordPayoutBatches.agencyId, input.agencyId),
-        eq(landlordPayoutBatches.plotId, input.plotId),
-        eq(landlordPayoutBatches.billingPeriod, input.billingPeriod)
-      )
-    )
-    .limit(1);
-
-  const payable = computeLandlordPayable({
-    grossCollected: gross,
-    rentCollected: rent,
-    commissionRate: rate,
-    expensesAmount: approvedExpenses + (batch?.manualExpensesAmount ?? 0),
-    remitUtilities: row.plot.remitUtilities,
-  });
-
-  return {
-    plotId: row.plot.id,
-    plotName: row.plot.name,
-    landlordName: row.plot.landlordName,
-    landlordPhone: row.plot.landlordPhone,
-    collectionMode: mode,
-    billingPeriod: input.billingPeriod,
-    payable,
-    commissionRate: rate,
-    payoutStatus: batch?.status ?? (mode === "direct_to_landlord" ? "not_applicable" : "draft"),
-    payoutBatchId: batch?.id ?? "",
-    referenceCode: batch?.referenceCode ?? "",
-    approvedByName: batch?.approvedByName ?? "",
-    waterCollected: roundMoney(water),
-    otherUtilitiesCollected: roundMoney(gross - rent - water),
-    remitUtilities: row.plot.remitUtilities,
-    approvedExpenses: roundMoney(approvedExpenses),
-    payoutDueDate: payoutDueDate(input.billingPeriod, row.plot.payoutDay),
-    commissionOwedToAgency:
-      mode === "direct_to_landlord" ? payable.commissionAmount : 0,
-  };
+  return snapshot ?? null;
 }
 
 export interface UpsertBatchInput {
@@ -329,7 +415,7 @@ export interface UpsertBatchInput {
  */
 export async function upsertPayoutBatch(
   input: UpsertBatchInput
-): Promise<{ ok: boolean; error?: string; code?: string; batch?: typeof landlordPayoutBatches.$inferSelect }> {
+): Promise<{ ok: boolean; error?: string; code?: string; batch?: Batch }> {
   const snapshot = await plotCollectionSnapshot({
     agencyId: input.agencyId,
     plotId: input.plotId,
@@ -352,7 +438,7 @@ export async function upsertPayoutBatch(
   if (existing && (existing.status === "approved" || existing.status === "paid")) {
     return {
       ok: false,
-      error: "This payout is already approved. Reject it first if the figures changed.",
+      error: "This statement is already approved. Reopen it first if the figures changed.",
       code: "ALREADY_APPROVED",
       batch: existing,
     };
@@ -360,9 +446,10 @@ export async function upsertPayoutBatch(
 
   const manualExpenses = input.expensesAmount ?? existing?.manualExpensesAmount ?? 0;
   const payable = computeLandlordPayable({
-    grossCollected: snapshot.payable.grossCollected,
-    rentCollected: snapshot.payable.rentCollected,
-    commissionRate: snapshot.commissionRate,
+    collectionMode: snapshot.collectionMode,
+    terms: snapshot.terms,
+    grossCollected: snapshot.live.grossCollected,
+    rentCollected: snapshot.live.rentCollected,
     expensesAmount: snapshot.approvedExpenses + manualExpenses,
     remitUtilities: snapshot.remitUtilities,
   });
@@ -373,7 +460,9 @@ export async function upsertPayoutBatch(
     collectionMode: snapshot.collectionMode,
     grossCollected: payable.grossCollected,
     rentCollected: payable.rentCollected,
+    commissionType: payable.commissionType,
     commissionRate: payable.commissionRate,
+    commissionFlat: payable.commissionFlat,
     commissionAmount: payable.commissionAmount,
     expensesAmount: payable.expensesAmount,
     manualExpensesAmount: manualExpenses,
@@ -381,8 +470,10 @@ export async function upsertPayoutBatch(
     otherUtilitiesCollected: snapshot.otherUtilitiesCollected,
     utilitiesRemitted: snapshot.remitUtilities,
     depositsHeldSnapshot: (await depositsHeldForPlot(input.agencyId, input.plotId)).total,
-    payoutDueDate: snapshot.payoutDueDate,
+    payoutDueDate: snapshot.windowStart,
+    settlementEndDate: snapshot.windowEnd,
     netLandlordPayable: payable.netLandlordPayable,
+    amountDueToAgency: payable.amountDueToAgency,
     note: (input.note ?? existing?.note ?? "").slice(0, 400),
     updatedAt: now,
   };
@@ -417,6 +508,9 @@ export async function upsertPayoutBatch(
   return { ok: true, batch: created };
 }
 
+const settlementNoun = (batch: Batch) =>
+  batch.collectionMode === "direct_to_landlord" ? "Commission invoice" : "Landlord payout";
+
 /**
  * CEO approval of a payout. Requires a reference number when marking it paid —
  * an unapproved or unreferenced payout is exactly what this workflow prevents.
@@ -428,7 +522,7 @@ export async function approvePayoutBatch(input: {
   actorName: string;
   approve: boolean;
   reason?: string;
-}): Promise<{ ok: boolean; error?: string; code?: string; batch?: typeof landlordPayoutBatches.$inferSelect }> {
+}): Promise<{ ok: boolean; error?: string; code?: string; batch?: Batch }> {
   const [batch] = await db
     .select()
     .from(landlordPayoutBatches)
@@ -441,10 +535,18 @@ export async function approvePayoutBatch(input: {
     .limit(1);
   if (!batch) return { ok: false, error: "Payout batch not found.", code: "NOT_FOUND" };
   if (batch.status === "paid") {
-    return { ok: false, error: "This payout has already been paid.", code: "ALREADY_PAID", batch };
+    return { ok: false, error: "This statement has already been settled.", code: "ALREADY_PAID", batch };
+  }
+  if (batch.settledAmount > 0) {
+    return {
+      ok: false,
+      error: "Money has already been recorded against this statement, so it can no longer be reopened.",
+      code: "PART_PAID",
+      batch,
+    };
   }
   if (batch.status === "approved" && input.approve) {
-    return { ok: false, error: "This payout is already approved.", code: "ALREADY_APPROVED", batch };
+    return { ok: false, error: "This statement is already approved.", code: "ALREADY_APPROVED", batch };
   }
 
   const now = new Date();
@@ -474,7 +576,7 @@ export async function approvePayoutBatch(input: {
       action: "payout.rejected",
       entityType: "landlord_payout_batch",
       entityId: batch.id,
-      summary: `Payout ${formatKES(batch.netLandlordPayable)} for ${batch.landlordName} was rejected.`,
+      summary: `${settlementNoun(batch)} of ${formatKESDecimal(amountToSettle(batch))} for ${batch.landlordName} was reopened.`,
       metadata: { reason: input.reason ?? "" },
     });
     return { ok: true, batch: rejected };
@@ -505,34 +607,44 @@ export async function approvePayoutBatch(input: {
     action: "payout.approved",
     entityType: "landlord_payout_batch",
     entityId: batch.id,
-    summary: `Payout ${formatKES(batch.netLandlordPayable)} for ${batch.landlordName} approved.`,
+    summary: `${settlementNoun(batch)} of ${formatKESDecimal(amountToSettle(batch))} for ${batch.landlordName} approved.`,
   });
   return { ok: true, batch: approved };
 }
 
-/** Marks an approved payout as paid and records the reference number. */
-export async function markPayoutPaid(input: {
+type PaymentResult = { ok: boolean; error?: string; code?: string; batch?: Batch };
+
+/**
+ * Records money paid against an approved statement: a remittance to the
+ * landlord, or commission received from the landlord. Part payments add up, and
+ * the statement is settled once the whole amount has been paid.
+ */
+export async function recordSettlementPayment(input: {
   agencyId: string;
   batchId: string;
   referenceCode: string;
-  payoutRail?: string;
-  payoutDestination?: string;
-  /** Date the money left the agency (`YYYY-MM-DD`); today when omitted. */
+  /** The full balance when omitted. */
+  amount?: number;
+  rail?: string;
+  /** Date the money moved (`YYYY-MM-DD`); today when omitted. */
   paidDate?: string;
   actorName: string;
-  notify?: boolean;
-}): Promise<{ ok: boolean; error?: string; code?: string; batch?: typeof landlordPayoutBatches.$inferSelect }> {
-  const reference = (input.referenceCode ?? "").trim();
+}): Promise<PaymentResult> {
+  const reference = (input.referenceCode ?? "").trim().toUpperCase().slice(0, 60);
   if (reference.length < 3) {
     return {
       ok: false,
-      error: "A payout reference number is required (M-Pesa code, bank ref or cheque no).",
+      error: "Enter the M-Pesa code, bank reference or cheque number.",
       code: "REFERENCE_REQUIRED",
     };
   }
-
-  const [batch] = await db
-    .select()
+  const now = new Date();
+  const paidDate = input.paidDate || eatDateISO(now);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(paidDate) || paidDate > eatDateISO(now)) {
+    return { ok: false, error: "The payment date cannot be in the future.", code: "BAD_DATE" };
+  }
+  const [target] = await db
+    .select({ plotId: landlordPayoutBatches.plotId, period: landlordPayoutBatches.billingPeriod })
     .from(landlordPayoutBatches)
     .where(
       and(
@@ -541,96 +653,143 @@ export async function markPayoutPaid(input: {
       )
     )
     .limit(1);
-  if (!batch) return { ok: false, error: "Payout batch not found.", code: "NOT_FOUND" };
-  if (batch.status !== "approved") {
-    return {
-      ok: false,
-      error: "Only an approved payout can be marked paid.",
-      code: "NOT_APPROVED",
-      batch,
-    };
-  }
+  const snapshot = target
+    ? await plotCollectionSnapshot({
+        agencyId: input.agencyId,
+        plotId: target.plotId,
+        billingPeriod: target.period,
+      })
+    : null;
+  if (!snapshot) return { ok: false, error: "Statement not found.", code: "NOT_FOUND" };
+  /** Settled through an older remittance record or a commission proof. */
+  const elsewhere = roundMoney(snapshot.settledAmount - (snapshot.batch?.settledAmount ?? 0));
 
-  const now = new Date();
-  const paidDate = input.paidDate || eatDateISO(now);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(paidDate) || paidDate > eatDateISO(now)) {
-    return { ok: false, error: "The payout date cannot be in the future.", code: "BAD_DATE", batch };
-  }
-  const [paid] = await db
-    .update(landlordPayoutBatches)
-    .set({
-      status: "paid",
-      referenceCode: reference.slice(0, 60),
-      payoutRail: (input.payoutRail ?? batch.payoutRail).slice(0, 20),
-      payoutDestination: (input.payoutDestination ?? batch.payoutDestination).slice(0, 60),
-      paidAt: paidDate,
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(landlordPayoutBatches.id, batch.id),
-        eq(landlordPayoutBatches.agencyId, input.agencyId),
-        // A second click must not send or record the payout twice.
-        eq(landlordPayoutBatches.status, "approved")
-      )
-    )
-    .returning();
-  if (!paid) {
-    return { ok: false, error: "This payout has already been paid.", code: "ALREADY_PAID", batch };
-  }
+  const result = await db.transaction(async (tx): Promise<PaymentResult & { amount?: number }> => {
+    // Locked, so two people recording at once cannot both pay the balance.
+    const [batch] = await tx
+      .select()
+      .from(landlordPayoutBatches)
+      .where(eq(landlordPayoutBatches.id, input.batchId))
+      .for("update");
+    if (batch.status === "paid") {
+      return { ok: false, error: "This statement has already been settled.", code: "ALREADY_PAID", batch };
+    }
+    if (batch.status !== "approved") {
+      return { ok: false, error: "Approve the statement before recording money.", code: "NOT_APPROVED", batch };
+    }
+    const balance = roundMoney(amountToSettle(batch) - batch.settledAmount - elsewhere);
+    const amount = roundMoney(input.amount ?? balance);
+    if (balance <= 0) {
+      return { ok: false, error: "Nothing is left to settle on this statement.", code: "NOTHING_DUE", batch };
+    }
+    if (amount <= 0 || amount > balance) {
+      return {
+        ok: false,
+        error: `Enter an amount between KES 1 and the balance of ${formatKESDecimal(balance)}.`,
+        code: "BAD_AMOUNT",
+        batch,
+      };
+    }
+    const [created] = await tx
+      .insert(settlementPayments)
+      .values({
+        id: `stp-${crypto.randomUUID().slice(0, 12)}`,
+        agencyId: input.agencyId,
+        batchId: batch.id,
+        amount,
+        referenceCode: reference,
+        rail: (input.rail ?? "").slice(0, 20),
+        paidDate,
+        recordedByName: input.actorName,
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (!created) {
+      return {
+        ok: false,
+        error: `${reference} is already recorded on this statement.`,
+        code: "DUPLICATE_REFERENCE",
+        batch,
+      };
+    }
+    const settled = amount === balance;
+    const [updated] = await tx
+      .update(landlordPayoutBatches)
+      .set({
+        settledAmount: roundMoney(batch.settledAmount + amount),
+        status: settled ? "paid" : "approved",
+        referenceCode: [batch.referenceCode, reference].filter(Boolean).join(", "),
+        payoutRail: (input.rail ?? batch.payoutRail).slice(0, 20),
+        paidAt: settled ? paidDate : "",
+        updatedAt: now,
+      })
+      .where(eq(landlordPayoutBatches.id, batch.id))
+      .returning();
+    if (settled) {
+      // The remittance register and the commission ledger read this row.
+      const direct = batch.collectionMode === "direct_to_landlord";
+      await tx.insert(remittances).values({
+        id: `rem-${crypto.randomUUID().slice(0, 12)}`,
+        agencyId: input.agencyId,
+        plotId: batch.plotId,
+        landlordName: batch.landlordName,
+        billingPeriod: batch.billingPeriod,
+        grossCollected: batch.grossCollected,
+        commissionRate: batch.commissionRate,
+        commissionAmount: batch.commissionAmount,
+        netRemitted: batch.netLandlordPayable,
+        remittanceDate: paidDate,
+        referenceCode: updated.referenceCode,
+        paymentMethod: { bank: "Bank Transfer", cash: "Cash" }[input.rail ?? ""] ?? "M-Pesa",
+        status: "remitted",
+        stampLabel: direct ? "COMMISSION RECEIVED FROM LANDLORD" : "COLLECTED & REMITTED TO LANDLORD",
+        collectionMode: batch.collectionMode,
+        payoutBatchId: batch.id,
+        commissionBase: batch.rentCollected,
+        expensesAmount: batch.expensesAmount,
+        netLandlordPayable: batch.netLandlordPayable,
+        approvalStatus: "approved",
+        approvedByName: batch.approvedByName,
+        approvedByUserId: batch.approvedByUserId,
+        approvedAt: batch.approvedAt,
+        notes: `${settlementNoun(batch)} ${batch.id}`,
+        dueDate: batch.settlementEndDate || batch.payoutDueDate,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return { ok: true, batch: updated, amount };
+  });
+  if (!result.ok || !result.batch) return result;
 
-  // Mirror the payout into `remittances` so the existing statement/ledger views
-  // keep working for agencies that were already using them.
-  await db
-    .insert(remittances)
-    .values({
-      id: `rem-${crypto.randomUUID().slice(0, 12)}`,
-      agencyId: input.agencyId,
-      plotId: batch.plotId,
-      landlordName: batch.landlordName,
-      billingPeriod: batch.billingPeriod,
-      grossCollected: batch.grossCollected,
-      commissionRate: batch.commissionRate,
-      commissionAmount: batch.commissionAmount,
-      netRemitted: batch.netLandlordPayable,
-      remittanceDate: paidDate,
-      referenceCode: reference.slice(0, 60),
-      paymentMethod: input.payoutRail === "bank" ? "Bank Transfer" : "M-Pesa",
-      status: "remitted",
-      collectionMode: batch.collectionMode,
-      payoutBatchId: batch.id,
-      commissionBase: batch.rentCollected,
-      expensesAmount: batch.expensesAmount,
-      netLandlordPayable: batch.netLandlordPayable,
-      approvalStatus: "approved",
-      approvedByName: batch.approvedByName,
-      approvedByUserId: batch.approvedByUserId,
-      approvedAt: batch.approvedAt,
-      notes: `Payout batch ${batch.id}`,
-      dueDate: batch.payoutDueDate || payoutDueDate(batch.billingPeriod, 15),
-      createdAt: now,
-      updatedAt: now,
-    })
-    .catch(() => undefined);
-
+  const { batch, amount = 0 } = result;
+  const direct = batch.collectionMode === "direct_to_landlord";
+  const balance = roundMoney(amountToSettle(batch) - batch.settledAmount - elsewhere);
   await writeAuditLog({
     agencyId: input.agencyId,
     actorRole: "admin",
     actorName: input.actorName,
-    action: "payout.paid",
+    action: direct ? "commission.received" : "payout.paid",
     entityType: "landlord_payout_batch",
     entityId: batch.id,
-    summary: `${formatKES(batch.netLandlordPayable)} paid to ${batch.landlordName} (ref ${reference}).`,
+    summary: direct
+      ? `${formatKESDecimal(amount)} commission received from ${batch.landlordName} (ref ${reference}).`
+      : `${formatKESDecimal(amount)} paid to ${batch.landlordName} (ref ${reference}).`,
+    metadata: { amount, reference, paidDate, balance },
   });
 
-  if (input.notify !== false && batch.landlordPhone) {
+  if (batch.landlordPhone) {
     const body = [
-      `*${formatKES(batch.netLandlordPayable)} sent to ${batch.landlordName}*`,
-      `Period: ${batch.billingPeriod}`,
-      `Gross collected: ${formatKES(batch.grossCollected)}`,
-      `Commission (${batch.commissionRate}% of rent): ${formatKES(batch.commissionAmount)}`,
-      batch.expensesAmount ? `Approved expenses: ${formatKES(batch.expensesAmount)}` : "",
-      `Reference: ${reference}`,
+      direct
+        ? `*${formatKESDecimal(amount)} commission received from ${batch.landlordName}*`
+        : `*${formatKESDecimal(amount)} sent to ${batch.landlordName}*`,
+      `Plot: ${snapshot.plotName}`,
+      `Month: ${formatPeriodLabel(batch.billingPeriod)}`,
+      `Rent collected: ${formatKESDecimal(batch.rentCollected)}`,
+      `Commission (${commissionLabel(batchCommissionTerms(batch))}): ${formatKESDecimal(batch.commissionAmount)}`,
+      batch.expensesAmount ? `Approved expenses: ${formatKESDecimal(batch.expensesAmount)}` : "",
+      `Reference: ${reference}, ${formatShortDate(paidDate)}`,
+      balance > 0 ? `Balance: ${formatKESDecimal(balance)}` : "Settled in full.",
       `Powered by Ambua Nest Realty`,
     ]
       .filter(Boolean)
@@ -640,68 +799,12 @@ export async function markPayoutPaid(input: {
       to: batch.landlordPhone,
       body,
       urgent: true,
-      idempotencyKey: `payout:${batch.id}:paid`,
+      idempotencyKey: `payout:${batch.id}:${reference}`,
       relatedType: "notice",
     }).catch(() => undefined);
   }
 
-  return { ok: true, batch: paid };
-}
-
-/**
- * Commission owed to the agency on a direct-to-landlord plot.
- *
- * The landlord already holds the rent, so the agency is not paying out — it is
- * invoicing. Returns the amount plus a copy-ready settlement prompt.
- */
-export async function commissionSettlementForPlot(input: {
-  agencyId: string;
-  plotId: string;
-  billingPeriod: string;
-}): Promise<{
-  ok: boolean;
-  error?: string;
-  amount?: number;
-  rate?: number;
-  rentCollected?: number;
-  landlordName?: string;
-  landlordPhone?: string;
-  collectionMode?: CollectionMode;
-  prompt?: string;
-}> {
-  const snapshot = await plotCollectionSnapshot(input);
-  if (!snapshot) return { ok: false, error: "Plot not found in this agency." };
-
-  if (snapshot.collectionMode !== "direct_to_landlord") {
-    return {
-      ok: false,
-      error:
-        "This plot is agency-collected — the landlord is paid a net payout, not a commission invoice.",
-      collectionMode: snapshot.collectionMode,
-    };
-  }
-
-  const amount = snapshot.payable.commissionAmount;
-  const prompt = [
-    `*Commission settlement — ${snapshot.landlordName}*`,
-    `Period: ${snapshot.billingPeriod}`,
-    `Rent received directly by you: ${formatKES(snapshot.payable.rentCollected)}`,
-    `Commission (${snapshot.commissionRate}%): ${formatKES(amount)}`,
-    `Utilities collected on your behalf: ${formatKES(snapshot.payable.passThroughUtilities)}`,
-    `Please send ${formatKES(amount)} to the agency Paybill and share the M-Pesa code.`,
-    `Powered by Ambua Nest Realty`,
-  ].join("\n");
-
-  return {
-    ok: true,
-    amount,
-    rate: snapshot.commissionRate,
-    rentCollected: snapshot.payable.rentCollected,
-    landlordName: snapshot.landlordName,
-    landlordPhone: snapshot.landlordPhone,
-    collectionMode: snapshot.collectionMode,
-    prompt,
-  };
+  return { ok: true, batch };
 }
 
 /** Every payout batch in one period, scoped to the agency. */
@@ -742,31 +845,27 @@ export async function plotsMissingBatch(input: {
   return all.filter((plot) => !done.has(plot.id));
 }
 
-/** Monthly totals for the payouts screen. */
-export function payoutTotals(
-  batches: Array<typeof landlordPayoutBatches.$inferSelect>
-): {
-  plots: number;
-  gross: number;
+export interface SettlementTotals {
+  /** Commission earned across both collection modes: the agency's revenue. */
   commission: number;
-  expenses: number;
-  netPayable: number;
-  approved: number;
-  paid: number;
-  pending: number;
-} {
-  const sum = (fn: (row: typeof landlordPayoutBatches.$inferSelect) => number) =>
-    Math.round(batches.reduce((acc, row) => acc + (Number(fn(row)) || 0), 0) * 100) / 100;
+  /** Still to be paid to landlords, out of rent the agency holds. */
+  toPayLandlords: number;
+  /** Still to be received from landlords who collect their own rent. */
+  toReceive: number;
+  overdue: number;
+}
+
+/** Agency-wide totals. Money owed in opposite directions is never netted off. */
+export function settlementTotals(rows: PlotCollectionSnapshot[]): SettlementTotals {
+  const sum = (list: PlotCollectionSnapshot[], value: (row: PlotCollectionSnapshot) => number) =>
+    roundMoney(list.reduce((total, row) => total + value(row), 0));
+  const direct = rows.filter((row) => row.collectionMode === "direct_to_landlord");
+  const agencyHeld = rows.filter((row) => row.collectionMode !== "direct_to_landlord");
   return {
-    plots: batches.length,
-    gross: sum((row) => row.grossCollected),
-    commission: sum((row) => row.commissionAmount),
-    expenses: sum((row) => row.expensesAmount),
-    netPayable: sum((row) => row.netLandlordPayable),
-    approved: batches.filter((row) => row.status === "approved").length,
-    paid: batches.filter((row) => row.status === "paid").length,
-    pending: batches.filter((row) => row.status === "draft" || row.status === "pending_approval")
-      .length,
+    commission: sum(rows, (row) => row.payable.commissionAmount),
+    toPayLandlords: sum(agencyHeld, (row) => row.outstanding),
+    toReceive: sum(direct, (row) => row.outstanding),
+    overdue: rows.filter((row) => row.flag === "overdue").length,
   };
 }
 

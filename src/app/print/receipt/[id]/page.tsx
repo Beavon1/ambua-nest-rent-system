@@ -12,6 +12,7 @@ import { PrintActions } from "@/components/PrintActions";
 import { DigitalStamp } from "@/components/DigitalStamp";
 import { parseStampJson, stampIsVisible } from "@/lib/signature-types";
 import { loadPortalContext } from "@/lib/portal-server";
+import { ordinal, resolvePlotTerms, tenantRentDueDate } from "@/lib/plot-terms";
 import { canOpenReceipt } from "@/lib/receipt-access";
 import { formatKES, formatPeriodLabel } from "@/lib/format";
 import { formatEAT } from "@/lib/time-eat";
@@ -94,6 +95,9 @@ export default async function A4ReceiptPage({
 
   // Portal and restricted staff sessions only open receipts they may see.
   if (!canOpenReceipt(context.session, row.payment, row.plot)) redirect("/portal");
+
+  const terms = resolvePlotTerms(row.plot, row.agency);
+  const dueDate = tenantRentDueDate(row.payment.billingPeriod, terms, row.tenant?.moveInDate);
 
   const history = await db
     .select()
@@ -250,6 +254,7 @@ export default async function A4ReceiptPage({
             ["M-Pesa code", row.payment.mpesaCode || "—"],
             ["Amount paid", formatKES(amount)],
             ["Billing period", row.payment.billingPeriod ? formatPeriodLabel(row.payment.billingPeriod) : "—"],
+            ["Rent due date", dueDate ? `${formatShortDate(dueDate)} (${ordinal(terms.rentDueDay)} monthly)` : "—"],
             ["Payment date", formatShortDate(row.payment.paymentDate)],
             ["System entry", formatEAT(row.payment.createdAt)],
           ].map(([label, value]) => (

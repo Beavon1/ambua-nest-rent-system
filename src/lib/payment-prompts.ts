@@ -19,7 +19,8 @@
 import { formatKES, formatPeriodLabel } from "./format";
 import { describeRails, type AgencyRailSummary, type ReceivingRail } from "./payment-rails";
 import type { TenantBillSnapshot } from "./utility-billing";
-import type { CollectionMode, LandlordPayable } from "./collection-modes";
+import type { LandlordPayable } from "./collection-modes";
+import { commissionLabel, type CollectionMode } from "./plot-terms";
 
 export interface TenantPromptInput {
   agencyName: string;
@@ -127,9 +128,10 @@ export interface LandlordPromptInput {
   billingPeriod: string;
   collectionMode: CollectionMode;
   payable: LandlordPayable;
+  /** "15th–16th of the following month". */
+  settlementLabel: string;
   /** For direct-to-landlord plots: the agency's Paybill the commission goes to. */
   agencyRail?: ReceivingRail | null;
-  commissionOwed?: number;
   payoutReference?: string;
 }
 
@@ -141,10 +143,13 @@ export function buildLandlordPrompt(input: LandlordPromptInput): PromptResult {
   lines.push("");
 
   if (input.collectionMode === "direct_to_landlord") {
-    const commission = input.commissionOwed ?? input.payable.commissionAmount;
     lines.push(`Rent received directly by you: ${formatKES(input.payable.rentCollected)}`);
-    lines.push(`Utilities collected on your behalf: ${formatKES(input.payable.passThroughUtilities)}`);
-    lines.push(`*Commission due (${input.payable.commissionRate}%): ${formatKES(commission)}*`);
+    lines.push(`Commission (${commissionLabel(input.payable)}): ${formatKES(input.payable.commissionAmount)}`);
+    if (input.payable.expensesAmount > 0) {
+      lines.push(`Expenses paid by the agency: ${formatKES(input.payable.expensesAmount)}`);
+    }
+    lines.push(`*Due to ${input.agencyName}: ${formatKES(input.payable.amountDueToAgency)}*`);
+    lines.push(`Due: ${input.settlementLabel}`);
     lines.push("");
     if (input.agencyRail) {
       const rail = input.agencyRail;
@@ -162,11 +167,12 @@ export function buildLandlordPrompt(input: LandlordPromptInput): PromptResult {
     lines.push("Share the M-Pesa code once sent and we will issue your commission receipt.");
   } else {
     lines.push(`Gross collected: ${formatKES(input.payable.grossCollected)}`);
-    lines.push(`Commission (${input.payable.commissionRate}% of rent): ${formatKES(input.payable.commissionAmount)}`);
+    lines.push(`Commission (${commissionLabel(input.payable)}): ${formatKES(input.payable.commissionAmount)}`);
     if (input.payable.expensesAmount > 0) {
       lines.push(`Approved expenses: ${formatKES(input.payable.expensesAmount)}`);
     }
     lines.push(`*Net payable to you: ${formatKES(input.payable.netLandlordPayable)}*`);
+    lines.push(`Due: ${input.settlementLabel}`);
     lines.push("");
     if (input.payoutReference) {
       lines.push(`Paid — reference *${input.payoutReference}*.`);
@@ -185,7 +191,7 @@ export function buildLandlordPrompt(input: LandlordPromptInput): PromptResult {
     whatsappUrl: whatsappLink(input.landlordPhone, text),
     shortText:
       input.collectionMode === "direct_to_landlord"
-        ? `Commission due: ${formatKES(input.commissionOwed ?? input.payable.commissionAmount)}`
+        ? `Due to agency: ${formatKES(input.payable.amountDueToAgency)}`
         : `Net payout: ${formatKES(input.payable.netLandlordPayable)}`,
   };
 }

@@ -1,11 +1,12 @@
 import { NextRequest } from "next/server";
 import { db } from "@/db";
-import { agencies, managementLetters } from "@/db/schema";
+import { agencies, managementLetters, plots } from "@/db/schema";
 import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { buildManagementRequestLetter } from "@/lib/management-letter";
+import { commissionLabel, resolvePlotTerms } from "@/lib/plot-terms";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 import {
   requireRoles,
@@ -26,7 +27,7 @@ const createLetterSchema = z.object({
   propertyName: z.string().trim().min(1, "Property/Plot name is required").max(160),
   propertyLocation: z.string().trim().max(200).optional().default(""),
   unitCount: z.coerce.number().int().min(0).max(5000).optional().default(0),
-  commissionRate: z.coerce.number().min(0).max(100).optional().default(5),
+  commissionRate: z.coerce.number().min(0).max(100).optional(),
   customTerms: z.string().trim().max(3000).optional().default(""),
   letterSubject: z.string().trim().max(260).optional().default(""),
   letterBody: z.string().trim().max(12000).optional().default(""),
@@ -90,6 +91,21 @@ export async function POST(request: NextRequest) {
         .limit(1);
       const agencyRow = ag ?? null;
 
+      const [plot] = parsed.data.plotId
+        ? await db
+            .select()
+            .from(plots)
+            .where(and(eq(plots.id, parsed.data.plotId), eq(plots.agencyId, agencyId)))
+            .limit(1)
+        : [];
+      const terms = resolvePlotTerms(plot, agencyRow);
+      // 0 stands for "no percentage": a flat-fee plot, or none sent.
+      if (parsed.data.commissionRate) {
+        terms.commissionType = "percent";
+        terms.commissionRate = parsed.data.commissionRate;
+        terms.commissionFlat = 0;
+      }
+
       const generated = buildManagementRequestLetter({
         agencyName: agencyRow?.name || "",
         agencyDisplayName: agencyRow?.displayName || agencyRow?.name || "",
@@ -104,7 +120,7 @@ export async function POST(request: NextRequest) {
         propertyName: parsed.data.propertyName,
         propertyLocation: parsed.data.propertyLocation,
         unitCount: parsed.data.unitCount,
-        commissionRate: parsed.data.commissionRate,
+        terms,
         customTerms: parsed.data.customTerms,
       });
 
@@ -122,7 +138,7 @@ export async function POST(request: NextRequest) {
           propertyName: parsed.data.propertyName,
           propertyLocation: parsed.data.propertyLocation,
           unitCount: parsed.data.unitCount,
-          commissionRate: parsed.data.commissionRate,
+          commissionRate: terms.commissionRate,
           customTerms: parsed.data.customTerms,
           letterSubject: parsed.data.letterSubject || generated.subject,
           letterBody: parsed.data.letterBody || generated.body,
@@ -141,7 +157,7 @@ export async function POST(request: NextRequest) {
         action: "management_letter_created",
         entityType: "management_letter",
         entityId: row.id,
-        summary: `Drafted Property Management Request Letter for ${row.landlordName} — ${row.propertyName} (${row.unitCount} units @ ${row.commissionRate}% commission).`,
+        summary: `Drafted Property Management Request Letter for ${row.landlordName} — ${row.propertyName} (${row.unitCount} units, ${commissionLabel(terms)} commission).`,
       });
 
       return row;

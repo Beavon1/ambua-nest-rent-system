@@ -3,7 +3,10 @@
 import React, { useState } from "react";
 import { X, Building2, Save, AlertCircle } from "lucide-react";
 import type { AgencyStaffItem, PlotSummary } from "@/lib/types";
+import type { PlotTerms } from "@/lib/plot-terms";
 import { parseRestrictedAgentIds } from "@/lib/staff";
+import { TermsFields, plotTermsForm, plotTermsPatch } from "./TermsFields";
+import { Field, field } from "./ui-kit";
 
 interface PlotModalProps {
   open: boolean;
@@ -15,7 +18,9 @@ interface PlotModalProps {
   fieldAgents?: AgencyStaffItem[];
   /** Only the CEO may change the per-plot agent restriction. */
   canRestrictAgents?: boolean;
-  defaultCommissionRate: number;
+  agencyDefaults: PlotTerms;
+  /** Only the CEO may change the settings of an existing plot. */
+  canEditTerms: boolean;
   onSave: (payload: {
     id?: string;
     name: string;
@@ -25,8 +30,10 @@ interface PlotModalProps {
     landlordPhone: string;
     caretakerName: string;
     caretakerPhone: string;
-    commissionRate: number;
-    payoutDay: number;
+    landlordPaybill: string;
+    landlordTill: string;
+    landlordBankName: string;
+    landlordBankAccount: string;
     remitUtilities: boolean;
     waterRatePerUnit: number;
     serviceFeeAmount: number;
@@ -56,7 +63,8 @@ function PlotModalInner({
   existingCaretakers = [],
   fieldAgents = [],
   canRestrictAgents = false,
-  defaultCommissionRate,
+  agencyDefaults,
+  canEditTerms,
   onSave,
 }: PlotModalProps) {
   const [name, setName] = useState(editingPlot?.name ?? "");
@@ -74,10 +82,17 @@ function PlotModalInner({
   const [caretakerPhone, setCaretakerPhone] = useState(
     editingPlot?.caretakerPhone ?? ""
   );
-  const [commissionRate, setCommissionRate] = useState(
-    String(editingPlot?.commissionRate ?? (defaultCommissionRate || 5))
+  const [terms, setTerms] = useState(() =>
+    plotTermsForm(editingPlot?.terms ?? agencyDefaults, editingPlot?.overrides)
   );
-  const [payoutDay, setPayoutDay] = useState(String(editingPlot?.payoutDay ?? 15));
+  const termsLocked = Boolean(editingPlot) && !canEditTerms;
+  const direct = (terms.collectionMode || agencyDefaults.collectionMode) === "direct_to_landlord";
+  const [account, setAccount] = useState({
+    landlordTill: editingPlot?.landlordTill ?? "",
+    landlordPaybill: editingPlot?.landlordPaybill ?? "",
+    landlordBankName: editingPlot?.landlordBankName ?? "",
+    landlordBankAccount: editingPlot?.landlordBankAccount ?? "",
+  });
   const [remitUtilities, setRemitUtilities] = useState(editingPlot?.remitUtilities ?? true);
   const [waterRate, setWaterRate] = useState(String(editingPlot?.waterRatePerUnit ?? 0));
   const [feeAmount, setFeeAmount] = useState(String(editingPlot?.serviceFeeAmount ?? 0));
@@ -113,9 +128,8 @@ function PlotModalInner({
         landlordPhone: landlordPhone.trim(),
         caretakerName: caretakerName.trim(),
         caretakerPhone: caretakerPhone.trim(),
-        // 0% is a real rate; only an empty field falls back to 5%.
-        commissionRate: commissionRate.trim() === "" ? 5 : Number(commissionRate),
-        payoutDay: Math.min(Math.max(Math.round(Number(payoutDay) || 15), 1), 28),
+        ...plotTermsPatch(terms),
+        ...account,
         remitUtilities,
         waterRatePerUnit: Math.max(Number(waterRate) || 0, 0),
         serviceFeeAmount: Math.max(Number(feeAmount) || 0, 0),
@@ -300,22 +314,43 @@ function PlotModalInner({
             </p>
           </div>
 
+          <fieldset className="space-y-4 rounded-xl border border-hairline p-3.5">
+            <legend className="px-1 text-sm font-bold text-slate-900">Collection, commission and due dates</legend>
+            <TermsFields form={terms} onChange={setTerms} defaults={agencyDefaults} disabled={termsLocked} />
+            {direct ? (
+              <div>
+                <p className="mb-2 text-xs text-slate-600">
+                  Tenants of this plot pay the landlord here. Reminders and receipts show the first one that is filled
+                  in.
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {(
+                    [
+                      ["landlordTill", "Landlord's Till number"],
+                      ["landlordPaybill", "Landlord's Paybill"],
+                      ["landlordBankName", "Landlord's bank"],
+                      ["landlordBankAccount", "Bank account number"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <Field key={key} label={label}>
+                      <input
+                        className={field}
+                        maxLength={60}
+                        disabled={termsLocked}
+                        value={account[key]}
+                        onChange={(e) => setAccount({ ...account, [key]: e.target.value })}
+                      />
+                    </Field>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {termsLocked ? (
+              <p className="text-xs text-slate-600">Only the agency owner can change these.</p>
+            ) : null}
+          </fieldset>
+
           <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                Management Commission (%)
-              </label>
-              <input
-                type="number"
-                step="0.1"
-                min="0"
-                max="100"
-                value={commissionRate}
-                onChange={(e) => setCommissionRate(e.target.value)}
-                className="font-numeric w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
-                required
-              />
-            </div>
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                 Total Units
@@ -331,18 +366,6 @@ function PlotModalInner({
           </div>
 
           <div className="grid grid-cols-2 gap-4">
-            <label className="block">
-              <span className="mb-1.5 block text-xs font-semibold text-slate-700">Landlord payout day</span>
-              <input
-                type="number"
-                step="1"
-                min="1"
-                max="28"
-                value={payoutDay}
-                onChange={(e) => setPayoutDay(e.target.value)}
-                className="num w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
-              />
-            </label>
             <label className="block">
               <span className="mb-1.5 block text-xs font-semibold text-slate-700">Water rate (KES per unit)</span>
               <input
@@ -379,8 +402,7 @@ function PlotModalInner({
               />
             </label>
             <p className="col-span-2 text-[11px] text-slate-500">
-              The landlord is paid on this day of the following month. The flat fee is added to
-              each water bill.
+              The flat fee is added to each water bill.
             </p>
             <label className="col-span-2 flex items-start gap-2 text-xs font-semibold text-slate-700">
               <input

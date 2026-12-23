@@ -231,14 +231,14 @@ function RemindersSectionInner({
               title: "2. 5th of Every Month",
               date: dates.day5OfMonth,
               enabled: form.sendDay5,
-              desc: "Standard due-date reminder sent only to tenants with balance > 0.",
+              desc: "Sent to tenants with a balance whose plot's due day has come.",
             },
             {
               slot: "day_10" as const,
               title: "3. 10th of Every Month",
               date: dates.day10OfMonth,
               enabled: form.sendDay10,
-              desc: "Follow-up arrears notice continuing until full rent is cleared.",
+              desc: "Follow-up for unpaid rent. Plots with a later due day are left out.",
             },
           ] as const
         ).map((card) => {

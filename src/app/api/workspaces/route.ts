@@ -142,7 +142,6 @@ export async function POST(request: NextRequest) {
             .toUpperCase(),
           location: parsed.data.address,
           landlordName: parsed.data.firstLandlordName || parsed.data.ownerName,
-          commissionRate: parsed.data.defaultCommissionRate,
           totalUnits: 10,
         });
       }

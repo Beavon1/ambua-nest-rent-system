@@ -19,17 +19,20 @@ function Bar({ value, label }: { value: number; label: string }) {
   );
 }
 
-/** The four figures above the ledger, for the plots currently selected. */
+/** The key figures above the ledger, for the plots currently selected. */
 export function KpiStrip({
   kpis,
   period,
   currency,
+  commission,
   onShowArrears,
   onShowVacant,
 }: {
   kpis: LedgerKpis;
   period: string;
   currency: string;
+  /** Agency revenue, and the part landlords pay over themselves. */
+  commission: { earned: number; fromLandlords: number };
   onShowArrears: () => void;
   onShowVacant: () => void;
 }) {
@@ -43,7 +46,7 @@ export function KpiStrip({
   return (
     <section
       aria-label="Key figures"
-      className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-hairline bg-hairline shadow-card xl:grid-cols-4"
+      className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-hairline bg-hairline shadow-card xl:grid-cols-5"
     >
       <div className={tile}>
         <p className={title}>Collected, {formatPeriodLabel(period)}</p>
@@ -57,17 +60,26 @@ export function KpiStrip({
         <p className={title}>Active arrears</p>
         <p className={`${figure} ${kpis.arrears > 0 ? "text-arrears" : "text-collected"}`}>{money(kpis.arrears)}</p>
         <p className="num mt-2 text-sm text-slate-600">
-          {kpis.unpaidUnits === 0
-            ? "Every unit is paid up"
-            : `${kpis.unpaidUnits} unpaid ${kpis.unpaidUnits === 1 ? "unit" : "units"}`}
+          {kpis.overdueUnits === 0
+            ? kpis.dueSoon > 0 ? `${money(kpis.dueSoon)} due soon` : "Every unit is paid up"
+            : `${kpis.overdueUnits} ${kpis.overdueUnits === 1 ? "unit" : "units"} past the due date${kpis.dueSoon > 0 ? `, ${money(kpis.dueSoon)} more due soon` : ""}`}
         </p>
       </button>
+      <div className={tile}>
+        <p className={title}>Commission earned</p>
+        <p className={`${figure} text-slate-900`}>{money(commission.earned)}</p>
+        <p className="num mt-2 text-sm text-slate-600">
+          {commission.fromLandlords > 0
+            ? `${money(commission.fromLandlords)} of it is invoiced to landlords`
+            : "Kept from rent the agency collects"}
+        </p>
+      </div>
       <div className={tile}>
         <p className={title}>Deposits held in trust</p>
         <p className={`${figure} text-slate-900`}>{money(kpis.depositsHeld)}</p>
         <p className="mt-2 text-sm text-slate-600">Kept apart from rent and payouts</p>
       </div>
-      <button type="button" onClick={onShowVacant} className={`${tile} hover:bg-group`}>
+      <button type="button" onClick={onShowVacant} className={`${tile} col-span-2 hover:bg-group xl:col-span-1`}>
         <p className={title}>Occupancy</p>
         <p className={`${figure} text-slate-900`}>{occupancy}%</p>
         <Bar value={occupancy} label="Occupied units" />

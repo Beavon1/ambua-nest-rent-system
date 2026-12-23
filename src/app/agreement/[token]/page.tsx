@@ -8,6 +8,8 @@ import { CheckCircle2 } from "lucide-react";
 import { ComplianceFooter, PLATFORM_CREDIT } from "@/components/ComplianceFooter";
 import { AgreementSigner } from "@/components/AgreementSigner";
 import { PrintActions } from "@/components/PrintActions";
+import { agreementFee, agreementSettlement } from "@/lib/landlord-agreements";
+import { collectionModeLabel, commissionOn } from "@/lib/plot-terms";
 import { formatEAT } from "@/lib/time-eat";
 import { formatKES } from "@/lib/format";
 
@@ -59,7 +61,12 @@ export default async function LandlordAgreementPage({
   }
 
   const plotNames: string[] = safeArray(agreement.plotNamesJson);
-  const payoutPreview = Math.round(agreement.managementFeeRate) / 100;
+  const direct = agreement.collectionMode === "direct_to_landlord";
+  const exampleFee = commissionOn(20_000, {
+    commissionType: agreement.managementFeeFlat > 0 ? "flat" : "percent",
+    commissionRate: agreement.managementFeeRate,
+    commissionFlat: agreement.managementFeeFlat,
+  });
 
   return (
     <main className="mx-auto max-w-[210mm] bg-slate-50 px-4 py-6 print:bg-white print:px-0 print:py-0">
@@ -91,8 +98,9 @@ export default async function LandlordAgreementPage({
             ["Phone", agreement.landlordPhone],
             ["ID / ref", agreement.landlordIdRef || "—"],
             ["Properties", plotNames.join(", ") || "—"],
-            ["Management fee", `${agreement.managementFeeRate}% of rent collected`],
-            ["Payout day", `${agreement.payoutDay}th of the following month`],
+            ["Management fee", agreementFee(agreement)],
+            ["Collection", collectionModeLabel(agreement.collectionMode)],
+            [direct ? "Commission due" : "Remittance due", agreementSettlement(agreement)],
             ["Drafted", formatEAT(agreement.createdAt)],
             ["Effective from", agreement.effectiveFrom || "—"],
           ].map(([label, value]) => (
@@ -116,9 +124,11 @@ export default async function LandlordAgreementPage({
             ))}
           </div>
           <p className="mt-2 text-slate-600">
-            Example: KES 20,000 collected → commission {formatKES(20000 * (agreement.managementFeeRate / 100))} →
-            net payout {formatKES(20000 - 20000 * (agreement.managementFeeRate / 100))}
-            {payoutPreview > 0 ? " (before agreed deductions)" : ""}.
+            Example: KES 20,000 collected → commission {formatKES(exampleFee)}
+            {direct
+              ? ", paid by the landlord to the agency"
+              : ` → net remittance ${formatKES(Math.max(20_000 - exampleFee, 0))} (before agreed deductions)`}
+            .
           </p>
         </section>
 

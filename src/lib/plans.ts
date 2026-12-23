@@ -33,7 +33,7 @@ export const PLANS: readonly PlanDefinition[] = [
     features: [
       "M-Pesa rent ledger & reconciliation",
       "A4 and 80mm stamped receipts",
-      "5%–6% commission statements",
+      "Commission statements",
       "Tenant WhatsApp reminders",
       "CSV & JSON export, daily audit trail",
     ],
@@ -74,7 +74,7 @@ export const PLANS: readonly PlanDefinition[] = [
 /** Marketing bullet list reused by the landing page hero strip. */
 export const CAPABILITY_STRIP = [
   "M-Pesa Paybill reconciliation",
-  "5%–6% commission statements",
+  "Commission statements",
   "Caretaker, landlord & tenant portals",
   "A4 and 80mm stamped receipts",
   "Africa/Nairobi timestamps",

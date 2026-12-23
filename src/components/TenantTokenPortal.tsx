@@ -324,7 +324,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
               </h1>
               <p className="text-xs text-emerald-100/90">
                 {plot ? `${formatPlotName(plot.name)} · Unit ${tenancy?.unitNumber ?? ""}` : ""}
-                {data.agency.paybillNumber ? ` · Paybill ${data.agency.paybillNumber}` : ""}
+                {plot?.payTo ? ` · ${plot.payTo}` : ""}
               </p>
             </div>
           </div>
@@ -374,7 +374,13 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
         </div>
       )}
 
-      {tenancy?.payable ? <PayableCard payable={tenancy.payable} period={data.billingPeriod} /> : null}
+      {tenancy?.payable ? (
+        <PayableCard
+          payable={tenancy.payable}
+          period={data.billingPeriod}
+          due={plot ? { date: plot.rentDueDate, payTo: plot.payTo } : undefined}
+        />
+      ) : null}
 
       {/* Lease summary, house rules & plot contacts */}
       <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">
@@ -392,6 +398,10 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
             <dd className="font-numeric mt-0.5 font-bold text-slate-900">
               {formatKES(tenancy?.depositAmount ?? 0)}
             </dd>
+          </div>
+          <div className="rounded-xl bg-slate-50 px-3 py-2.5">
+            <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Rent due day</dt>
+            <dd className="mt-0.5 font-bold text-slate-900">{plot ? `${plot.rentDueDay} of each month` : "—"}</dd>
           </div>
           <div className="rounded-xl bg-slate-50 px-3 py-2.5">
             <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Monthly rent</dt>

@@ -13,6 +13,8 @@ import {
   Check,
   HeartHandshake,
 } from "lucide-react";
+import { tenantPayTo } from "@/lib/pay-to";
+import { ordinal } from "@/lib/plot-terms";
 import type {
   AgreementItem,
   PaymentItem,
@@ -100,10 +102,12 @@ export function TenantPortalView({
 
   const accountRef = `${workspace.agency.accountPrefix}-${tenant.unitNumber}`;
 
+  const payTo = tenantPayTo(tenant, workspace.agency);
+
   const copyPaybillDetails = async () => {
     try {
       await navigator.clipboard.writeText(
-        `Paybill: ${workspace.agency.paybillNumber} | Account: ${accountRef}`
+        `Pay to: ${payTo} | Account: ${accountRef}`
       );
       setCopiedPaybill(true);
       setTimeout(() => setCopiedPaybill(false), 2000);
@@ -177,6 +181,9 @@ export function TenantPortalView({
                     )} Due`
                   : "Cleared (KES 0 Due)"}
               </p>
+              <p className="mt-1 text-xs text-slate-600">
+                Rent is due on the {ordinal(tenant.rentDueDay)} of each month. This month: {formatShortDate(tenant.rentDueDate)}.
+              </p>
             </div>
             {tenant.balanceForPeriod <= 0 ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-collected-soft px-3 py-1.5 text-xs font-bold text-collected">
@@ -186,7 +193,7 @@ export function TenantPortalView({
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-arrears-soft px-3 py-1.5 text-xs font-bold text-arrears">
                 <AlertCircle className="h-4 w-4" />
-                Balance Pending
+                {tenant.paymentStatus === "due_soon" ? "Due soon" : "Overdue"}
               </span>
             )}
           </div>
@@ -245,9 +252,9 @@ export function TenantPortalView({
             </p>
             <div className="mt-3 space-y-2 rounded-xl bg-white p-3.5 text-xs ring-1 ring-emerald-200/70">
               <div className="flex justify-between">
-                <span className="text-slate-500">Paybill Number</span>
+                <span className="text-slate-500">Pay to</span>
                 <span className="font-numeric font-extrabold text-slate-900">
-                  {workspace.agency.paybillNumber}
+                  {payTo}
                 </span>
               </div>
               <div className="flex justify-between">

@@ -25,7 +25,15 @@ import {
   whatsappAiLogs,
 } from "@/db/schema";
 import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
-import { normaliseCommissionRate } from "./commissions";
+import {
+  agencyTerms,
+  commissionOn,
+  rentIsOverdue,
+  resolvePlotTerms,
+  tenantRentDueDate,
+} from "./plot-terms";
+import { payToLabel } from "./pay-to";
+import { eatDateISO } from "./time-eat";
 import { agencyUsers, mpesaIngestionEvents, pendingApprovals, portalAccessLinks } from "@/db/schema";
 import {
   STAFF_ROLE_LABELS,
@@ -361,7 +369,7 @@ export async function getWorkspacePayload(
       paybillNumber: "522533",
       accountPrefix: "AMBUA",
       paybillNotes:
-        "Pay via M-Pesa Paybill 522533 · Account: Unit Number / Tenant Name. Rent due by the 5th–10th monthly cycle.",
+        "Pay via M-Pesa Paybill 522533 · Account: Unit Number / Tenant Name.",
       receiptThankYouNote:
         "Thank you for your timely rent payment! We appreciate you as a valued tenant of Ambua Nest Realty.",
       logoUrl: "",
@@ -472,9 +480,12 @@ export async function getWorkspacePayload(
     // Build enriched tenants and apply natural room ordering grouped by plot name
     const netTenants = await withNetWater(activeAgencyId, tenantRows);
     const waterDetails = await waterBillDetails(activeAgencyId, netTenants);
+    const today = eatDateISO();
     const enrichedTenants: TenantLedgerItem[] = netTenants
       .map((t) => {
         const plot = plotMap.get(t.plotId);
+        const terms = resolvePlotTerms(plot, resolvedAgency);
+        const rentDueDate = tenantRentDueDate(billingPeriod, terms, t.moveInDate);
         const tenantPaysWater = (plot?.waterResponsibility || "tenant") === "tenant";
         const powerDue =
           (plot?.powerResponsibility || "tenant") === "tenant" &&
@@ -504,6 +515,12 @@ export async function getWorkspacePayload(
           paymentStatus = "overpaid";
         } else if (balanceForPeriod <= 0) {
           paymentStatus = "paid";
+        } else if (
+          !rentIsOverdue(rentDueDate, terms, today) &&
+          paidForPeriod >= expectedForPeriod - (Number(t.monthlyRent) || 0)
+        ) {
+          // Older arrears and penalties are covered; only this month's rent is open.
+          paymentStatus = "due_soon";
         } else if (paidForPeriod > 0) {
           paymentStatus = "partial";
         } else {
@@ -516,8 +533,10 @@ export async function getWorkspacePayload(
           plotName: plot?.name ?? "Unknown Plot",
           landlordName: plot?.landlordName ?? "Benedict Nyatangi",
           caretakerName: plot?.caretakerName ?? "",
-          commissionRate:
-            plot?.commissionRate ?? resolvedAgency.defaultCommissionRate,
+          collectionMode: terms.collectionMode,
+          rentDueDay: terms.rentDueDay,
+          rentDueDate,
+          payTo: agencyRow ? payToLabel(agencyRow, plot) : "",
           unitNumber: t.unitNumber,
           fullName: t.fullName,
           phone: t.phone,
@@ -599,14 +618,15 @@ export async function getWorkspacePayload(
         (sum, t) => sum + t.paidForPeriod,
         0
       );
-      const balanceArrears = Math.max(0, expectedRent - collectedRent);
-      const commissionRate = normaliseCommissionRate(plot.commissionRate);
-      const commissionAmount = Number(
-        ((collectedRent * commissionRate) / 100).toFixed(2)
-      );
-      const netLandlordPayable = Number(
-        Math.max(0, collectedRent - commissionAmount).toFixed(2)
-      );
+      const balanceArrears = activeTenantsList
+        .filter((t) => t.paymentStatus === "arrears" || t.paymentStatus === "partial")
+        .reduce((sum, t) => sum + t.balanceForPeriod, 0);
+      const terms = resolvePlotTerms(plot, resolvedAgency);
+      const direct = terms.collectionMode === "direct_to_landlord";
+      const commissionAmount = commissionOn(collectedRent, terms);
+      const netLandlordPayable = direct
+        ? 0
+        : Number(Math.max(0, collectedRent - commissionAmount).toFixed(2));
       const collectionRate =
         expectedRent > 0
           ? Math.min(100, Math.round((collectedRent / expectedRent) * 100))
@@ -624,8 +644,22 @@ export async function getWorkspacePayload(
         landlordPhone: plot.landlordPhone,
         caretakerName: plot.caretakerName || "",
         caretakerPhone: plot.caretakerPhone || "",
-        commissionRate,
-        payoutDay: plot.payoutDay,
+        terms,
+        overrides: {
+          collectionMode: plot.collectionMode,
+          commissionType: plot.commissionType,
+          commissionRate: plot.commissionRate,
+          commissionFlat: plot.commissionFlat,
+          rentDueDay: plot.rentDueDay,
+          rentGraceDays: plot.rentGraceDays,
+          settlementStartDay: plot.settlementStartDay,
+          settlementEndDay: plot.settlementEndDay,
+          settlementMonthOffset: plot.settlementMonthOffset,
+        },
+        landlordPaybill: plot.landlordPaybill,
+        landlordTill: plot.landlordTill,
+        landlordBankName: plot.landlordBankName,
+        landlordBankAccount: plot.landlordBankAccount,
         remitUtilities: plot.remitUtilities,
         waterRatePerUnit: Number(plot.waterRatePerUnit) || 0,
         serviceFeeAmount: Number(plot.serviceFeeAmount) || 0,
@@ -644,6 +678,7 @@ export async function getWorkspacePayload(
         balanceArrears,
         commissionAmount,
         netLandlordPayable,
+        commissionReceivable: direct ? commissionAmount : 0,
         collectionRate,
       };
     });
@@ -663,7 +698,7 @@ export async function getWorkspacePayload(
         .toFixed(2)
     );
     const netLandlordPayable = Number(
-      Math.max(0, totalCollected - managementCommission).toFixed(2)
+      enrichedPlots.reduce((sum, p) => sum + p.netLandlordPayable, 0).toFixed(2)
     );
     const activeTenants = enrichedTenants.filter(
       (t) => t.status === "active" || t.status === "notice"
@@ -677,8 +712,11 @@ export async function getWorkspacePayload(
       effectiveCommissionRate:
         totalCollected > 0
           ? Number(((managementCommission / totalCollected) * 100).toFixed(2))
-          : resolvedAgency.defaultCommissionRate,
+          : agencyTerms(resolvedAgency).commissionRate,
       netLandlordPayable,
+      commissionReceivable: Number(
+        enrichedPlots.reduce((sum, p) => sum + p.commissionReceivable, 0).toFixed(2)
+      ),
       collectionRate:
         totalExpected > 0
           ? Math.min(100, Math.round((totalCollected / totalExpected) * 100))
@@ -984,7 +1022,7 @@ export async function getWorkspacePayload(
     const schedRow = scheduleRows[0];
     const ladder = {
       ladderEnabled: schedRow?.ladderEnabled ?? false,
-      rentDueDay: schedRow?.rentDueDay ?? 5,
+      rentDueDay: agencyTerms(resolvedAgency).rentDueDay,
       preDueEnabled: schedRow?.preDueEnabled ?? true,
       preDueDays: schedRow?.preDueDays ?? 3,
       overdueEnabled: schedRow?.overdueEnabled ?? true,
@@ -1074,7 +1112,7 @@ export async function getWorkspacePayload(
         landlordName: r.landlordName,
         billingPeriod: r.billingPeriod,
         grossCollected: Number(r.grossCollected) || 0,
-        commissionRate: Number(r.commissionRate) || 5,
+        commissionRate: Number(r.commissionRate) || 0,
         commissionAmount: Number(r.commissionAmount) || 0,
         netRemitted: Number(r.netRemitted) || 0,
         remittanceDate: r.remittanceDate,
@@ -1145,6 +1183,7 @@ export async function getWorkspacePayload(
         balanceArrears: 0,
         commissionAmount: 0,
         netLandlordPayable: 0,
+        commissionReceivable: 0,
         collectionRate: 0,
       };
       existing.plotIds.push(p.id);
@@ -1163,6 +1202,9 @@ export async function getWorkspacePayload(
       );
       existing.netLandlordPayable = Number(
         (existing.netLandlordPayable + p.netLandlordPayable).toFixed(2)
+      );
+      existing.commissionReceivable = Number(
+        (existing.commissionReceivable + p.commissionReceivable).toFixed(2)
       );
       existing.collectionRate =
         existing.expectedRent > 0
@@ -1275,7 +1317,7 @@ export async function getWorkspacePayload(
         propertyName: m.propertyName,
         propertyLocation: m.propertyLocation || "",
         unitCount: Number(m.unitCount) || 0,
-        commissionRate: Number(m.commissionRate) || 5,
+        commissionRate: Number(m.commissionRate) || 0,
         customTerms: m.customTerms || "",
         letterSubject: m.letterSubject,
         letterBody: m.letterBody,
@@ -1531,9 +1573,12 @@ export async function getWorkspacePayload(
                   ? Number(
                       ((managementCommission / totalCollected) * 100).toFixed(2)
                     )
-                  : Number(scopedPlots[0]?.commissionRate) || 0,
+                  : scopedPlots[0]?.terms.commissionRate ?? 0,
               netLandlordPayable: Number(
-                Math.max(0, totalCollected - managementCommission).toFixed(2)
+                scopedPlots.reduce((sum, p) => sum + p.netLandlordPayable, 0).toFixed(2)
+              ),
+              commissionReceivable: Number(
+                scopedPlots.reduce((sum, p) => sum + p.commissionReceivable, 0).toFixed(2)
               ),
               collectionRate:
                 totalExpected > 0
@@ -1691,6 +1736,7 @@ export async function getWorkspacePayload(
         name: resolvedAgency.name,
         displayName: resolvedAgency.displayName || "Ambua Nest Realty",
         defaultCommissionRate: resolvedAgency.defaultCommissionRate,
+        terms: agencyTerms(resolvedAgency),
         currency: resolvedAgency.currency,
         phone: resolvedAgency.phone,
         secondaryPhone: resolvedAgency.secondaryPhone || "",

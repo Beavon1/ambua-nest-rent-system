@@ -17,6 +17,8 @@ import {
   getCurrentPeriod,
   toWhatsAppPhone,
 } from "./format";
+import { tenantPayTo } from "./pay-to";
+import { ordinal } from "./plot-terms";
 import { logAuditEntry } from "./whatsapp-receipt";
 import type { ViewRole, WorkspacePayload } from "./types";
 
@@ -332,7 +334,7 @@ function buildRuleBasedReply(
       privacyBlocked: probingPrivate,
       reply: probingPrivate
         ? `🔒 *Privacy Protection — ${brand}*\n\nYour phone number is not verified on any active tenancy, caretaker, or landlord account. For strict privacy, rent balances, receipts, and unit records can only be shared with verified phone numbers.\n\nPlease contact our office at *${ws.agency.phone}* to verify your number.`
-        : `Hello! Welcome to *${brand}* (${ws.agency.address}).\n\n• Official M-Pesa Paybill: *${ws.agency.paybillNumber}*\n• Office Contact: *${ws.agency.phone}*\n• Rent Due Policy: Latest *10th of each month at 5:00 PM*\n\nIf you are an existing tenant, caretaker, or landlord, please message us from your registered phone number to access your account details.`,
+        : `Hello! Welcome to *${brand}* (${ws.agency.address}).\n\n• Official M-Pesa Paybill: *${ws.agency.paybillNumber}*\n• Office Contact: *${ws.agency.phone}*\n• Rent is due on the *${ordinal(ws.agency.terms.rentDueDay)} of each month* unless your plot has its own date\n\nIf you are an existing tenant, caretaker, or landlord, please message us from your registered phone number to access your account details.`,
     };
   }
 
@@ -379,7 +381,7 @@ function buildRuleBasedReply(
           intent: "tenant_receipt_status",
           handoffRequired: false,
           privacyBlocked: false,
-          reply: `Hello *${tenant.fullName}* (*${tenant.plotName} — Unit ${tenant.unitNumber}*):\n\nNo payment is recorded yet for *${periodLabel}*.\n• Expected Rent: *${formatKES(tenant.expectedForPeriod, cur)}*\n• Pay via M-Pesa Paybill *${ws.agency.paybillNumber}*, Account *${ws.agency.accountPrefix}-${tenant.unitNumber}* (due latest 10th at 5:00 PM).`,
+          reply: `Hello *${tenant.fullName}* (*${tenant.plotName} — Unit ${tenant.unitNumber}*):\n\nNo payment is recorded yet for *${periodLabel}*.\n• Expected Rent: *${formatKES(tenant.expectedForPeriod, cur)}*\n• Pay to *${tenantPayTo(tenant, ws.agency)}*, Account *${ws.agency.accountPrefix}-${tenant.unitNumber}* (due ${formatShortDate(tenant.rentDueDate)}).`,
         };
       }
       return {
@@ -395,7 +397,7 @@ function buildRuleBasedReply(
         intent: "tenant_payment_policy",
         handoffRequired: false,
         privacyBlocked: false,
-        reply: `💳 *Payment & Policy Info — ${tenant.plotName} (Unit ${tenant.unitNumber})*\n• M-Pesa Paybill: *${ws.agency.paybillNumber}*\n• Account Number: *${ws.agency.accountPrefix}-${tenant.unitNumber}*\n• Rent Due Date: Latest *10th of every month at 5:00 PM*\n• Lockout Policy: If locked for arrears, unlocking requires clearing *all arrears in full + KES 1,000 lockout penalty*.\n• Your Balance (${periodLabel}): *${formatKES(Math.max(0, tenant.balanceForPeriod), cur)}*${tenant.lockoutActive ? ` (includes KES ${tenant.lockoutPenaltyDue} lockout penalty)` : ""}`,
+        reply: `💳 *Payment & Policy Info — ${tenant.plotName} (Unit ${tenant.unitNumber})*\n• Pay to: *${tenantPayTo(tenant, ws.agency)}*\n• Account Number: *${ws.agency.accountPrefix}-${tenant.unitNumber}*\n• Rent Due Date: *${ordinal(tenant.rentDueDay)} of every month* (${formatShortDate(tenant.rentDueDate)})\n• Lockout Policy: If locked for arrears, unlocking requires clearing *all arrears in full + KES 1,000 lockout penalty*.\n• Your Balance (${periodLabel}): *${formatKES(Math.max(0, tenant.balanceForPeriod), cur)}*${tenant.lockoutActive ? ` (includes KES ${tenant.lockoutPenaltyDue} lockout penalty)` : ""}`,
       };
     }
 
@@ -533,7 +535,7 @@ function buildRuleBasedReply(
     const perPlotLines = ws.plots
       .map(
         (p) =>
-          `• *${p.name}*: Collected ${formatKES(p.collectedRent, cur)} / ${formatKES(p.expectedRent, cur)} (${p.collectionRate}%) · Net: *${formatKESDecimal(p.netLandlordPayable, cur)}*`
+          `• *${p.name}*: Collected ${formatKES(p.collectedRent, cur)} / ${formatKES(p.expectedRent, cur)} (${p.collectionRate}%) · ${p.commissionReceivable > 0 ? `Commission due to agency: *${formatKESDecimal(p.commissionReceivable, cur)}*` : `Net: *${formatKESDecimal(p.netLandlordPayable, cur)}*`}`
       )
       .join("\n");
 
@@ -557,7 +559,7 @@ function buildRuleBasedReply(
     .slice(0, 6)
     .map(
       (l) =>
-        `• *${l.landlordName}* (${l.plotCount} plots): Collected ${formatKES(l.collectedRent, cur)} / ${formatKES(l.expectedRent, cur)} · Net: ${formatKESDecimal(l.netLandlordPayable, cur)}`
+        `• *${l.landlordName}* (${l.plotCount} plots): Collected ${formatKES(l.collectedRent, cur)} / ${formatKES(l.expectedRent, cur)} · Net: ${formatKESDecimal(l.netLandlordPayable, cur)}${l.commissionReceivable > 0 ? ` · Owes commission: ${formatKESDecimal(l.commissionReceivable, cur)}` : ""}`
     )
     .join("\n");
 
@@ -613,6 +615,10 @@ async function tryOpenAiScopedReply(
         identity.role === "admin" || identity.role === "landlord"
           ? p.netLandlordPayable
           : undefined,
+      commissionDueToAgency:
+        identity.role === "admin" || identity.role === "landlord"
+          ? p.commissionReceivable
+          : undefined,
     })),
     tenants: ws.tenants.slice(0, 25).map((t) => ({
       plotName: t.plotName,
@@ -622,16 +628,18 @@ async function tryOpenAiScopedReply(
       monthlyRent: t.monthlyRent,
       paidForPeriod: t.paidForPeriod,
       balanceForPeriod: t.balanceForPeriod,
+      rentDueDate: t.rentDueDate,
+      payRentTo: tenantPayTo(t, ws.agency),
       status: t.status,
       lockoutActive: t.lockoutActive,
       lastMpesaCode: t.lastMpesaCode,
     })),
     policies: {
-      rentDue: "Latest 10th day of every month at 5:00 PM",
+      rentDue: `${ordinal(ws.agency.terms.rentDueDay)} of every month by default; each tenant row has its own rentDueDate`,
       lockoutPenalty: "KES 1,000 + full outstanding arrears before unlocking",
       tenancyAgreementFee: "KES 1,000",
       vacateNotice: "30 days formal written notice",
-      automatedReminders: "Last day of month, 5th, and 10th until paid",
+      automatedReminders: "Before and after the due date until paid",
     },
   };
 

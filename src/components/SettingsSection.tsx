@@ -30,6 +30,7 @@ import {
   formatShortDate,
   getTodayISO,
 } from "@/lib/format";
+import { commissionBasis, ordinal } from "@/lib/plot-terms";
 
 interface SettingsSectionProps {
   agency: Agency;
@@ -183,7 +184,6 @@ function SettingsSectionInner({
       await onSaveAgency({
         name: form.name.trim(),
         displayName: form.displayName.trim(),
-        defaultCommissionRate: Number(form.defaultCommissionRate) || 5,
         currency: form.currency.trim() || "KES",
         phone: form.phone.trim(),
         secondaryPhone: form.secondaryPhone.trim(),
@@ -915,7 +915,7 @@ function SettingsSectionInner({
             </h3>
             <p className="text-xs text-slate-500">
               Configure agency details, Display Name (&ldquo;Eldoret House
-              Finder&rdquo;), commission rate (5%–6%), paybill notes, and
+              Finder&rdquo;), paybill notes, and
               Receipt Thank You Note
             </p>
           </div>
@@ -949,36 +949,13 @@ function SettingsSectionInner({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Default Management Commission (%)
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                step="0.1"
-                min="0"
-                max="100"
-                value={form.defaultCommissionRate}
-                onChange={(e) =>
-                  updateField("defaultCommissionRate", Number(e.target.value))
-                }
-                className="font-numeric w-24 rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
-              />
-              {[5, 5.5, 6].map((rate) => (
-                <button
-                  key={rate}
-                  type="button"
-                  onClick={() => updateField("defaultCommissionRate", rate)}
-                  className={`font-numeric rounded-lg px-2.5 py-2 text-xs font-bold transition ${
-                    Number(form.defaultCommissionRate) === rate
-                      ? "bg-forest text-white"
-                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                  }`}
-                >
-                  {rate}%
-                </button>
-              ))}
-            </div>
+            <p className="mb-1 text-xs font-semibold text-slate-700">Commission, due dates and settlement</p>
+            <a
+              href="/settings/payments#commission"
+              className="block rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-accent hover:bg-group"
+            >
+              {commissionBasis(agency.terms)}, rent due on the {ordinal(agency.terms.rentDueDay)}. Change
+            </a>
           </div>
 
           <div>

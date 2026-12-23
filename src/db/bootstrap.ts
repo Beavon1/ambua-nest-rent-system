@@ -18,7 +18,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-24.3";
+export const BOOTSTRAP_VERSION = "2026-12-25.1";
 
 export interface BootstrapStatus {
   version: string;
@@ -3341,6 +3341,68 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
       `CREATE UNIQUE INDEX IF NOT EXISTS uq_rent_ladder_step ON rent_ladder_events(agency_id, tenant_id, billing_period, step)`,
     ];
     for (const statement of v2Ddl) await client.query(statement);
+
+    // Migration 0014 — commission types, due days, settlement windows. Each
+    // backfill runs once: it only touches rows whose new column is still NULL.
+    const termsDdl: string[] = [
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS commission_type_default TEXT NOT NULL DEFAULT 'percent'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS default_commission_flat DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS rent_grace_days_default INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS settlement_start_day_default INTEGER NOT NULL DEFAULT 15`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS settlement_end_day_default INTEGER NOT NULL DEFAULT 15`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS settlement_month_offset_default INTEGER NOT NULL DEFAULT 1`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS rent_due_day_default INTEGER`,
+      `UPDATE agencies SET rent_due_day_default = COALESCE((
+  SELECT r.rent_due_day FROM reminder_schedules r WHERE r.agency_id = agencies.id LIMIT 1
+), 5) WHERE rent_due_day_default IS NULL`,
+      `ALTER TABLE agencies ALTER COLUMN rent_due_day_default SET DEFAULT 5`,
+      `ALTER TABLE agencies ALTER COLUMN rent_due_day_default SET NOT NULL`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS commission_flat DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS rent_due_day INTEGER`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS rent_grace_days INTEGER`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS settlement_start_day INTEGER`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS settlement_end_day INTEGER`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS settlement_month_offset INTEGER`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS commission_type TEXT`,
+      `UPDATE plots SET
+  settlement_start_day = CASE WHEN plots.payout_day <> 15 THEN plots.payout_day END,
+  settlement_end_day = CASE WHEN plots.payout_day <> 15 THEN plots.payout_day END,
+  commission_type = CASE WHEN plots.commission_rate = a.default_commission_rate THEN '' ELSE 'percent' END
+FROM agencies a WHERE a.id = plots.agency_id AND plots.commission_type IS NULL`,
+      `ALTER TABLE plots ALTER COLUMN commission_type SET DEFAULT ''`,
+      `ALTER TABLE plots ALTER COLUMN commission_type SET NOT NULL`,
+      `ALTER TABLE landlord_payout_batches ADD COLUMN IF NOT EXISTS commission_type TEXT NOT NULL DEFAULT 'percent'`,
+      `ALTER TABLE landlord_payout_batches ADD COLUMN IF NOT EXISTS commission_flat DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE landlord_payout_batches ADD COLUMN IF NOT EXISTS settlement_end_date TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE landlord_payout_batches ADD COLUMN IF NOT EXISTS settled_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE landlord_payout_batches ADD COLUMN IF NOT EXISTS amount_due_to_agency DOUBLE PRECISION`,
+      `UPDATE landlord_payout_batches SET
+  amount_due_to_agency = CASE WHEN collection_mode = 'direct_to_landlord' THEN commission_amount + expenses_amount ELSE 0 END,
+  net_landlord_payable = CASE WHEN collection_mode = 'direct_to_landlord' THEN 0 ELSE net_landlord_payable END,
+  settled_amount = CASE WHEN status <> 'paid' THEN 0
+    WHEN collection_mode = 'direct_to_landlord' THEN commission_amount + expenses_amount
+    ELSE net_landlord_payable END,
+  settlement_end_date = payout_due_date
+WHERE amount_due_to_agency IS NULL`,
+      `ALTER TABLE landlord_payout_batches ALTER COLUMN amount_due_to_agency SET DEFAULT 0`,
+      `ALTER TABLE landlord_payout_batches ALTER COLUMN amount_due_to_agency SET NOT NULL`,
+      `CREATE TABLE IF NOT EXISTS settlement_payments (
+  id TEXT PRIMARY KEY,
+  agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+  batch_id TEXT NOT NULL REFERENCES landlord_payout_batches(id) ON DELETE CASCADE,
+  amount DOUBLE PRECISION NOT NULL,
+  reference_code TEXT NOT NULL,
+  rail TEXT NOT NULL DEFAULT '',
+  paid_date TEXT NOT NULL,
+  recorded_by_name TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_settlement_payment_ref ON settlement_payments(batch_id, reference_code)`,
+      `ALTER TABLE landlord_agreements ADD COLUMN IF NOT EXISTS management_fee_flat DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE landlord_agreements ADD COLUMN IF NOT EXISTS collection_mode TEXT NOT NULL DEFAULT 'agency_collected_remit'`,
+      `ALTER TABLE landlord_agreements ADD COLUMN IF NOT EXISTS settlement_label TEXT NOT NULL DEFAULT ''`,
+    ];
+    for (const statement of termsDdl) await client.query(statement);
 
     // Record which bootstrap build completed. Never fatal: the marker is a
     // diagnostic, not a functional dependency.

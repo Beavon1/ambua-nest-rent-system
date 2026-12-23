@@ -21,6 +21,8 @@ import {
   resolveActorContext,
   requireActorScope,
 } from "@/lib/rbac";
+import { payToLabel } from "@/lib/pay-to";
+import { ordinal, resolvePlotTerms } from "@/lib/plot-terms";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 
 export const dynamic = "force-dynamic";
@@ -32,7 +34,7 @@ const createAgreementSchema = z.object({
   endDate: z.string().trim().optional().default(""),
   monthlyRent: z.coerce.number().min(0),
   depositAmount: z.coerce.number().min(0).optional().default(0),
-  rentDueDay: z.coerce.number().int().min(1).max(31).optional().default(10),
+  rentDueDay: z.coerce.number().int().min(1).max(31).optional(),
   rentDueTime: z.string().trim().max(30).optional().default("5:00 PM"),
   lockoutPenalty: z.coerce.number().min(0).optional().default(1000),
   agreementFee: z.coerce.number().min(0).optional().default(1000),
@@ -140,6 +142,7 @@ export async function POST(request: NextRequest) {
             .limit(1)
         : await db.select().from(agencies).limit(1);
 
+      const rentDueDay = parsed.data.rentDueDay ?? resolvePlotTerms(plot, agency).rentDueDay;
       const hasCaretaker = Boolean(plot?.caretakerName?.trim());
       const startDate = parsed.data.startDate || getTodayISO();
       const agreementDate = parsed.data.agreementDate || getTodayISO();
@@ -178,7 +181,8 @@ export async function POST(request: NextRequest) {
           endDate: parsed.data.endDate,
           monthlyRent: parsed.data.monthlyRent,
           depositAmount: parsed.data.depositAmount,
-          rentDueDay: parsed.data.rentDueDay,
+          rentDueDay,
+          payTo: agency ? payToLabel(agency, plot) : "",
           rentDueTime: parsed.data.rentDueTime,
           lockoutPenalty: parsed.data.lockoutPenalty,
           agreementFee: parsed.data.agreementFee,
@@ -211,7 +215,7 @@ export async function POST(request: NextRequest) {
           endDate: parsed.data.endDate,
           monthlyRent: parsed.data.monthlyRent,
           depositAmount: parsed.data.depositAmount,
-          rentDueDay: parsed.data.rentDueDay,
+          rentDueDay,
           rentDueTime: parsed.data.rentDueTime,
           lockoutPenalty: parsed.data.lockoutPenalty,
           agreementFee: parsed.data.agreementFee,
@@ -240,7 +244,7 @@ export async function POST(request: NextRequest) {
           category: "agreement",
           title: `New Tenancy Agreement — ${plot.name} (${tenant.unitNumber})`,
           message: hasCaretaker
-            ? `Agreement drafted for ${tenant.fullName} (Due ${parsed.data.rentDueDay}th ${parsed.data.rentDueTime}, KES ${parsed.data.agreementFee} fee). Caretaker approval required first.`
+            ? `Agreement drafted for ${tenant.fullName} (due on the ${ordinal(rentDueDay)}, ${parsed.data.rentDueTime}, KES ${parsed.data.agreementFee} fee). Caretaker approval required first.`
             : `Agreement drafted for ${tenant.fullName}. Ready for Agent official stamp.`,
           relatedId: created.id,
         });

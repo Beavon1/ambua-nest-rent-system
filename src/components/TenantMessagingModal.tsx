@@ -14,6 +14,7 @@ import {
   Clock,
   Trash2,
 } from "lucide-react";
+import { tenantPayTo } from "@/lib/pay-to";
 import type {
   Agency,
   PaymentItem,
@@ -85,7 +86,7 @@ function TenantMessagingModalInner({
 
   const buildTemplate = (
     mode: ComposerTab,
-    cycle: "11th" | "5th" | "overdue"
+    cycle: "upcoming" | "overdue"
   ): { subject: string; body: string } => {
     const periodLabel = formatPeriodLabel(billingPeriod);
     const brandSignature = agency.displayName
@@ -95,12 +96,9 @@ function TenantMessagingModalInner({
     const dueAmount = balance > 0 ? balance : tenant.monthlyRent;
 
     if (mode === "reminder") {
+      const due = formatShortDate(tenant.rentDueDate);
       const cyclePhrase =
-        cycle === "11th"
-          ? "as we approach the 10th/11th of the month rent collection cycle"
-          : cycle === "5th"
-          ? "ahead of the 5th of the month due date"
-          : "regarding your overdue rent balance";
+        cycle === "upcoming" ? `that rent is due on ${due}` : `about your overdue rent, which was due on ${due},`;
 
       return {
         subject: `Rent Reminder — ${periodLabel} (Unit ${tenant.unitNumber})`,
@@ -108,7 +106,7 @@ function TenantMessagingModalInner({
           tenant.paidForPeriod > 0
             ? ` (Paid so far: ${formatKES(tenant.paidForPeriod, agency.currency)})`
             : ""
-        }\n\nKindly settle via M-Pesa Paybill ${agency.paybillNumber} (Account: ${agency.accountPrefix}-${tenant.unitNumber}) and share your confirmation code. Thank you!\nTel: ${agency.phone}`,
+        }\n\nKindly pay to ${tenantPayTo(tenant, agency)} (Account: ${agency.accountPrefix}-${tenant.unitNumber}) and share your confirmation code. Thank you!\nTel: ${agency.phone}`,
       };
     }
 
@@ -131,13 +129,13 @@ function TenantMessagingModalInner({
     };
   };
 
-  const initialCycle: "11th" | "5th" | "overdue" =
-    tenant.paymentStatus === "arrears" ? "overdue" : "11th";
+  const initialCycle: "upcoming" | "overdue" =
+    tenant.paymentStatus === "arrears" || tenant.paymentStatus === "partial" ? "overdue" : "upcoming";
   const initialTemplate = buildTemplate(initialMode, initialCycle);
 
   const [tab, setTab] = useState<ComposerTab>(initialMode);
   const [dueCycleNote, setDueCycleNote] = useState<
-    "11th" | "5th" | "overdue"
+    "upcoming" | "overdue"
   >(initialCycle);
   const [messageBody, setMessageBody] = useState(initialTemplate.body);
   const [subject, setSubject] = useState(initialTemplate.subject);
@@ -151,7 +149,7 @@ function TenantMessagingModalInner({
     setMessageBody(tpl.body);
   };
 
-  const switchCycle = (nextCycle: "11th" | "5th" | "overdue") => {
+  const switchCycle = (nextCycle: "upcoming" | "overdue") => {
     setDueCycleNote(nextCycle);
     const tpl = buildTemplate("reminder", nextCycle);
     setSubject(tpl.subject);
@@ -309,13 +307,12 @@ function TenantMessagingModalInner({
           {tab === "reminder" && (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] font-semibold text-slate-500">
-                Cycle Tone:
+                Reminder type:
               </span>
               {(
                 [
-                  { id: "11th", label: "11th Cycle Reminder" },
-                  { id: "5th", label: "5th Due Reminder" },
-                  { id: "overdue", label: "Overdue Balance Notice" },
+                  { id: "upcoming", label: `Due ${formatShortDate(tenant.rentDueDate)}` },
+                  { id: "overdue", label: "Overdue notice" },
                 ] as const
               ).map((opt) => (
                 <button

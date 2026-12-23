@@ -23,6 +23,8 @@ import type {
   StampPosition,
 } from "@/lib/types";
 
+import { AGENCY_TERMS_KEYS, PLOT_TERMS_KEYS } from "@/lib/plot-terms-input";
+
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
@@ -151,6 +153,9 @@ export async function GET(request: NextRequest) {
           name: agencyRow.name,
           displayName: agencyRow.displayName,
           defaultCommissionRate: agencyRow.defaultCommissionRate,
+          terms: matchedAgency
+            ? Object.fromEntries(AGENCY_TERMS_KEYS.map((key) => [key, matchedAgency[key]]))
+            : undefined,
           currency: agencyRow.currency,
           phone: agencyRow.phone,
           secondaryPhone: agencyRow.secondaryPhone,
@@ -188,6 +193,7 @@ export async function GET(request: NextRequest) {
           caretakerName: p.caretakerName,
           caretakerPhone: p.caretakerPhone,
           commissionRate: p.commissionRate,
+          terms: Object.fromEntries(PLOT_TERMS_KEYS.map((key) => [key, p[key]])),
           totalUnits: p.totalUnits,
           notes: p.notes,
         })),

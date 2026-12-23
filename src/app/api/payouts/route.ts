@@ -11,20 +11,86 @@ import {
   resolveActorContext,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
-import { staffCan } from "@/lib/staff";
+import { isFieldAgent, staffCan } from "@/lib/staff";
 import {
+  amountToSettle,
   approvePayoutBatch,
-  commissionSettlementForPlot,
-  listPayoutBatches,
-  markPayoutPaid,
-  payoutTotals,
-  plotCollectionSnapshot,
+  buildSettlements,
   plotsMissingBatch,
+  recordSettlementPayment,
+  settlementTotals,
   upsertPayoutBatch,
+  type PlotCollectionSnapshot,
 } from "@/lib/collection-modes";
-import { formatPeriodLabel, getCurrentPeriod } from "@/lib/format";
+import { depositsHeldForAgency } from "@/lib/deposits-held";
+import { formatPeriodLabel, getCurrentPeriod, shiftPeriod } from "@/lib/format";
+import { commissionLabel, settlementDaysLabel, type SettlementFlag } from "@/lib/plot-terms";
 
 export const dynamic = "force-dynamic";
+
+/** Unsettled months this far back stay on the board. */
+const LOOK_BACK_MONTHS = 3;
+
+export interface SettlementRow {
+  plotId: string;
+  plotName: string;
+  landlordName: string;
+  billingPeriod: string;
+  periodLabel: string;
+  collectionMode: string;
+  commissionLabel: string;
+  commissionAmount: number;
+  rentCollected: number;
+  dueDays: string;
+  windowStart: string;
+  windowEnd: string;
+  amount: number;
+  outstanding: number;
+  status: string;
+  flag: SettlementFlag;
+}
+
+function toRow(row: PlotCollectionSnapshot): SettlementRow {
+  return {
+    plotId: row.plotId,
+    plotName: row.plotName,
+    landlordName: row.landlordName,
+    billingPeriod: row.billingPeriod,
+    periodLabel: formatPeriodLabel(row.billingPeriod),
+    collectionMode: row.collectionMode,
+    commissionLabel: commissionLabel(row.payable),
+    commissionAmount: row.payable.commissionAmount,
+    rentCollected: row.payable.rentCollected,
+    dueDays: settlementDaysLabel(row.terms),
+    windowStart: row.windowStart,
+    windowEnd: row.windowEnd,
+    amount: row.amount,
+    outstanding: row.outstanding,
+    status: row.payoutStatus,
+    flag: row.flag,
+  };
+}
+
+/** The month on screen, earlier months still open, and what the agency holds. */
+async function settlementBoard(agencyId: string, period: string) {
+  const earlier = Array.from({ length: LOOK_BACK_MONTHS }, (_, i) => shiftPeriod(getCurrentPeriod(), -i - 1));
+  const months = Array.from(new Set([period, getCurrentPeriod(), ...earlier]));
+  const [all, deposits] = await Promise.all([
+    buildSettlements({ agencyId, periods: months }),
+    depositsHeldForAgency(agencyId),
+  ]);
+  const month = all.filter((row) => row.billingPeriod === period);
+  return {
+    rows: month.map(toRow),
+    /** Every month that is due or overdue today, oldest first. */
+    alerts: all
+      .filter((row) => row.flag === "due" || row.flag === "overdue")
+      .sort((a, b) => a.windowEnd.localeCompare(b.windowEnd))
+      .map(toRow),
+    totals: { ...settlementTotals(month), depositsHeld: deposits.agency },
+  };
+}
+export type SettlementBoardData = Awaited<ReturnType<typeof settlementBoard>>;
 
 /**
  * Landlord payouts (agency-collected) and commission settlements
@@ -42,8 +108,9 @@ const actionSchema = z.object({
   expensesAmount: z.coerce.number().min(0).optional(),
   referenceCode: z.string().trim().max(60).optional().default(""),
   payoutRail: z.enum(["paybill", "till", "bank", "cash"]).optional(),
-  payoutDestination: z.string().trim().max(60).optional().default(""),
-  /** Net the CEO saw when approving; a changed figure must be seen first. */
+  /** Amount remitted or received; the whole balance when omitted. */
+  amount: z.coerce.number().positive().max(1_000_000_000).optional(),
+  /** Amount the CEO saw when approving; a changed figure must be seen first. */
   expectedNet: z.coerce.number().optional(),
   paidDate: z.string().trim().max(10).optional(),
   reason: z.string().trim().max(300).optional().default(""),
@@ -63,20 +130,14 @@ export async function GET(request: NextRequest) {
     if (roleErr) return roleErr;
 
     const period = periodOf(request.nextUrl.searchParams.get("period"));
-    const batches = await withDatabaseReady(() =>
-      listPayoutBatches({ agencyId: actor.agencyId, billingPeriod: period })
-    );
-    const missing = await withDatabaseReady(() =>
-      plotsMissingBatch({ agencyId: actor.agencyId, billingPeriod: period })
-    );
+    if (isFieldAgent(actor)) return forbiddenResponse("Forbidden: settlements are for office staff.");
+    const board = await withDatabaseReady(() => settlementBoard(actor.agencyId, period));
 
     return Response.json(
       {
         period,
         periodLabel: formatPeriodLabel(period),
-        batches,
-        totals: payoutTotals(batches),
-        missingPlots: missing,
+        ...board,
         canApprove: staffCan(actor, "approve_records"),
         canBuild: staffCan(actor, "direct_write"),
       },
@@ -155,12 +216,12 @@ export async function POST(request: NextRequest) {
 
       if (data.action === "mark_paid") {
         const result = await withDatabaseReady(() =>
-          markPayoutPaid({
+          recordSettlementPayment({
             agencyId: actor.agencyId,
             batchId: data.batchId,
             referenceCode: data.referenceCode,
-            payoutRail: data.payoutRail,
-            payoutDestination: data.payoutDestination,
+            amount: data.amount,
+            rail: data.payoutRail,
             paidDate: data.paidDate,
             actorName: actor.actorName,
           })
@@ -186,11 +247,11 @@ export async function POST(request: NextRequest) {
           }
           if (
             data.expectedNet !== undefined &&
-            Math.abs(built.batch.netLandlordPayable - data.expectedNet) > 0.005
+            Math.abs(amountToSettle(built.batch) - data.expectedNet) > 0.005
           ) {
             return Response.json(
               {
-                error: "New payments or expenses changed this payout. Check the new figures, then approve.",
+                error: "New payments or expenses changed this statement. Check the new figures, then approve.",
                 code: "FIGURES_CHANGED",
               },
               { status: 409 }
@@ -220,62 +281,9 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const batches = await listPayoutBatches({ agencyId: actor.agencyId, billingPeriod: period });
-    return Response.json({
-      ok: true,
-      period,
-      batches,
-      totals: payoutTotals(batches),
-      missingPlots: await plotsMissingBatch({ agencyId: actor.agencyId, billingPeriod: period }),
-    });
+    return Response.json({ ok: true, period, ...(await settlementBoard(actor.agencyId, period)) });
   } catch (error) {
     console.error("[POST /api/payouts] Error:", error);
     return Response.json({ error: "Failed to update the payout batch" }, { status: 500 });
-  }
-}
-
-/**
- * GET /api/payouts/commission?plotId=&period= is handled here through the
- * `commission` action so the landlord prompt and the payout screen share one
- * implementation.
- */
-export async function PUT(request: NextRequest) {
-  try {
-    const body = await request.json().catch(() => null);
-    const actor = await resolveActorContext(request, body ?? undefined);
-    const authErr = requireActorScope(actor);
-    if (authErr) return authErr;
-    const roleErr = requireRoles(actor, ["admin"], "view commission settlements");
-    if (roleErr) return roleErr;
-
-    const parsed = z
-      .object({ plotId: z.string().trim().min(1), billingPeriod: z.string().trim().max(10).optional().default("") })
-      .safeParse(body ?? {});
-    if (!parsed.success) {
-      return Response.json({ error: "A plot is required.", code: "INVALID_INPUT" }, { status: 400 });
-    }
-
-    const [plot] = await db
-      .select({ id: plots.id })
-      .from(plots)
-      .where(and(eq(plots.id, parsed.data.plotId), eq(plots.agencyId, actor.agencyId)))
-      .limit(1);
-    if (!plot) return Response.json({ error: "Plot not found" }, { status: 404 });
-
-    const settlement = await commissionSettlementForPlot({
-      agencyId: actor.agencyId,
-      plotId: plot.id,
-      billingPeriod: periodOf(parsed.data.billingPeriod),
-    });
-    const snapshot = await plotCollectionSnapshot({
-      agencyId: actor.agencyId,
-      plotId: plot.id,
-      billingPeriod: periodOf(parsed.data.billingPeriod),
-    });
-
-    return Response.json({ ok: true, settlement, snapshot });
-  } catch (error) {
-    console.error("[PUT /api/payouts] Error:", error);
-    return Response.json({ error: "Failed to load the commission settlement" }, { status: 500 });
   }
 }

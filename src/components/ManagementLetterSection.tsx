@@ -21,6 +21,10 @@ import type {
   PlotSummary,
 } from "@/lib/types";
 import { buildManagementRequestLetter } from "@/lib/management-letter";
+import { commissionLabel, type PlotTerms } from "@/lib/plot-terms";
+
+/** Empty while the plot pays a flat fee. */
+const rateText = (terms: PlotTerms) => (terms.commissionType === "flat" ? "" : String(terms.commissionRate));
 import {
   buildWhatsAppLink,
   formatShortDate,
@@ -63,7 +67,7 @@ export function ManagementLetterSection({
       propertyName: plot?.name || "New Rental Property",
       propertyLocation: plot?.location || "Eldoret, Kenya",
       unitCount: plot?.totalUnits || 12,
-      commissionRate: plot?.commissionRate || agency.defaultCommissionRate || 5,
+      terms: plot?.terms ?? agency.terms,
     });
 
   const initialDraft = makeInitialLetter(firstPlot);
@@ -89,7 +93,7 @@ export function ManagementLetterSection({
     String(firstPlot?.totalUnits || 12)
   );
   const [commissionRate, setCommissionRate] = useState(
-    String(firstPlot?.commissionRate || agency.defaultCommissionRate || 5)
+    rateText(firstPlot?.terms ?? agency.terms)
   );
   const [customTerms, setCustomTerms] = useState("");
   const [letterSubject, setLetterSubject] = useState(initialDraft.subject);
@@ -108,6 +112,13 @@ export function ManagementLetterSection({
     };
   }, []);
 
+  /** The plot's own terms, with the percentage typed here when there is one. */
+  const termsFor = (plotId: string, rate: string): PlotTerms => {
+    const base = plots.find((p) => p.id === plotId)?.terms ?? agency.terms;
+    return rate.trim() === ""
+      ? base
+      : { ...base, commissionType: "percent", commissionRate: Number(rate), commissionFlat: 0 };
+  };
   const regenerateLetter = (overrides?: {
     lName?: string;
     lPhone?: string;
@@ -115,7 +126,8 @@ export function ManagementLetterSection({
     pName?: string;
     pLoc?: string;
     units?: number;
-    rate?: number;
+    rate?: string;
+    plotId?: string;
     terms?: string;
   }) => {
     const next = buildManagementRequestLetter({
@@ -132,7 +144,7 @@ export function ManagementLetterSection({
       propertyName: overrides?.pName ?? propertyName,
       propertyLocation: overrides?.pLoc ?? propertyLocation,
       unitCount: overrides?.units ?? (Number(unitCount) || 0),
-      commissionRate: overrides?.rate ?? (Number(commissionRate) || 5),
+      terms: termsFor(overrides?.plotId ?? selectedPlotId, overrides?.rate ?? commissionRate),
       customTerms: overrides?.terms ?? customTerms,
     });
     setLetterSubject(next.subject);
@@ -149,7 +161,7 @@ export function ManagementLetterSection({
       setPropertyName("");
       setPropertyLocation("Eldoret, Kenya");
       setUnitCount("10");
-      setCommissionRate(String(agency.defaultCommissionRate || 5));
+      setCommissionRate(rateText(agency.terms));
       setCustomTerms("");
       regenerateLetter({
         lName: "Prospective Landlord",
@@ -158,7 +170,8 @@ export function ManagementLetterSection({
         pName: "Rental Property",
         pLoc: "Eldoret, Kenya",
         units: 10,
-        rate: agency.defaultCommissionRate || 5,
+        rate: rateText(agency.terms),
+        plotId: nextPlotId,
         terms: "",
       });
       return;
@@ -171,14 +184,15 @@ export function ManagementLetterSection({
       setPropertyName(plot.name);
       setPropertyLocation(plot.location);
       setUnitCount(String(plot.totalUnits || plot.activeTenants || 10));
-      setCommissionRate(String(plot.commissionRate || 5));
+      setCommissionRate(rateText(plot.terms));
       regenerateLetter({
         lName: plot.landlordName,
         lPhone: plot.landlordPhone,
         pName: plot.name,
         pLoc: plot.location,
         units: plot.totalUnits || plot.activeTenants || 10,
-        rate: plot.commissionRate || 5,
+        rate: rateText(plot.terms),
+        plotId: nextPlotId,
       });
     }
   };
@@ -218,7 +232,7 @@ export function ManagementLetterSection({
         propertyName: propertyName.trim(),
         propertyLocation: propertyLocation.trim(),
         unitCount: Math.max(0, Math.round(Number(unitCount) || 0)),
-        commissionRate: Number(commissionRate) || 5,
+        commissionRate: Number(commissionRate) || 0,
         customTerms: customTerms.trim(),
         letterSubject: letterSubject.trim(),
         letterBody: letterBody.trim(),
@@ -372,7 +386,7 @@ export function ManagementLetterSection({
               {plots.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name} — {p.landlordName} ({p.totalUnits} units ·{" "}
-                  {p.commissionRate}%)
+                  {commissionLabel(p.terms)})
                 </option>
               ))}
             </select>
@@ -453,7 +467,7 @@ export function ManagementLetterSection({
             </div>
           </div>
 
-          {/* Commission Rate Selector (5% - 6% presets or custom) */}
+          {/* Commission: a percentage, or empty for the plot's own flat fee */}
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
               Proposed Management Commission (%)
@@ -474,7 +488,7 @@ export function ManagementLetterSection({
                   type="button"
                   onClick={() => {
                     setCommissionRate(String(rate));
-                    regenerateLetter({ rate });
+                    regenerateLetter({ rate: String(rate) });
                   }}
                   className={`font-numeric rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                     Number(commissionRate) === rate
@@ -634,7 +648,7 @@ export function ManagementLetterSection({
                     {propertyName || "Property Mandate"}
                   </p>
                   <p className="num text-[11px] text-emerald-800">
-                    Proposed Fee: {commissionRate || 5}% · {unitCount || 0} units
+                    Proposed Fee: {commissionLabel(termsFor(selectedPlotId, commissionRate))} · {unitCount || 0} units
                   </p>
                   <p className="text-[11px] text-slate-500">
                     Date: {formatShortDate(getTodayISO())}
@@ -707,7 +721,7 @@ export function ManagementLetterSection({
                       {ltr.landlordName}
                     </span>
                     <span className="font-numeric text-slate-500">
-                      · {ltr.unitCount} units · {ltr.commissionRate}% fee
+                      · {ltr.unitCount} units · {ltr.commissionRate > 0 ? `${ltr.commissionRate}% fee` : "flat fee"}
                     </span>
                     <span
                       className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${

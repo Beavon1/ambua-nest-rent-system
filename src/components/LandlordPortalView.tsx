@@ -483,12 +483,13 @@ export function LandlordPortalView({
                         )}
                       </div>
                       <p className="text-xs text-slate-600">
-                        Remitted{" "}
+                        {rem.netRemitted > 0 ? "Remitted" : "Settled"}{" "}
                         <strong>{formatShortDate(rem.remittanceDate)}</strong>{" "}
-                        via <strong>{rem.paymentMethod}</strong> · Net Sent:{" "}
+                        via <strong>{rem.paymentMethod}</strong> ·{" "}
+                        {rem.netRemitted > 0 ? "Net sent" : "Commission paid to agency"}:{" "}
                         <span className="font-numeric font-extrabold text-emerald-800">
                           {formatKESDecimal(
-                            rem.netRemitted,
+                            rem.netRemitted > 0 ? rem.netRemitted : rem.commissionAmount,
                             workspace.agency.currency
                           )}
                         </span>

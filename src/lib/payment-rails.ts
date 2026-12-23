@@ -265,7 +265,9 @@ export function describeRails(rails: ReceivingRail[]): string[] {
         return `Bank: ${rail.bankName || "Bank"}${code} · A/C ${rail.bankAccountNumber}${name}`;
       }
       default:
-        return "Cash at the office (receipt issued on the spot)";
+        return rail.label === "Ask the landlord how to pay"
+          ? rail.label
+          : "Cash at the office (receipt issued on the spot)";
     }
   });
 }
@@ -284,9 +286,38 @@ export function resolvePlotRail(input: {
     receivingBankCode?: string | null;
     receivingBankAccount?: string | null;
     receivingAccountRef?: string | null;
+    collectionMode?: string | null;
+    landlordPaybill?: string | null;
+    landlordTill?: string | null;
+    landlordBankName?: string | null;
+    landlordBankCode?: string | null;
+    landlordBankAccount?: string | null;
   } | null;
 }): ReceivingRail {
   const { rails, plot } = input;
+  const direct = (plot?.collectionMode || rails.collectionModeDefault) === "direct_to_landlord";
+  if (plot && direct) {
+    // Tenants pay the landlord: only the landlord's own numbers may be shown,
+    // and an agency M-Pesa prompt can never be sent for them.
+    const till = (plot.landlordTill || plot.receivingTill || "").trim();
+    const paybill = (plot.landlordPaybill || plot.receivingPaybill || "").trim();
+    const account = (plot.landlordBankAccount || plot.receivingBankAccount || "").trim();
+    const rail: ReceivingMode = till ? "till" : paybill ? "paybill" : account ? "bank" : "cash";
+    return {
+      rail,
+      label: rail === "cash" ? "Ask the landlord how to pay" : "Landlord's account",
+      businessNo: till || paybill,
+      accountNo: "",
+      accountRefRule: (plot.receivingAccountRef ?? "").trim(),
+      bankName: rail === "bank" ? (plot.landlordBankName || plot.receivingBankName || "").trim() : "",
+      bankCode: rail === "bank" ? (plot.landlordBankCode || plot.receivingBankCode || "").trim() : "",
+      bankAccountName: "",
+      bankAccountNumber: rail === "bank" ? account : "",
+      isDefault: true,
+      stkCapable: false,
+      source: "legacy",
+    };
+  }
   const mode = plot?.receivingMode && isReceivingMode(plot.receivingMode)
     ? plot.receivingMode
     : rails.receivingDefault;

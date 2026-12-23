@@ -3,7 +3,8 @@ import type {
   ReminderScheduleItem,
   TenantLedgerItem,
 } from "./types";
-import { formatKES, formatPeriodLabel } from "./format";
+import { formatKES, formatPeriodLabel, formatShortDate } from "./format";
+import { tenantPayTo } from "./pay-to";
 
 export type ReminderSlot = "last_day" | "day_5" | "day_10";
 
@@ -91,6 +92,7 @@ export function renderReminderBody(
   const brand = agency.displayName
     ? `${agency.name} (${agency.displayName})`
     : agency.name;
+  const payTo = tenantPayTo(tenant, agency);
   const account = `${agency.accountPrefix}-${tenant.unitNumber}`;
 
   return template
@@ -100,7 +102,11 @@ export function renderReminderBody(
     .replace(/\{\{plotName\}\}/g, tenant.plotName)
     .replace(/\{\{unit\}\}/g, tenant.unitNumber)
     .replace(/\{\{amountDue\}\}/g, amountDue)
-    .replace(/\{\{paybill\}\}/g, agency.paybillNumber)
+    .replace(/\{\{dueDate\}\}/g, formatShortDate(tenant.rentDueDate))
+    // The plot decides where rent is paid, so "Paybill {{paybill}}" as a whole
+    // becomes that plot's Till, Paybill or bank account.
+    .replace(/(M-Pesa )?Paybill \{\{paybill\}\}/gi, payTo)
+    .replace(/\{\{paybill\}\}/g, payTo.replace(/^(Till|Paybill) /, ""))
     .replace(/\{\{account\}\}/g, account)
     .replace(/\{\{phone\}\}/g, agency.phone);
 }

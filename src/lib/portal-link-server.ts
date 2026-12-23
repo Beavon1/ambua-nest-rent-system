@@ -8,6 +8,7 @@
 import { buildTotalPayable, type TotalPayable } from "./total-payable";
 import { waterBillDetails } from "./water-readings";
 import { effectivePowerMode, isPrepaidPowerMode } from "./utility-billing";
+import { effectiveWaterEntryMode } from "./water-billing";
 import { withNetWater } from "./water-balance";
 import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
@@ -236,6 +237,14 @@ export interface PortalRosterEntry {
   currentWaterBill: number;
   waterArrears: number;
   waterDue: number;
+  /** Water overpayment held as credit (tenant view). */
+  waterCredit?: number;
+  /** Signed water balance: waterDue − credit (tenant view). */
+  waterBalance?: number;
+  /** Effective water ENTRY mode: 'direct' | 'metered' (tenant view). */
+  waterBillingMode?: string;
+  /** Signed rent-only balance for the period (tenant view). */
+  rentBalance?: number;
   /** Itemised total, on the tenant's own link only. */
   payable?: TotalPayable;
   /** Only present for landlord links. */
@@ -690,6 +699,13 @@ export async function buildPortalPayload(
             ? toNumber(tenant.currentPowerBill) + toNumber(tenant.powerArrears)
             : 0,
         });
+        entry.waterCredit = paysWater ? tenant.waterCredit : 0;
+        entry.waterBalance = entry.payable.waterBalance;
+        entry.rentBalance = entry.payable.rentBalance;
+        entry.waterBillingMode =
+          tenant.waterCurrentMode === "metered" || tenant.waterCurrentMode === "direct"
+            ? tenant.waterCurrentMode
+            : effectiveWaterEntryMode(plot.waterBillingMode, tenant.waterBillingModeOverride);
       }
       return entry;
     });

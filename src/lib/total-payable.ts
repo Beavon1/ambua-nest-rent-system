@@ -24,6 +24,16 @@ export interface TotalPayable {
   lines: PayableLine[];
   /** Negative when the tenant is in credit. */
   total: number;
+  /**
+   * Signed rent-only balance: rent + brought-forward arrears + penalty −
+   * rent paid for the period (negative = rent credit). Shown separately
+   * from water so the tenant never has to unpick one combined figure.
+   */
+  rentBalance: number;
+  /** Signed water-only balance: water billed − water credit (negative = credit). */
+  waterBalance: number;
+  /** Water overpayment held against the next bill. */
+  waterCredit: number;
 }
 
 const qty = (value: number) => value.toLocaleString("en-KE", { maximumFractionDigits: 3 });
@@ -73,5 +83,22 @@ export function buildTotalPayable(input: {
   if (input.rentPaid > 0) {
     lines.push({ key: "paid", label: "Rent paid for this month", amount: -input.rentPaid });
   }
-  return { lines, total: roundMoney(lines.reduce((sum, line) => sum + line.amount, 0)) };
+  const rentBalance = roundMoney(
+    input.monthlyRent +
+      Math.max(0, input.arrearsBroughtForward) +
+      Math.max(0, input.lockoutPenalty) -
+      Math.max(0, input.rentPaid)
+  );
+  const waterBalance = roundMoney(
+    Math.max(0, input.waterCurrent) +
+      Math.max(0, input.waterArrears) -
+      Math.max(0, input.waterCredit)
+  );
+  return {
+    lines,
+    total: roundMoney(lines.reduce((sum, line) => sum + line.amount, 0)),
+    rentBalance,
+    waterBalance,
+    waterCredit: Math.max(0, roundMoney(input.waterCredit)),
+  };
 }

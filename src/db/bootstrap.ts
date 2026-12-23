@@ -18,7 +18,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-25.1";
+export const BOOTSTRAP_VERSION = "2026-12-25.2";
 
 export interface BootstrapStatus {
   version: string;
@@ -3403,6 +3403,37 @@ WHERE amount_due_to_agency IS NULL`,
       `ALTER TABLE landlord_agreements ADD COLUMN IF NOT EXISTS settlement_label TEXT NOT NULL DEFAULT ''`,
     ];
     for (const statement of termsDdl) await client.query(statement);
+
+    // Migration 0015 — dual water billing entry modes: Direct Amount/Arrears
+    // (the default capture screen) vs the optional Meter Reading calculator.
+    // Orthogonal to water_mode (shared master vs individual submeter); a
+    // unit may override per tenant, and the open bill stamps the mode that
+    // produced it. Idempotent backfills mirror drizzle/0015 exactly.
+    const waterDualModeDdl: string[] = [
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS water_billing_mode TEXT NOT NULL DEFAULT 'direct'`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_billing_mode_override TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_current_mode TEXT NOT NULL DEFAULT ''`,
+      `UPDATE plots SET water_billing_mode = 'metered'
+  WHERE water_mode = 'individual_submeter'
+    AND water_billing_mode = 'direct'
+    AND EXISTS (
+      SELECT 1 FROM utility_unit_bills b
+      WHERE b.plot_id = plots.id AND b.kind = 'water'
+        AND b.curr_reading IS NOT NULL
+    )`,
+      `UPDATE tenants t SET water_current_mode = CASE
+    WHEN b.mode = 'shared_master_meter' THEN 'shared'
+    WHEN b.curr_reading IS NOT NULL THEN 'metered'
+    ELSE 'direct'
+  END
+  FROM utility_unit_bills b
+  WHERE b.tenant_id = t.id AND b.kind = 'water'
+    AND b.billing_period = t.water_billing_month
+    AND t.water_current_mode = ''`,
+      `CREATE INDEX IF NOT EXISTS idx_plots_water_billing_mode ON plots(water_billing_mode)`,
+      `CREATE INDEX IF NOT EXISTS idx_tenants_water_current_mode ON tenants(water_current_mode)`,
+    ];
+    for (const statement of waterDualModeDdl) await client.query(statement);
 
     // Record which bootstrap build completed. Never fatal: the marker is a
     // diagnostic, not a functional dependency.

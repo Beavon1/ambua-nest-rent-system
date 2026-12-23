@@ -86,7 +86,11 @@ import { DashboardSidebar, type NavItem, type NavSection } from "./DashboardSide
 import { DashboardTopBar, signOut, type SyncState } from "./DashboardTopBar";
 import { LedgerBoard } from "./LedgerBoard";
 import { LedgerDialog } from "./LedgerDialog";
-import { RecordPaymentModal } from "./RecordPaymentModal";
+import {
+  RecordPaymentModal,
+  type PaymentChargeType,
+} from "./RecordPaymentModal";
+import { WaterLedgerTable } from "./WaterLedgerTable";
 import { PlotModal } from "./PlotModal";
 import { TenantModal, type TenantSavePayload } from "./TenantModal";
 import {
@@ -451,6 +455,11 @@ export function AmbuaDashboard({
             transactionAt: item.transactionAt ?? "",
             payerName: item.payerName ?? "",
             payerPhone: item.payerPhone ?? "",
+            // Charge split queued offline (Rent | Security Deposit | Water Bill).
+            chargeType: item.chargeType,
+            rentAmount: item.rentAmount,
+            waterAmount: item.waterAmount,
+            depositAmount: item.depositAmount,
           }),
         });
         if (res.ok || res.status === 409) {
@@ -696,6 +705,10 @@ export function AmbuaDashboard({
     paymentDate: string;
     billingPeriod: string;
     notes: string;
+    chargeType?: PaymentChargeType;
+    rentAmount?: number;
+    waterAmount?: number;
+    depositAmount?: number;
   }) => {
     const res = await fetch("/api/payments", {
       method: "POST",
@@ -706,11 +719,19 @@ export function AmbuaDashboard({
     if (!res.ok) {
       throw new Error(json.error || "Failed to record payment");
     }
+    const waterBalance: number | undefined =
+      typeof json.waterBalance === "number" ? json.waterBalance : undefined;
     pushToast(
       "success",
       `Payment of ${formatKES(payload.amount)} ${
         payload.mpesaCode ? `(${payload.mpesaCode})` : ""
-      } recorded — Official Stamped Receipt generated!`
+      } recorded — Official Stamped Receipt generated!${
+        payload.chargeType === "water" && waterBalance !== undefined
+          ? waterBalance > 0
+            ? ` Water balance remaining: ${formatKES(waterBalance)}.`
+            : " Water account fully settled."
+          : ""
+      }`
     );
     const refreshed = await fetchWorkspace(billingPeriod);
     const createdId: string | undefined = json.payment?.id;
@@ -735,6 +756,10 @@ export function AmbuaDashboard({
     transactionAt: string;
     payerName: string;
     payerPhone: string;
+    chargeType?: PaymentChargeType;
+    rentAmount?: number;
+    waterAmount?: number;
+    depositAmount?: number;
   }) => {
     const entry: QueuedOfflinePayment = {
       localId: `offline-${Date.now()}`,
@@ -754,6 +779,10 @@ export function AmbuaDashboard({
       transactionAt: payload.transactionAt,
       payerName: payload.payerName,
       payerPhone: payload.payerPhone,
+      chargeType: payload.chargeType,
+      rentAmount: payload.rentAmount,
+      waterAmount: payload.waterAmount,
+      depositAmount: payload.depositAmount,
       queuedAt: new Date().toISOString(),
     };
     persistQueue([...offlineQueue, entry]);
@@ -783,6 +812,7 @@ export function AmbuaDashboard({
     houseRules: string;
     announcements: string;
     restrictedAgentIds: string[];
+    waterBillingMode?: "direct" | "metered";
   }) => {
     const isEdit = Boolean(payload.id);
     const res = await fetch(
@@ -1211,8 +1241,18 @@ export function AmbuaDashboard({
     await fetchWorkspace(billingPeriod, undefined, true);
   };
 
-  const openQuickPaymentForTenant = (tenantId: string) => {
+  const [paymentDefaultChargeType, setPaymentDefaultChargeType] =
+    useState<PaymentChargeType>("rent");
+  const [paymentModalKey, setPaymentModalKey] = useState(0);
+
+  const openQuickPaymentForTenant = (
+    tenantId: string,
+    chargeType: PaymentChargeType = "rent"
+  ) => {
     setPaymentTargetTenantId(tenantId);
+    setPaymentDefaultChargeType(chargeType);
+    // Remount the modal so the charge type/tenant defaults take effect.
+    setPaymentModalKey((key) => key + 1);
     setPaymentModalOpen(true);
   };
 
@@ -1417,6 +1457,8 @@ export function AmbuaDashboard({
 
   const openRecordPayment = () => {
     setPaymentTargetTenantId(undefined);
+    setPaymentDefaultChargeType("rent");
+    setPaymentModalKey((key) => key + 1);
     setPaymentModalOpen(true);
   };
   const selectNav = (id: string) => {
@@ -3071,67 +3113,19 @@ export function AmbuaDashboard({
                         await fetchWorkspace(billingPeriod);
                       }}
                     />
-                    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-                      <div className="border-b border-slate-200 px-5 py-3">
-                        <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-                          <Droplets className="h-4 w-4 text-sky-600" />
-                          Water accounts — every tenant, own meter
-                        </h3>
-                        <p className="text-xs text-slate-500">
-                          Update a bill or send a reminder per unit from the tenant
-                          list; arrears badges appear automatically.
-                        </p>
-                      </div>
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                          <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold tracking-wide text-slate-500 uppercase">
-                            <tr>
-                              <th className="px-5 py-2.5">Unit</th>
-                              <th className="px-4 py-2.5">Tenant</th>
-                              <th className="px-4 py-2.5">Property</th>
-                              <th className="px-4 py-2.5 text-right">Current bill</th>
-                              <th className="px-4 py-2.5 text-right">Arrears</th>
-                              <th className="px-4 py-2.5 text-right">Total due</th>
-                              <th className="px-5 py-2.5 text-right">Action</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {waterTenants.map((tenant) => (
-                              <tr key={tenant.id} className="hover:bg-slate-50/70">
-                                <td className="font-numeric px-5 py-2.5 font-bold text-slate-900">
-                                  {tenant.unitNumber}
-                                </td>
-                                <td className="px-4 py-2.5 font-semibold text-slate-800">
-                                  {tenant.fullName}
-                                </td>
-                                <td className="px-4 py-2.5 text-slate-600">
-                                  {formatPlotName(tenant.plotName)}
-                                </td>
-                                <td className="font-numeric px-4 py-2.5 text-right text-slate-700">
-                                  {formatKES(tenant.currentWaterBill)}
-                                </td>
-                                <td className="font-numeric px-4 py-2.5 text-right font-bold text-amber-700">
-                                  {tenant.waterArrears > 0
-                                    ? formatKES(tenant.waterArrears)
-                                    : "—"}
-                                </td>
-                                <td className="font-numeric px-4 py-2.5 text-right font-extrabold text-slate-900">
-                                  {formatKES(
-                                    tenant.currentWaterBill + tenant.waterArrears
-                                  )}
-                                </td>
-                                <td className="px-5 py-2.5 text-right">
-                                  <WaterBillButton
-                                    tenant={tenant}
-                                    onOpen={setWaterTarget}
-                                  />
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
+                    <WaterLedgerTable
+                      tenants={workspace.tenants}
+                      payments={workspace.payments}
+                      canEdit={canManageLedger}
+                      onChanged={async () => {
+                        await fetchWorkspace(billingPeriod);
+                      }}
+                      onPostWaterPayment={(tenantId) =>
+                        openQuickPaymentForTenant(tenantId, "water")
+                      }
+                      onReceipt={(payment) => setReceiptPayment(payment)}
+                      onToast={pushToast}
+                    />
                   </div>
                 )}
 
@@ -3352,10 +3346,12 @@ export function AmbuaDashboard({
 
       {/* ==================== MODALS (outside app-shell-root for crisp printing!) ==================== */}
       <RecordPaymentModal
+        key={`${paymentTargetTenantId ?? "new"}-${paymentDefaultChargeType}-${paymentModalKey}`}
         open={paymentModalOpen}
         onClose={() => setPaymentModalOpen(false)}
         tenants={workspace.tenants}
         defaultTenantId={paymentTargetTenantId}
+        defaultChargeType={paymentDefaultChargeType}
         defaultPeriod={billingPeriod}
         isOnline={isOnline}
         onSubmitOnline={handleRecordPaymentOnline}
@@ -3378,6 +3374,9 @@ export function AmbuaDashboard({
             await fetchWorkspace(billingPeriod);
           }}
           onRecordPayment={() => openQuickPaymentForTenant(drawerTenant.id)}
+          onRecordWaterPayment={() =>
+            openQuickPaymentForTenant(drawerTenant.id, "water")
+          }
           onEdit={() => {
             setEditingTenant(drawerTenant);
             setTenantModalVacant(false);

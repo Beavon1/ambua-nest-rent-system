@@ -14,7 +14,11 @@ import { requireWriteAccess } from "@/lib/tenant-guard";
 import { writeAuditLog } from "@/lib/audit";
 import { withNetWater } from "@/lib/water-balance";
 import { loadTenantAndPlot } from "@/lib/evictions-server";
-import { normalizePaybillValue, waterTotalDue } from "@/lib/water-billing";
+import {
+  isWaterEntryMode,
+  normalizePaybillValue,
+  waterTotalDue,
+} from "@/lib/water-billing";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +40,12 @@ const patchSchema = z.object({
    * Send an empty string to clear it and fall back to the plot default.
    */
   waterAccountNo: z.string().trim().max(100).optional(),
+  /**
+   * Water ENTRY mode that produced this bill ('direct' | 'metered', 0015).
+   * Stamped on the tenant as `water_current_mode` so the ledger shows how
+   * the open bill was captured; omitted keeps the current stamp.
+   */
+  billingMode: z.enum(["direct", "metered"]).optional(),
 });
 
 function round2(value: number): number {
@@ -131,6 +141,9 @@ export async function PATCH(
           ? normalizePaybillValue(input.waterAccountNo, 100)
           : before.waterAccountNo;
 
+      const entryMode = isWaterEntryMode(input.billingMode)
+        ? input.billingMode
+        : tenant.waterCurrentMode || "";
       const [updated] = await db
         .update(tenants)
         .set({
@@ -139,6 +152,7 @@ export async function PATCH(
           waterBillingMonth: nextMonth,
           waterAccountNo: nextAccountNo,
           waterPaidApplied: tenant.waterPaidApplied,
+          ...(entryMode ? { waterCurrentMode: entryMode } : {}),
           updatedAt: new Date(),
         })
         .where(and(eq(tenants.id, tenant.id), eq(tenants.agencyId, actor.agencyId)))
@@ -174,6 +188,7 @@ export async function PATCH(
           waterArrears: nextArrears,
           waterBillingMonth: nextMonth,
           waterAccountNo: nextAccountNo,
+          waterCurrentMode: entryMode || undefined,
           totalWaterDue: total,
         },
         metadata: {

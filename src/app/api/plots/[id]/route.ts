@@ -37,6 +37,8 @@ const updatePlotSchema = z.object({
   /** Flat monthly fee (garbage, security) added to each water bill. */
   serviceFeeAmount: z.coerce.number().min(0).max(100_000).optional(),
   serviceFeeLabel: z.string().trim().max(60).optional(),
+  /** Water ENTRY mode default (0015): 'direct' | 'metered'. */
+  waterBillingMode: z.enum(["direct", "metered"]).optional(),
   totalUnits: z.coerce.number().int().min(0).max(5000).optional(),
   notes: z.string().trim().max(1000).optional(),
   /** Tenant-facing house rules shown in the Tenant Portal lease summary. */

@@ -179,6 +179,8 @@ export interface PlotSummary {
   landlordBankName: string;
   landlordBankAccount: string;
   remitUtilities: boolean;
+  /** Water ENTRY-mode default for the plot: 'direct' | 'metered' (0015). */
+  waterBillingMode: string;
   waterRatePerUnit: number;
   serviceFeeAmount: number;
   serviceFeeLabel: string;
@@ -267,6 +269,29 @@ export interface TenantLedgerItem {
   waterArrears: number;
   /** currentWaterBill + waterArrears — what the tenant must pay for water. */
   waterTotalDue: number;
+  /**
+   * Water ledger (gross billed figures, migration 0015): the B/F and current
+   * bill as billed before payments were allocated, the Water Paid applied to
+   * them, and any overpayment held as credit. `waterArrears` /
+   * `currentWaterBill` above stay NET (still owed) for existing callers.
+   */
+  waterArrearsBf: number;
+  waterCurrentGross: number;
+  waterPaid: number;
+  waterCredit: number;
+  /** Signed water balance: negative = credit. */
+  waterBalance: number;
+  /** 'paid' | 'arrears' | 'credit' */
+  waterStatus: string;
+  /** Last water M-Pesa code + date ('' when no water payment yet). */
+  lastWaterMpesaCode: string;
+  lastWaterPaymentDate: string;
+  /** Effective water ENTRY mode for this unit: 'direct' | 'metered'. */
+  waterBillingMode: string;
+  /** Stored per-unit entry-mode override ('' = plot default). */
+  waterBillingModeOverride: string;
+  /** Entry mode that produced the open bill: 'direct'|'metered'|'shared'|''. */
+  waterCurrentMode: string;
   /** Rent, water, fees and earlier balances in one itemised total. */
   payable: TotalPayable;
   /** An agreed payment plan stops automatic lockout penalties. */
@@ -1014,5 +1039,10 @@ export interface QueuedOfflinePayment {
   transactionAt?: string;
   payerName?: string;
   payerPhone?: string;
+  /** Payment type chosen in the record-payment modal: rent | deposit | water. */
+  chargeType?: string;
+  rentAmount?: number;
+  waterAmount?: number;
+  depositAmount?: number;
   queuedAt: string;
 }

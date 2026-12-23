@@ -45,6 +45,8 @@ const createPlotSchema = z.object({
   /** Flat monthly fee (garbage, security) added to each water bill. */
   serviceFeeAmount: z.coerce.number().min(0).max(100_000).optional(),
   serviceFeeLabel: z.string().trim().max(60).optional(),
+  /** Water ENTRY mode default (0015): 'direct' | 'metered'. */
+  waterBillingMode: z.enum(["direct", "metered"]).optional(),
   totalUnits: z.coerce.number().int().min(0).max(5000).optional().default(0),
   notes: z.string().trim().max(1000).optional().default(""),
   houseRules: z.string().trim().max(3000).optional().default(""),
@@ -176,6 +178,7 @@ export async function POST(request: NextRequest) {
           waterRatePerUnit: parsed.data.waterRatePerUnit,
           serviceFeeAmount: parsed.data.serviceFeeAmount,
           serviceFeeLabel: parsed.data.serviceFeeLabel,
+          waterBillingMode: parsed.data.waterBillingMode ?? "direct",
           totalUnits: parsed.data.totalUnits,
           notes: parsed.data.notes,
           houseRules: sanitizeMultilineText(parsed.data.houseRules, 3000),

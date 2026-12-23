@@ -36,6 +36,8 @@ interface PlotModalProps {
     landlordBankAccount: string;
     remitUtilities: boolean;
     waterRatePerUnit: number;
+    /** Default water entry mode for new bills on this plot. */
+    waterBillingMode: "direct" | "metered";
     serviceFeeAmount: number;
     serviceFeeLabel: string;
     totalUnits: number;
@@ -95,6 +97,9 @@ function PlotModalInner({
   });
   const [remitUtilities, setRemitUtilities] = useState(editingPlot?.remitUtilities ?? true);
   const [waterRate, setWaterRate] = useState(String(editingPlot?.waterRatePerUnit ?? 0));
+  const [waterBillingMode, setWaterBillingMode] = useState<"direct" | "metered">(
+    editingPlot?.waterBillingMode === "metered" ? "metered" : "direct"
+  );
   const [feeAmount, setFeeAmount] = useState(String(editingPlot?.serviceFeeAmount ?? 0));
   const [feeLabel, setFeeLabel] = useState(editingPlot?.serviceFeeLabel ?? "");
   const [totalUnits, setTotalUnits] = useState(
@@ -132,6 +137,7 @@ function PlotModalInner({
         ...account,
         remitUtilities,
         waterRatePerUnit: Math.max(Number(waterRate) || 0, 0),
+        waterBillingMode,
         serviceFeeAmount: Math.max(Number(feeAmount) || 0, 0),
         serviceFeeLabel: feeLabel.trim(),
         totalUnits: Math.max(0, Math.round(Number(totalUnits) || 0)),
@@ -404,6 +410,42 @@ function PlotModalInner({
             <p className="col-span-2 text-[11px] text-slate-500">
               The flat fee is added to each water bill.
             </p>
+            <fieldset className="col-span-2">
+              <legend className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Default water billing mode
+              </legend>
+              <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Default water billing mode">
+                {(
+                  [
+                    ["direct", "Direct Amount", "Type each tenant's charge directly"],
+                    ["metered", "Meter Reading", "Previous → current readings × rate"],
+                  ] as const
+                ).map(([id, label, hint]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={waterBillingMode === id}
+                    onClick={() => setWaterBillingMode(id)}
+                    className={`rounded-xl border px-3 py-2 text-left ${
+                      waterBillingMode === id
+                        ? "border-sky-700 bg-sky-700 text-white"
+                        : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    <span className="block text-xs font-extrabold">{label}</span>
+                    <span className={`block text-[10px] ${waterBillingMode === id ? "text-sky-100" : "text-slate-400"}`}>
+                      {hint}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                New water bills on this plot start in this mode. A single bill can still be
+                entered the other way from “Set Water Bill”, and a unit can be pinned to its
+                own default from the Water Bills panel.
+              </p>
+            </fieldset>
             <label className="col-span-2 flex items-start gap-2 text-xs font-semibold text-slate-700">
               <input
                 type="checkbox"

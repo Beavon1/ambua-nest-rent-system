@@ -114,6 +114,12 @@ export async function chargeWater(input: {
   billingMonth: string;
   /** What this month was billed at before, for corrections of old months. */
   previousAmount: number;
+  /**
+   * Entry mode that produced this charge ('direct' | 'metered' | 'shared'),
+   * stamped on the tenant so the ledger shows how the open bill was captured.
+   * Omitted = keep whatever mode the account already carries.
+   */
+  mode?: string;
 }): Promise<{ carriedArrears: number }> {
   return db.transaction(async (tx) => {
     const scope = and(eq(tenants.id, input.tenantId), eq(tenants.agencyId, input.agencyId));
@@ -131,7 +137,11 @@ export async function chargeWater(input: {
     if (open === input.billingMonth) {
       await tx
         .update(tenants)
-        .set({ currentWaterBill: amount, updatedAt: new Date() })
+        .set({
+          currentWaterBill: amount,
+          ...(input.mode ? { waterCurrentMode: input.mode } : {}),
+          updatedAt: new Date(),
+        })
         .where(scope);
       return { carriedArrears: billed };
     }
@@ -143,6 +153,7 @@ export async function chargeWater(input: {
         currentWaterBill: amount,
         waterArrears: net.due,
         waterBillingMonth: input.billingMonth,
+        ...(input.mode ? { waterCurrentMode: input.mode } : {}),
         waterPaidApplied: roundMoney(paid - net.credit),
         updatedAt: new Date(),
       })

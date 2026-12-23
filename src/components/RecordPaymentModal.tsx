@@ -16,11 +16,22 @@ interface SmsTransactionFields {
   payerPhone: string;
 }
 
+/** What the money is for — posted to the matching charge column server-side. */
+export type PaymentChargeType = "rent" | "deposit" | "water";
+
+export const PAYMENT_CHARGE_TYPES: { id: PaymentChargeType; label: string }[] = [
+  { id: "rent", label: "Rent" },
+  { id: "deposit", label: "Security Deposit" },
+  { id: "water", label: "Water Bill" },
+];
+
 interface RecordPaymentModalProps {
   open: boolean;
   onClose: () => void;
   tenants: TenantLedgerItem[];
   defaultTenantId?: string;
+  /** Pre-selected payment type (e.g. "water" from the Water Ledger's "+ Post Water Payment"). */
+  defaultChargeType?: PaymentChargeType;
   defaultPeriod: string;
   isOnline: boolean;
   onSubmitOnline: (payload: {
@@ -31,6 +42,10 @@ interface RecordPaymentModalProps {
     paymentDate: string;
     billingPeriod: string;
     notes: string;
+    chargeType: PaymentChargeType;
+    rentAmount: number;
+    waterAmount: number;
+    depositAmount: number;
   } & SmsTransactionFields) => Promise<void>;
   onQueueOffline: (payload: {
     tenant: TenantLedgerItem;
@@ -40,6 +55,10 @@ interface RecordPaymentModalProps {
     paymentDate: string;
     billingPeriod: string;
     notes: string;
+    chargeType: PaymentChargeType;
+    rentAmount: number;
+    waterAmount: number;
+    depositAmount: number;
   } & SmsTransactionFields) => void;
 }
 
@@ -47,7 +66,7 @@ export function RecordPaymentModal(props: RecordPaymentModalProps) {
   if (!props.open) return null;
   return (
     <RecordPaymentModalInner
-      key={`${props.defaultTenantId ?? "first"}-${props.defaultPeriod}`}
+      key={`${props.defaultTenantId ?? "first"}-${props.defaultPeriod}-${props.defaultChargeType ?? "rent"}`}
       {...props}
     />
   );
@@ -57,6 +76,7 @@ function RecordPaymentModalInner({
   onClose,
   tenants,
   defaultTenantId,
+  defaultChargeType = "rent",
   defaultPeriod,
   isOnline,
   onSubmitOnline,
@@ -68,6 +88,8 @@ function RecordPaymentModalInner({
 
   /** The unit the user chose, or opened this form from. Empty until then. */
   const [pickedTenantId, setPickedTenantId] = useState(defaultTenantId ?? "");
+  /** Payment type: Rent | Security Deposit | Water Bill (whole amount to that charge). */
+  const [chargeType, setChargeType] = useState<PaymentChargeType>(defaultChargeType);
   /** What the user typed; null while the amount follows the message or the balance. */
   const [typedAmount, setTypedAmount] = useState<string | null>(null);
   const [aliases, setAliases] = useState<MatchAlias[]>([]);
@@ -118,8 +140,24 @@ function RecordPaymentModalInner({
 
   const parsedAmount = parsedSms?.amount ?? 0;
   const rentDue = selectedTenant ? Math.max(0, selectedTenant.balanceForPeriod) : 0;
-  const usualAmount = selectedTenant ? rentDue || selectedTenant.monthlyRent : 0;
+  /** What this tenant still owes for water (net of water payments already applied). */
+  const waterDue = selectedTenant ? Math.max(0, selectedTenant.waterTotalDue) : 0;
+  const usualAmount = selectedTenant
+    ? chargeType === "water"
+      ? waterDue
+      : chargeType === "deposit"
+        ? 0
+        : rentDue || selectedTenant.monthlyRent
+    : 0;
   const amount = typedAmount ?? (parsedAmount > 0 ? String(parsedAmount) : usualAmount > 0 ? String(usualAmount) : "");
+
+  /** The whole amount belongs to the chosen charge type (server splits it). */
+  const chargeSplit = (value: number) => ({
+    chargeType,
+    rentAmount: chargeType === "rent" ? value : 0,
+    waterAmount: chargeType === "water" ? value : 0,
+    depositAmount: chargeType === "deposit" ? value : 0,
+  });
 
   /** Parses a pasted M-Pesa SMS and prefills every field it can read. */
   const handleSmsChange = (value: string) => {
@@ -198,6 +236,7 @@ function RecordPaymentModalInner({
         paymentDate,
         billingPeriod,
         notes: notes.trim(),
+        ...chargeSplit(numericAmount),
         ...smsFields(),
       });
       onClose();
@@ -214,6 +253,7 @@ function RecordPaymentModalInner({
         paymentDate,
         billingPeriod,
         notes: notes.trim(),
+        ...chargeSplit(numericAmount),
         ...smsFields(),
       });
       onClose();
@@ -242,10 +282,14 @@ function RecordPaymentModalInner({
                 id="record-payment-title"
                 className="text-base font-bold text-slate-900"
               >
-                Record Rent Payment
+                {chargeType === "water"
+                  ? "Record Water Payment"
+                  : chargeType === "deposit"
+                    ? "Record Security Deposit"
+                    : "Record Rent Payment"}
               </h2>
               <p className="text-xs text-slate-500">
-                Log M-Pesa confirmation code & update ledger immediately
+                Log M-Pesa confirmation code &amp; update ledger immediately
               </p>
             </div>
           </div>
@@ -389,9 +433,64 @@ function RecordPaymentModalInner({
                 >
                   {formatKES(Math.max(0, selectedTenant.balanceForPeriod))}
                 </span>
+                <span className="text-slate-300">|</span>
+                <span className="text-slate-500">Water balance:</span>
+                <span
+                  className={`font-numeric font-bold ${
+                    selectedTenant.waterBalance > 0
+                      ? "text-sky-700"
+                      : selectedTenant.waterCredit > 0
+                        ? "text-emerald-700"
+                        : "text-slate-600"
+                  }`}
+                >
+                  {selectedTenant.waterCredit > 0 && selectedTenant.waterBalance < 0
+                    ? `CR ${formatKES(-selectedTenant.waterBalance)}`
+                    : formatKES(Math.max(0, selectedTenant.waterBalance))}
+                </span>
               </div>
             )}
           </div>
+
+          {/* Payment type: the whole amount posts to this charge */}
+          <fieldset>
+            <legend className="mb-1.5 block text-xs font-semibold text-slate-700">
+              Payment Type
+            </legend>
+            <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Payment type">
+              {PAYMENT_CHARGE_TYPES.map((option) => {
+                const active = chargeType === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => {
+                      setChargeType(option.id);
+                      setTypedAmount(null);
+                    }}
+                    className={`rounded-xl border px-2 py-2 text-[12px] font-bold transition ${
+                      active
+                        ? option.id === "water"
+                          ? "border-sky-600 bg-sky-600 text-white"
+                          : "border-emerald-700 bg-emerald-700 text-white"
+                        : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              {chargeType === "water"
+                ? "Posts to the water account only — rent and commission figures are untouched, and any unpaid water carries forward as arrears."
+                : chargeType === "deposit"
+                  ? "Posts to the security deposit held for this tenant — never counted as rent or commission."
+                  : "Posts to rent for the billing month below."}
+            </p>
+          </fieldset>
 
           {/* Amount + Quick fill */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -424,13 +523,22 @@ function RecordPaymentModalInner({
                     Use {formatKES(parsedAmount)}
                   </button>
                 ) : null}
-                {rentDue > 0 && Number(amount) !== rentDue ? (
+                {chargeType === "rent" && rentDue > 0 && Number(amount) !== rentDue ? (
                   <button
                     type="button"
                     onClick={() => setTypedAmount(String(rentDue))}
                     className="rounded-md bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                   >
-                    Use balance {formatKES(rentDue)}
+                    Use rent balance {formatKES(rentDue)}
+                  </button>
+                ) : null}
+                {chargeType === "water" && waterDue > 0 && Number(amount) !== waterDue ? (
+                  <button
+                    type="button"
+                    onClick={() => setTypedAmount(String(waterDue))}
+                    className="rounded-md bg-sky-50 px-2 py-1 text-xs font-semibold text-sky-800 hover:bg-sky-100"
+                  >
+                    Use water balance {formatKES(waterDue)}
                   </button>
                 ) : null}
               </div>

@@ -1,7 +1,8 @@
 import { buildTotalPayable } from "./total-payable";
 import { waterBillDetails } from "./water-readings";
 import { effectivePowerMode, isPrepaidPowerMode } from "./utility-billing";
-import { withNetWater } from "./water-balance";
+import { loadWaterPaid, withNetWater } from "./water-balance";
+import { computeWaterLedger, effectiveWaterEntryMode } from "./water-billing";
 import { db } from "@/db";
 import {
   agencies,
@@ -45,6 +46,7 @@ import {
   depositOnFile,
   isVoidedPayment,
   rentCredit,
+  waterCredit,
 } from "./payment-allocation";
 import { APPROVAL_KIND_LABELS, buildPendingApprovalItem } from "./approvals";
 import { describeRails, loadAgencyRails } from "./payment-rails";
@@ -477,6 +479,32 @@ export async function getWorkspacePayload(
       if (r.billingPeriod) periodSet.add(r.billingPeriod);
     }
 
+    // Water ledger inputs: RAW billed columns (withNetWater nets payments off
+    // its copies, so the gross B/F/current figures come from tenantRows) plus
+    // each tenant's total water payments and latest water M-Pesa payment.
+    const rawTenantById = new Map(tenantRows.map((row) => [row.id, row]));
+    const waterPaidByTenant = await loadWaterPaid(
+      activeAgencyId,
+      tenantRows.map((row) => row.id)
+    );
+    const lastWaterByTenant = new Map<string, { code: string; date: string }>();
+    for (const p of paymentRows) {
+      if (waterCredit(p) <= 0 || lastWaterByTenant.has(p.tenantId)) continue;
+      lastWaterByTenant.set(p.tenantId, {
+        code: p.mpesaCode || "",
+        date: p.paymentDate || "",
+      });
+    }
+    const waterLedgerFor = (tenantId: string) => {
+      const raw = rawTenantById.get(tenantId);
+      return computeWaterLedger({
+        currentWaterBill: Number(raw?.currentWaterBill) || 0,
+        waterArrears: Number(raw?.waterArrears) || 0,
+        waterPaidApplied: Number(raw?.waterPaidApplied) || 0,
+        waterPaid: waterPaidByTenant.get(tenantId) ?? 0,
+      });
+    };
+
     // Build enriched tenants and apply natural room ordering grouped by plot name
     const netTenants = await withNetWater(activeAgencyId, tenantRows);
     const waterDetails = await waterBillDetails(activeAgencyId, netTenants);
@@ -566,6 +594,20 @@ export async function getWorkspacePayload(
           waterArrears: Number(t.waterArrears) || 0,
           waterTotalDue:
             (Number(t.currentWaterBill) || 0) + (Number(t.waterArrears) || 0),
+          waterArrearsBf: waterLedgerFor(t.id).arrearsBf,
+          waterCurrentGross: waterLedgerFor(t.id).currentBill,
+          waterPaid: waterLedgerFor(t.id).paid,
+          waterCredit: waterLedgerFor(t.id).credit,
+          waterBalance: waterLedgerFor(t.id).balance,
+          waterStatus: waterLedgerFor(t.id).status,
+          lastWaterMpesaCode: lastWaterByTenant.get(t.id)?.code ?? "",
+          lastWaterPaymentDate: lastWaterByTenant.get(t.id)?.date ?? "",
+          waterBillingMode: effectiveWaterEntryMode(
+            plot?.waterBillingMode,
+            t.waterBillingModeOverride
+          ),
+          waterBillingModeOverride: t.waterBillingModeOverride || "",
+          waterCurrentMode: t.waterCurrentMode || "",
           payable: isActive
             ? buildTotalPayable({
                 monthlyRent: Number(t.monthlyRent) || 0,
@@ -578,7 +620,7 @@ export async function getWorkspacePayload(
                 waterBill: waterDetails.get(t.id),
                 powerDue,
               })
-            : { lines: [], total: 0 },
+            : { lines: [], total: 0, rentBalance: 0, waterBalance: 0, waterCredit: 0 },
           paymentPlanActive: t.paymentPlanActive,
           paymentPlanNote: t.paymentPlanNote,
           waterBillingMonth: t.waterBillingMonth,
@@ -661,6 +703,7 @@ export async function getWorkspacePayload(
         landlordBankName: plot.landlordBankName,
         landlordBankAccount: plot.landlordBankAccount,
         remitUtilities: plot.remitUtilities,
+        waterBillingMode: effectiveWaterEntryMode(plot.waterBillingMode, ""),
         waterRatePerUnit: Number(plot.waterRatePerUnit) || 0,
         serviceFeeAmount: Number(plot.serviceFeeAmount) || 0,
         serviceFeeLabel: plot.serviceFeeLabel,

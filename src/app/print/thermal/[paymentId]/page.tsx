@@ -197,11 +197,29 @@ export default async function ThermalReceiptPage({
           <span>TOTAL</span>
           <span className="amount">{formatKES(total)}</span>
         </p>
-        {balance !== null && (
-          <p className="line">
-            <span>{balance < 0 ? "Credit on account" : "Balance today"}</span>
-            <span className="amount">{formatKES(Math.abs(balance))}</span>
-          </p>
+        {account && balance !== null && (
+          <>
+            <p className="line">
+              <span>Rent balance</span>
+              <span className="amount">
+                {account.payable.rentBalance < 0
+                  ? `CR ${formatKES(Math.abs(account.payable.rentBalance))}`
+                  : formatKES(account.payable.rentBalance)}
+              </span>
+            </p>
+            <p className="line">
+              <span>Water balance</span>
+              <span className="amount">
+                {account.payable.waterBalance < 0
+                  ? `CR ${formatKES(Math.abs(account.payable.waterBalance))}`
+                  : formatKES(account.payable.waterBalance)}
+              </span>
+            </p>
+            <p className="line" style={{ fontWeight: 800 }}>
+              <span>{balance < 0 ? "Credit on account" : "Combined payable"}</span>
+              <span className="amount">{formatKES(Math.abs(balance))}</span>
+            </p>
+          </>
         )}
         <div className="rule" />
         {qr && (

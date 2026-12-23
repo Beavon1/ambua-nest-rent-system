@@ -24,10 +24,9 @@ import {
   buildTenantPrompt,
 } from "@/lib/payment-prompts";
 import {
-  commissionSettlementForPlot,
   plotCollectionSnapshot,
-  resolveCollectionMode,
 } from "@/lib/collection-modes";
+import { settlementLabel } from "@/lib/plot-terms";
 import { getCurrentPeriod } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -118,10 +117,7 @@ export async function GET(request: NextRequest) {
       );
       if (!bill) return Response.json({ error: "Could not build the tenant bill" }, { status: 500 });
 
-      const collectionMode = resolveCollectionMode({
-        plotMode: row.plot.collectionMode,
-        agencyDefault: summary.collectionModeDefault,
-      });
+      const collectionMode = snapshot?.terms.collectionMode ?? summary.collectionModeDefault;
       const accountReference = buildAccountReference({
         rule: rail.accountRefRule,
         unitNumber: row.tenant.unitNumber,
@@ -141,7 +137,7 @@ export async function GET(request: NextRequest) {
 
       const prompt = buildTenantPrompt({
         agencyName: summary.agencyName,
-        rails: summary,
+        rails: collectionMode === "direct_to_landlord" ? { ...summary, rails: [rail] } : summary,
         rail,
         bill,
         billingPeriod,
@@ -184,10 +180,9 @@ export async function GET(request: NextRequest) {
     const scopeErr = assertPlotScope(actor, plot, "view this plot's landlord prompt");
     if (scopeErr) return scopeErr;
 
-    const [snapshot, settlement, summary] = await withDatabaseReady(() =>
+    const [snapshot, summary] = await withDatabaseReady(() =>
       Promise.all([
         plotCollectionSnapshot({ agencyId: actor.agencyId, plotId, billingPeriod }),
-        commissionSettlementForPlot({ agencyId: actor.agencyId, plotId, billingPeriod }),
         loadAgencyRails(actor.agencyId),
       ])
     );
@@ -207,12 +202,12 @@ export async function GET(request: NextRequest) {
       collectionMode: snapshot.collectionMode,
       payable: snapshot.payable,
       agencyRail,
-      commissionOwed: settlement.amount ?? snapshot.payable.commissionAmount,
+      settlementLabel: settlementLabel(snapshot.terms),
       payoutReference: snapshot.referenceCode,
     });
 
     return Response.json(
-      { ok: true, kind, prompt, snapshot, settlement, rail: agencyRail },
+      { ok: true, kind, prompt, snapshot, rail: agencyRail },
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (error) {

@@ -49,7 +49,7 @@ export function WorkspaceSaasModal({
           email: email.trim(),
           address: address.trim(),
           paybillNumber: paybillNumber.trim(),
-          defaultCommissionRate: Number(defaultCommissionRate) || 5,
+          defaultCommissionRate: Number(defaultCommissionRate),
           firstPlotName: firstPlotName.trim(),
           firstLandlordName: ownerName.trim(),
         }),
@@ -196,7 +196,10 @@ export function WorkspaceSaasModal({
               </label>
               <input
                 type="number"
-                step="0.5"
+                step="0.01"
+                min="0"
+                max="100"
+                required
                 value={defaultCommissionRate}
                 onChange={(e) => setDefaultCommissionRate(e.target.value)}
                 className="font-numeric w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold"

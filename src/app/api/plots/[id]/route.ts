@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { db } from "@/db";
-import { agencyUsers, plots } from "@/db/schema";
+import { agencies, agencyUsers, plots } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
@@ -15,6 +15,8 @@ import { requireWriteAccess } from "@/lib/tenant-guard";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 import { writeAuditLog } from "@/lib/audit";
 import { phoneForStorage } from "@/lib/phone";
+import { commissionLabel, resolvePlotTerms } from "@/lib/plot-terms";
+import { PLOT_TERMS_KEYS, plotTermsShape, windowError } from "@/lib/plot-terms-input";
 import { sanitizeMultilineText } from "@/lib/sanitize";
 import { normalizePaybillValue } from "@/lib/water-billing";
 
@@ -28,9 +30,7 @@ const updatePlotSchema = z.object({
   landlordPhone: z.string().trim().max(40).optional(),
   caretakerName: z.string().trim().max(160).optional(),
   caretakerPhone: z.string().trim().max(40).optional(),
-  commissionRate: z.coerce.number().min(0).max(100).optional(),
-  /** Day of the next month the landlord is paid (1-28). */
-  payoutDay: z.coerce.number().int().min(1).max(28).optional(),
+  ...plotTermsShape,
   remitUtilities: z.boolean().optional(),
   /** KES per water unit; 0 = the rate is entered with each reading. */
   waterRatePerUnit: z.coerce.number().min(0).max(100_000).optional(),
@@ -130,6 +130,28 @@ export async function PATCH(
         }
       }
 
+      const badWindow = windowError(
+        plotPatch.settlementStartDay ?? existing.settlementStartDay,
+        plotPatch.settlementEndDay ?? existing.settlementEndDay
+      );
+      if (badWindow) return { status: 400 as const, error: badWindow };
+      // The agency defaults are the CEO's, so exceptions to them are too.
+      const termsChanged = PLOT_TERMS_KEYS.some(
+        (key) => plotPatch[key] !== undefined && plotPatch[key] !== existing[key]
+      );
+      if (termsChanged && !staffCan(actor, "edit_commission")) {
+        return {
+          response: forbiddenResponse(
+            "Forbidden: only the agency owner (CEO) can change a plot's commission, due dates, collection mode or landlord account."
+          ),
+        };
+      }
+      const [agency] = await db
+        .select()
+        .from(agencies)
+        .where(eq(agencies.id, existing.agencyId))
+        .limit(1);
+
       const [row] = await db
         .update(plots)
         .set({
@@ -172,8 +194,9 @@ export async function PATCH(
         .where(eq(plots.id, id))
         .returning();
 
-      const commissionChanged =
-        Number(existing.commissionRate) !== Number(row.commissionRate);
+      const before = resolvePlotTerms(existing, agency);
+      const after = resolvePlotTerms(row, agency);
+      const commissionChanged = commissionLabel(before) !== commissionLabel(after);
       const caretakerChanged =
         (existing.caretakerName || "") !== (row.caretakerName || "");
       const waterPaybillChanged =
@@ -183,7 +206,7 @@ export async function PATCH(
           (row.waterPaybillAccountNo || "");
       const nameChanged = (existing.name || "") !== (row.name || "");
       const touchedOnlyWaterPaybill =
-        waterPaybillChanged && !commissionChanged && !caretakerChanged && !nameChanged;
+        waterPaybillChanged && !termsChanged && !caretakerChanged && !nameChanged;
 
       await writeAuditLog({
         agencyId: existing.agencyId,
@@ -196,12 +219,12 @@ export async function PATCH(
         entityType: "plot",
         entityId: row.id,
         summary: commissionChanged
-          ? `Commission on "${row.name}" changed from ${existing.commissionRate}% to ${row.commissionRate}% (landlord ${row.landlordName}).`
+          ? `Commission on "${row.name}" changed from ${commissionLabel(before)} to ${commissionLabel(after)} (landlord ${row.landlordName}).`
           : touchedOnlyWaterPaybill
           ? `Water Paybill on "${row.name}" set to business ${row.waterPaybillBusinessNo || "—"} / account ${row.waterPaybillAccountNo || "—"}.`
-          : `Updated plot "${row.name}" (Landlord: ${row.landlordName}, Caretaker: ${row.caretakerName || "None"}, Commission: ${row.commissionRate}%).`,
+          : `Updated plot "${row.name}" (Landlord: ${row.landlordName}, Caretaker: ${row.caretakerName || "None"}, Commission: ${commissionLabel(after)}).`,
         before: {
-          commissionRate: existing.commissionRate,
+          ...before,
           caretakerName: existing.caretakerName,
           landlordPhone: existing.landlordPhone,
           caretakerPhone: existing.caretakerPhone,
@@ -209,7 +232,7 @@ export async function PATCH(
           waterPaybillAccountNo: existing.waterPaybillAccountNo,
         },
         after: {
-          commissionRate: row.commissionRate,
+          ...after,
           caretakerName: row.caretakerName,
           landlordPhone: row.landlordPhone,
           caretakerPhone: row.caretakerPhone,

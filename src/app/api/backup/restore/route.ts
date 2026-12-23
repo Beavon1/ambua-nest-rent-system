@@ -18,6 +18,7 @@ import type {
   RestoreStats,
 } from "@/lib/types";
 import crypto from "crypto";
+import { AGENCY_TERMS_KEYS, PLOT_TERMS_KEYS } from "@/lib/plot-terms-input";
 import type { PoolClient } from "pg";
 
 import { requireWriteAccess } from "@/lib/tenant-guard";
@@ -252,6 +253,25 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
+/** Writes the saved commission, due-day and collection settings by allowlisted key. */
+async function restoreTerms(
+  client: PoolClient,
+  table: "agencies" | "plots",
+  id: string,
+  keys: readonly string[],
+  terms: Record<string, string | number | null> | undefined
+) {
+  const present = keys.filter((key) => terms?.[key] !== undefined);
+  if (!terms || present.length === 0) return;
+  const columns = present.map(
+    (key, index) => `${key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)} = $${index + 2}`
+  );
+  await client.query(`UPDATE ${table} SET ${columns.join(", ")} WHERE id = $1`, [
+    id,
+    ...present.map((key) => terms[key]),
+  ]);
+}
+
 async function upsertAgency(
   client: PoolClient,
   agencyId: string,
@@ -321,6 +341,7 @@ async function upsertAgency(
       typeof agency.stampScale === "number" ? agency.stampScale : null,
     ]
   );
+  await restoreTerms(client, "agencies", agencyId, AGENCY_TERMS_KEYS, agency.terms);
 }
 
 async function upsertPlotsBatch(
@@ -415,6 +436,15 @@ async function upsertPlotsBatch(
           stats.plotsInserted += 1;
         }
 
+        // Backups from before these settings existed carry only the plot's own rate.
+        await restoreTerms(
+          client,
+          "plots",
+          resolvedId,
+          PLOT_TERMS_KEYS,
+          p.terms ?? { commissionType: "percent" }
+        );
+
         maps.plotById.set(resolvedId, { id: resolvedId, name: cleanName });
         maps.plotByName.set(nameKey, { id: resolvedId, name: cleanName });
         if (p.id) plotIdMap[p.id] = resolvedId;
@@ -476,8 +506,8 @@ async function upsertTenantsBatch(
           const newPlotId = makeSlugId("plot", keyStr(fallbackName));
           await client.query(
             `
-            INSERT INTO plots (id, agency_id, name, code, landlord_name, commission_rate)
-            VALUES ($1, $2, $3, $4, 'Benedict Nyatangi', 5)
+            INSERT INTO plots (id, agency_id, name, code, landlord_name)
+            VALUES ($1, $2, $3, $4, 'Benedict Nyatangi')
             ON CONFLICT (id) DO NOTHING
             `,
             [

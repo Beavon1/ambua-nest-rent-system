@@ -2,16 +2,21 @@
  * Digital Landlord Management Agreement with e-signature.
  *
  * The agency drafts an agreement for one landlord covering one or more plots,
- * with the management fee (5%–6% or a configured rate), the payout day
- * (defaults to the 11th) and the payout rules. The landlord signs it through a
+ * with the plots' own commission, settlement window and collection mode. The landlord signs it through a
  * scoped link; the signed document is fingerprinted with a SHA-256 hash that is
  * printed on both A4 copies, which is what makes the PDF verifiable later.
  */
 import crypto from "crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { landlordAgreements, plots } from "@/db/schema";
-import { normaliseCommissionRate } from "./commissions";
+import { agencies, landlordAgreements, plots } from "@/db/schema";
+import {
+  commissionBasis,
+  ordinal,
+  resolvePlotTerms,
+  settlementLabel,
+  type PlotTerms,
+} from "./plot-terms";
 import { eatDateISO, formatEAT } from "./time-eat";
 import { writeAuditLog } from "./audit";
 
@@ -30,6 +35,7 @@ export interface CreateAgreementInput {
   landlordPhone: string;
   landlordIdRef?: string;
   plotIds: string[];
+  /** Override the plots' own commission or settlement day. */
   managementFeeRate?: number;
   payoutDay?: number;
   payoutRules?: string;
@@ -42,35 +48,46 @@ export interface CreateAgreementResult {
   agreementId?: string;
   signToken?: string;
   signPath?: string;
-  managementFeeRate?: number;
-  payoutDay?: number;
+  fee?: string;
+  settlement?: string;
   plotNames?: string[];
 }
 
-/** Default payout rules printed into the agreement body. */
-export function defaultPayoutRules(feeRate: number, payoutDay: number): string {
+/** Default rules printed into the agreement body, for the plots' collection mode. */
+export function defaultPayoutRules(agencyName: string, terms: PlotTerms): string {
+  const when = settlementLabel(terms);
+  const basis = commissionBasis(terms);
   return [
-    `Ambua Nest Realty collects rent, water and utility payments on the landlord's behalf.`,
-    `A management commission of ${feeRate}% of rent collected is deducted each month.`,
-    `The net payout is remitted on the ${payoutDay}${ordinal(payoutDay)} of the following month, or the next business day.`,
-    `Water/utility balances are never netted against rent: they are accounted for separately.`,
-    `A commission-proof M-Pesa reference is recorded for every payout and is available on the landlord portal.`,
+    ...(terms.collectionMode === "direct_to_landlord"
+      ? [
+          `Tenants pay rent and deposits straight to the landlord's account.`,
+          `The landlord pays ${agencyName} a management commission of ${basis}, plus approved plot expenses the agency has paid.`,
+          `The commission is due on the ${when}.`,
+        ]
+      : [
+          `${agencyName} collects rent, water and utility payments on the landlord's behalf.`,
+          `A management commission of ${basis} and approved plot expenses are deducted each month.`,
+          `The net remittance is paid to the landlord on the ${when}.`,
+          `Tenant security deposits are held in trust and are never part of a remittance.`,
+        ]),
+    `Rent is due from tenants on the ${ordinal(terms.rentDueDay)} of each month.`,
+    `A payment reference is recorded for every settlement and is available on the landlord portal.`,
     `Either party may terminate with 30 days' written notice; signed copies stay downloadable.`,
   ].join("\n");
 }
 
-function ordinal(day: number): string {
-  if (day % 100 >= 11 && day % 100 <= 13) return "th";
-  switch (day % 10) {
-    case 1:
-      return "st";
-    case 2:
-      return "nd";
-    case 3:
-      return "rd";
-    default:
-      return "th";
-  }
+/** "7.5% of rent collected" or "KES 3,000 flat per month". */
+export function agreementFee(agreement: { managementFeeRate: number; managementFeeFlat: number }): string {
+  return commissionBasis({
+    commissionType: agreement.managementFeeFlat > 0 ? "flat" : "percent",
+    commissionRate: agreement.managementFeeRate,
+    commissionFlat: agreement.managementFeeFlat,
+  });
+}
+
+/** "15th–16th of the following month". */
+export function agreementSettlement(agreement: { settlementLabel: string; payoutDay: number }): string {
+  return agreement.settlementLabel || `${ordinal(agreement.payoutDay)} of the following month`;
 }
 
 /**
@@ -126,12 +143,32 @@ export async function createLandlordAgreement(
     return { ok: false, error: "One or more properties do not belong to this agency." };
   }
 
-  const feeRate = normaliseCommissionRate(input.managementFeeRate, 5);
-  const payoutDay =
-    Number.isInteger(input.payoutDay) && input.payoutDay! >= 1 && input.payoutDay! <= 28
-      ? Number(input.payoutDay)
-      : 11;
-  const payoutRules = input.payoutRules?.trim() || defaultPayoutRules(feeRate, payoutDay);
+  const [agency] = await db.select().from(agencies).where(eq(agencies.id, input.agencyId)).limit(1);
+  const [terms, ...others] = plotRows.map((plot): PlotTerms => {
+    const resolved = resolvePlotTerms(plot, agency);
+    if (input.managementFeeRate !== undefined) {
+      resolved.commissionType = "percent";
+      resolved.commissionRate = input.managementFeeRate;
+      resolved.commissionFlat = 0;
+    }
+    if (input.payoutDay !== undefined) {
+      resolved.settlementStartDay = input.payoutDay;
+      resolved.settlementEndDay = input.payoutDay;
+    }
+    return resolved;
+  });
+  const summaryOf = (item: PlotTerms) =>
+    [item.collectionMode, commissionBasis(item), settlementLabel(item), item.rentDueDay].join("|");
+  if (others.some((item) => summaryOf(item) !== summaryOf(terms))) {
+    return {
+      ok: false,
+      error: "These properties have different commission, due-day or collection settings. Draft one agreement for each.",
+    };
+  }
+  const feeRate = terms.commissionRate;
+  const payoutDay = terms.settlementStartDay;
+  const payoutRules =
+    input.payoutRules?.trim() || defaultPayoutRules(agency?.displayName || agency?.name || "The agency", terms);
 
   const token = crypto.randomBytes(24).toString("base64url");
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
@@ -148,6 +185,9 @@ export async function createLandlordAgreement(
       plotIdsJson: JSON.stringify(input.plotIds),
       plotNamesJson: JSON.stringify(plotRows.map((plot) => plot.name)),
       managementFeeRate: feeRate,
+      managementFeeFlat: terms.commissionFlat,
+      collectionMode: terms.collectionMode,
+      settlementLabel: settlementLabel(terms),
       payoutDay,
       payoutRules,
       status: AGREEMENT_STATUS.pending,
@@ -169,7 +209,7 @@ export async function createLandlordAgreement(
     action: "landlord_agreement.created",
     entityType: "landlord_agreement",
     entityId: agreement.id,
-    summary: `Management agreement drafted for ${agreement.landlordName} (${plotRows.length} property/ies, ${feeRate}% fee)`,
+    summary: `Management agreement drafted for ${agreement.landlordName} (${plotRows.length} property/ies, ${commissionBasis(terms)})`,
     after: { feeRate, payoutDay, plotIds: input.plotIds },
     metadata: {},
     ip: "",
@@ -181,8 +221,8 @@ export async function createLandlordAgreement(
     agreementId: agreement.id,
     signToken: token,
     signPath: `/agreement/${token}`,
-    managementFeeRate: feeRate,
-    payoutDay,
+    fee: agreementFee(agreement),
+    settlement: agreementSettlement(agreement),
     plotNames: plotRows.map((plot) => plot.name),
   };
 }
@@ -286,7 +326,7 @@ export async function signLandlordAgreement(
     action: "landlord_agreement.signed",
     entityType: "landlord_agreement",
     entityId: agreement.id,
-    summary: `${input.signerName.trim()} signed the management agreement (${agreement.managementFeeRate}% fee, payout day ${agreement.payoutDay})`,
+    summary: `${input.signerName.trim()} signed the management agreement (${agreementFee(agreement)}, settled ${agreementSettlement(agreement)})`,
     after: { documentHash, signedAt, signatureMethod: input.signatureMethod },
     metadata: { ipHash },
     ip: input.ip ?? "",
@@ -299,16 +339,16 @@ export async function signLandlordAgreement(
 export function agreementWhatsAppMessage(input: {
   landlordName: string;
   plotNames: string[];
-  managementFeeRate: number;
-  payoutDay: number;
+  fee: string;
+  settlement: string;
   signUrl: string;
 }): string {
   return [
     "AMBUA NEST REALTY · LANDLORD MANAGEMENT AGREEMENT",
     `Dear ${input.landlordName},`,
     `We manage: ${input.plotNames.join(", ")}.`,
-    `Management fee: ${input.managementFeeRate}% of rent collected.`,
-    `Net payout: ${input.payoutDay}th of the following month.`,
+    `Management fee: ${input.fee}.`,
+    `Settlement: ${input.settlement}.`,
     "Review and sign digitally here:",
     input.signUrl,
     "The signed copy carries an immutable hash and is downloadable as a stamped A4 PDF.",

@@ -59,7 +59,7 @@ export default function OpengraphImage() {
             Rent, commission and stamped receipts — in one ledger.
           </span>
           <span style={{ fontSize: 24, color: "#cfe3d8", maxWidth: 900, lineHeight: 1.35 }}>
-            M-Pesa reconciliation · 5%–6% commission statements · caretaker, landlord and tenant
+            M-Pesa reconciliation · commission statements · caretaker, landlord and tenant
             portals · A4 and 80mm receipts
           </span>
         </div>

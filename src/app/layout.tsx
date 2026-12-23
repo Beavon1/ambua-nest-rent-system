@@ -78,7 +78,7 @@ export const metadata: Metadata = {
     template: "%s · Ambua Nest Realty",
   },
   description:
-    "Rent management software for Kenyan property agencies: M-Pesa rent reconciliation, 5%–6% commission landlord statements, caretaker, landlord and tenant portals, and A4 or 80mm stamped receipts. 30-day free trial, no card required.",
+    "Rent management software for Kenyan property agencies: M-Pesa rent reconciliation, commission landlord statements, caretaker, landlord and tenant portals, and A4 or 80mm stamped receipts. 30-day free trial, no card required.",
   applicationName: "Ambua Nest Realty",
   manifest: "/manifest.webmanifest",
   icons: {

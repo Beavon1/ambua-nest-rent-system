@@ -171,7 +171,7 @@ export default async function A4EsignDocumentPage({
                 </>
               ) : (
                 <>
-                  <Row label="Commission" value={`${payload.plot.commissionRate}% of rent collected`} />
+                  <Row label="Commission" value={payload.plot.commissionBasis ?? `${payload.plot.commissionRate}% of rent collected`} />
                   <Row
                     label="Collection mode"
                     value={
@@ -182,7 +182,7 @@ export default async function A4EsignDocumentPage({
                   />
                   <Row
                     label="Receiving rail"
-                    value={`${payload.plot.receivingRail.toUpperCase()} ${payload.plot.receivingAccount}`}
+                    value={`${payload.plot.receivingRail.toUpperCase()} ${payload.plot.receivingAccount}`.trim()}
                   />
                   <Row label="Units managed" value={String(payload.plot.units)} />
                 </>

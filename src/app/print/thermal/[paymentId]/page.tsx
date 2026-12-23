@@ -12,6 +12,7 @@ import { formatKES, formatPeriodLabel, formatShortDate, getCurrentPeriod } from 
 import { decodeTransactionMeta } from "@/lib/mpesa-parse";
 import { payToLabel } from "@/lib/pay-to";
 import { chargeLabel, isVoidedPayment, roundMoney } from "@/lib/payment-allocation";
+import { ordinal, resolvePlotTerms, tenantRentDueDate } from "@/lib/plot-terms";
 import { agencyPublicPhone } from "@/lib/platform-contact";
 import { loadPortalContext } from "@/lib/portal-server";
 import { canOpenReceipt } from "@/lib/receipt-access";
@@ -140,12 +141,17 @@ export default async function ThermalReceiptPage({
   const phone = agency.isPlatformOwner ? "0722712935" : agencyPublicPhone(agency.phone, false);
   // Only a time read from the M-Pesa message: a date alone has no time to print.
   const paidTime = decodeTransactionMeta(payment.stageReceiptJson).transactionTime;
+  const terms = resolvePlotTerms(plot, agency);
+  const dueDate = tenantRentDueDate(payment.billingPeriod, terms, tenant?.moveInDate);
   const facts: Array<[string, string]> = [
     ["Receipt no.", payment.verificationCode || payment.id.toUpperCase()],
     ["Paid on", [formatShortDate(payment.paymentDate), paidTime].filter(Boolean).join(", ")],
     ["Plot", plot?.name ?? "-"],
     ["Unit", tenant?.unitNumber ?? "-"],
     ["Tenant", tenant?.fullName ?? "-"],
+    ...(dueDate
+      ? ([["Rent due", `${formatShortDate(dueDate)} (${ordinal(terms.rentDueDay)} monthly)`]] as Array<[string, string]>)
+      : []),
     ["Method", payment.paymentMethod || "M-Pesa"],
     ["M-Pesa code", payment.mpesaCode || "-"],
   ];
@@ -166,7 +172,7 @@ export default async function ThermalReceiptPage({
       <article id={SLIP_ID}>
         <header style={{ textAlign: "center" }}>
           <h1 style={{ fontSize: "17px", fontWeight: 800 }}>{agency.name.toUpperCase()}</h1>
-          <p style={{ fontWeight: 700 }}>{[phone, payToLabel(agency)].filter(Boolean).join("  |  ")}</p>
+          <p style={{ fontWeight: 700 }}>{[phone, payToLabel(agency, plot)].filter(Boolean).join("  |  ")}</p>
         </header>
         <div className="rule" />
         <p style={{ textAlign: "center", fontSize: "13px", fontWeight: 800 }}>

@@ -1,4 +1,5 @@
 import { formatShortDate, getTodayISO } from "./format";
+import { commissionBasis, ordinal, settlementLabel, type PlotTerms } from "./plot-terms";
 
 export interface ManagementLetterDraftInput {
   agencyName: string;
@@ -14,7 +15,7 @@ export interface ManagementLetterDraftInput {
   propertyName: string;
   propertyLocation?: string;
   unitCount: number;
-  commissionRate: number;
+  terms: PlotTerms;
   customTerms?: string;
   letterDate?: string;
 }
@@ -26,7 +27,10 @@ export function buildManagementRequestLetter(
     ? `${input.agencyName} (${input.agencyDisplayName})`
     : input.agencyName || "Ambua Nest Realty";
   const dateStr = formatShortDate(input.letterDate || getTodayISO());
-  const rate = Number.isFinite(input.commissionRate) ? input.commissionRate : 5;
+  const { terms } = input;
+  const direct = terms.collectionMode === "direct_to_landlord";
+  const fee = commissionBasis(terms);
+  const when = settlementLabel(terms);
   const unitsText =
     input.unitCount > 0
       ? `${input.unitCount} residential/commercial unit${input.unitCount === 1 ? "" : "s"}`
@@ -55,16 +59,20 @@ Our digital property management platform and dedicated on-ground field team are 
 
 PROPOSED MANAGEMENT SCOPE & TERMS:
 
-1. MANAGEMENT COMMISSION (${rate}% OF GROSS COLLECTED RENT)
-   Our management fee is proposed at ${rate}% of actual gross monthly rent collected — ensuring our incentives remain strictly aligned with your monthly collection performance. No commission is charged on uncollected arrears.
+1. MANAGEMENT COMMISSION (${fee.toUpperCase()})
+   Our management fee is proposed at ${fee}. No commission is charged on uncollected arrears.
 
 2. RENT COLLECTION, M-PESA TRACKING & BANK VERIFICATION
-   • All monthly rent is due latest by the 10th day of every month at 5:00 PM via ${input.paybillNumber ? `the agency's official M-Pesa Paybill (${input.paybillNumber})` : "the official M-Pesa Paybill as advised by the agency"} or landlord-designated bank account.
-   • Automated monthly rent reminders are dispatched on the last day of the month, the 5th, and the 10th until cleared.
+   • All monthly rent is due by the ${ordinal(terms.rentDueDay)} day of every month via ${direct ? "your own M-Pesa or bank account" : input.paybillNumber ? `the agency's official M-Pesa Paybill (${input.paybillNumber})` : "the official M-Pesa Paybill as advised by the agency"}.
+   • Automated monthly rent reminders are sent before and after the due date until the rent is cleared.
    • Every tenant receives an official, watermarked & stamped receipt showing both Date of Payment and System Log Timestamp, with bank alert cross-verification and strict M-Pesa deduplication.
 
 3. LANDLORD REMITTANCE & MONTHLY STAMPED STATEMENTS
-   • Net collected rent (less the ${rate}% management commission) is remitted promptly on the agreed monthly payout date, accompanied by an Official Stamped Landlord Remittance Statement detailing unit-by-unit collections, tenant contacts, and balances.
+   • ${
+     direct
+       ? `You receive the rent directly. Our commission is invoiced each month and is due on the ${when}, with`
+       : `Net collected rent, less our commission and approved plot expenses, is remitted to you on the ${when}, with`
+   } an Official Stamped Landlord Remittance Statement detailing unit-by-unit collections, tenant contacts, and balances.
 
 4. TENANT VETTING, AGREEMENTS & MOVE-IN / MOVE-OUT PHOTO INSPECTIONS
    • Professional Residential Tenancy Agreements executed through Caretaker → Agent → Landlord → Tenant sign-off and permanently locked once signed (with a KES 1,000 tenancy agreement fee and strict KES 1,000 lockout/unlock penalty + full arrears policy).

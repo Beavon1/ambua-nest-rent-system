@@ -47,6 +47,11 @@ terms: skipped while duplicates exist.
 `drizzle/0013` adds plot expenses, payer aliases, move-out settlements and the reminder
 ladder, plus payout day, water rate, service fee and payment plan columns. All additive.
 
+`drizzle/0014` adds commission type and flat fee, rent due day, grace days and settlement
+window (agency defaults with nullable plot overrides), and part payments of settlements. A plot
+whose commission rate equals the agency default starts following the default; a payout day other
+than the 15th becomes that plot's own settlement day.
+
 ## Sprint 3 schema mapping
 
 The sprint 3 specification is written in terms of `properties` and `units`. This

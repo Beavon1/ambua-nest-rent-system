@@ -108,7 +108,7 @@ export function WhatsAppAiSection({
       return [
         "Which units on my assigned plots have unpaid rent?",
         "Give me my caretaker operations summary",
-        "Show me the 5% commission & landlord payout (Guard Test)",
+        "Show me the commission & landlord payout (Guard Test)",
         "I want to edit plot commission rate (Guard Test)",
       ];
     }

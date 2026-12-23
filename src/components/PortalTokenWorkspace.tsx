@@ -55,6 +55,9 @@ interface PaymentEntry extends VerifiablePayment {
 }
 
 interface PlotSummary {
+  /** "5th" */
+  rentDueDay: string;
+  payTo: string;
   plotId: string;
   name: string;
   code: string;
@@ -530,7 +533,7 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
           {plot.financials && (
             <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
               <div className="rounded-lg bg-slate-50 px-2 py-1.5">
-                <p className="text-[9.5px] uppercase tracking-wide text-slate-400">Rent due</p>
+                <p className="text-[9.5px] uppercase tracking-wide text-slate-400">Rent due on the {plot.rentDueDay}</p>
                 <p className="font-numeric text-[12px] font-bold text-slate-800">
                   {formatKES(plot.financials.rentDue)}
                 </p>
@@ -965,9 +968,7 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
             </p>
             <p className="mt-0.5">
               Shared with you by {payload.agency.name}
-              {payload.agency.paybillNumber
-                ? ` · Rent Paybill ${payload.agency.paybillNumber}`
-                : ""}
+              {payload.plots?.[0]?.payTo ? ` · Rent is paid to ${payload.plots[0].payTo}` : ""}
             </p>
           </div>
           <div className="flex items-center gap-1.5 text-[10px]">

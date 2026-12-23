@@ -16,6 +16,8 @@ import {
   resolveActorContext,
   requireActorScope,
 } from "@/lib/rbac";
+import { payToLabel } from "@/lib/pay-to";
+import { resolvePlotTerms } from "@/lib/plot-terms";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { appBaseUrl } from "@/lib/app-url";
 import { writeAuditLog } from "@/lib/audit";
@@ -273,6 +275,7 @@ export async function POST(request: NextRequest) {
           .from(agencies)
           .where(eq(agencies.id, plot.agencyId))
           .limit(1);
+        const { rentDueDay } = resolvePlotTerms(plot, agency);
         const hasCaretaker = Boolean(plot.caretakerName?.trim());
         const workflowStage = hasCaretaker
           ? "pending_caretaker"
@@ -297,7 +300,8 @@ export async function POST(request: NextRequest) {
           startDate: moveInDate,
           monthlyRent: tenant.monthlyRent,
           depositAmount: tenant.depositAmount,
-          rentDueDay: 10,
+          rentDueDay,
+          payTo: agency ? payToLabel(agency, plot) : "",
           rentDueTime: "5:00 PM",
           lockoutPenalty: 1000,
           agreementFee: 1000,
@@ -314,7 +318,7 @@ export async function POST(request: NextRequest) {
           agreementDate: getTodayISO(),
           monthlyRent: tenant.monthlyRent,
           depositAmount: tenant.depositAmount,
-          rentDueDay: 10,
+          rentDueDay,
           rentDueTime: "5:00 PM",
           lockoutPenalty: 1000,
           agreementFee: 1000,

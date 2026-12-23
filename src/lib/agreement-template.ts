@@ -72,7 +72,9 @@ export interface AgreementDraftInput {
   endDate?: string;
   monthlyRent: number;
   depositAmount: number;
-  rentDueDay?: number;
+  rentDueDay: number;
+  /** "Till 123456"; the agency Paybill when left out. */
+  payTo?: string;
   rentDueTime?: string;
   lockoutPenalty?: number;
   agreementFee?: number;
@@ -80,7 +82,7 @@ export interface AgreementDraftInput {
 }
 
 function ordinalDay(day: number): string {
-  const n = Math.max(1, Math.min(31, Math.round(day || 10)));
+  const n = Math.max(1, Math.min(31, Math.round(day)));
   if (n >= 11 && n <= 13) return `${n}th`;
   switch (n % 10) {
     case 1:
@@ -100,7 +102,7 @@ export function buildTenancyAgreementDraft(input: AgreementDraftInput): string {
     ? `${input.agencyName} / ${input.agencyDisplayName}`
     : input.agencyName || "";
   const agreementDate = input.agreementDate || getTodayISO();
-  const rentDueDay = input.rentDueDay ?? 10;
+  const rentDueDay = input.rentDueDay;
   const rentDueTime = input.rentDueTime || "5:00 PM";
   const lockoutPenalty = input.lockoutPenalty ?? 1000;
   const agreementFee = input.agreementFee ?? 1000;
@@ -130,7 +132,7 @@ FINANCIAL SCHEDULE:
 TERMS & COVENANTS:
 
 1. MONTHLY RENT DUE DATE (LATEST ${ordinalDay(rentDueDay).toUpperCase()} AT ${rentDueTime.toUpperCase()})
-   The Tenant agrees to pay the monthly rent of ${formatKES(input.monthlyRent, currency)} in full latest by the ${ordinalDay(rentDueDay)} day of every calendar month at ${rentDueTime}. Payments shall be remitted via M-Pesa Paybill ${paybill} (Account: ${account}) or other authorized agency channel.
+   The Tenant agrees to pay the monthly rent of ${formatKES(input.monthlyRent, currency)} in full latest by the ${ordinalDay(rentDueDay)} day of every calendar month at ${rentDueTime}. Payments shall be remitted via ${input.payTo || `M-Pesa Paybill ${paybill}`} (Account: ${account}) or other authorized agency channel.
 
 2. LOCKOUT & UNLOCK PENALTY POLICY
    If the demised house/unit is locked by Management due to unpaid rent or accumulated arrears after the due date, the house/unit shall NOT be unlocked until the Tenant clears ALL outstanding rent arrears in full PLUS a mandatory ${formatKES(lockoutPenalty, currency)} lockout/unlock penalty fee.

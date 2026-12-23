@@ -7,6 +7,7 @@ import { toWhatsAppMsisdn } from "@/lib/phone";
 import type { PayoutStatement } from "@/lib/payout-statement";
 import type { PlotExpenseView } from "@/lib/plot-expenses";
 import { EXPENSE_LABELS, ExpenseForm } from "./ExpenseForm";
+import { FLAG, SettlementBoard } from "./SettlementBoard";
 import {
   Field,
   MoneyRow,
@@ -23,8 +24,8 @@ import {
 const STATUS: Record<string, { label: string; tone: PillTone }> = {
   draft: { label: "Draft", tone: "neutral" },
   pending_approval: { label: "Awaiting approval", tone: "warn" },
-  approved: { label: "Approved, not yet paid", tone: "warn" },
-  paid: { label: "Paid", tone: "good" },
+  approved: { label: "Approved", tone: "warn" },
+  paid: { label: "Settled", tone: "good" },
   rejected: { label: "Returned for review", tone: "bad" },
 };
 
@@ -41,7 +42,7 @@ interface Props {
   onChanged?: () => void;
 }
 
-/** Monthly payout statement for one plot, with the office's payout actions. */
+/** Monthly settlement statement for one plot, with the office's actions. */
 export function PayoutStatements({
   plots,
   initialPlotId,
@@ -61,6 +62,8 @@ export function PayoutStatements({
   const [busy, setBusy] = useState("");
   const [addingExpense, setAddingExpense] = useState(false);
   const [reference, setReference] = useState("");
+  const [amount, setAmount] = useState("");
+  const [version, setVersion] = useState(0);
   const [paidDate, setPaidDate] = useState("");
   const [rail, setRail] = useState("bank");
 
@@ -103,8 +106,13 @@ export function PayoutStatements({
     }
     // Reload either way: a refused action usually means the figures moved.
     await load();
+    setVersion((value) => value + 1);
     if (failure) setError(failure);
-    else onChanged?.();
+    else {
+      setReference("");
+      setAmount("");
+      onChanged?.();
+    }
     setBusy("");
   };
   const payout = (body: Record<string, unknown>) =>
@@ -120,12 +128,32 @@ export function PayoutStatements({
   const money = formatKESDecimal;
   const status = STATUS[statement?.status ?? "draft"] ?? STATUS.draft;
   const direct = statement?.collectionMode === "direct_to_landlord";
+  const windowText = !statement
+    ? ""
+    : statement.windowStart === statement.windowEnd
+      ? formatShortDate(statement.windowEnd)
+      : `${formatShortDate(statement.windowStart)} to ${formatShortDate(statement.windowEnd)}`;
+  const flag = statement ? FLAG[statement.flag] : FLAG.upcoming;
+  const minus = direct ? "" : "-";
+  const agency = statement?.agencyName ?? "";
   const editable = statement?.status !== "approved" && statement?.status !== "paid";
   const shareNumber = readOnly ? "" : toWhatsAppMsisdn(statement?.landlordPhone ?? "");
 
   return (
-    <section className="space-y-4" aria-label="Landlord payout statement">
-      <div className={`${card} flex flex-wrap items-end gap-3`}>
+    <section className="space-y-4" aria-label="Landlord statements">
+      {readOnly ? null : (
+        <SettlementBoard
+          period={initialPeriod}
+          version={version}
+          onOpen={(plot, month) => {
+            setPlotId(plot);
+            setPeriod(month);
+            setAmount("");
+            document.getElementById("statement")?.scrollIntoView({ behavior: "smooth" });
+          }}
+        />
+      )}
+      <div id="statement" className={`${card} flex scroll-mt-4 flex-wrap items-end gap-3`}>
         <div className="min-w-48 flex-1">
           <Field label="Plot">
             <select className={field} value={plotId} onChange={(e) => setPlotId(e.target.value)}>
@@ -175,37 +203,65 @@ export function PayoutStatements({
           <div className={card}>
             <div className="flex flex-wrap items-start justify-between gap-2 border-b border-hairline pb-3">
               <div>
-                <h3 className="text-base font-bold text-slate-900">{statement.landlordName}</h3>
+                <h3 className="text-base font-bold text-slate-900">
+                  {direct ? `Commission invoice due to ${agency}` : "Landlord payout statement"}
+                </h3>
                 <p className="text-sm text-slate-600">
-                  {statement.plotName} · {statement.periodLabel}
+                  {statement.landlordName} · {statement.plotName} · {statement.periodLabel}
                 </p>
               </div>
               <div className="text-right">
-                <Pill tone={status.tone}>{status.label}</Pill>
-                <p className="mt-1 text-xs text-slate-500">
-                  {statement.status === "paid"
-                    ? `${formatShortDate(statement.paidDate)} · ${statement.referenceCode}`
-                    : `Payout date ${formatShortDate(statement.payoutDueDate)}`}
-                </p>
+                <span className="flex flex-wrap justify-end gap-1">
+                  {statement.flag === "due" || statement.flag === "overdue" ? (
+                    <Pill tone={flag.tone}>{flag.label}</Pill>
+                  ) : null}
+                  <Pill tone={status.tone}>{status.label}</Pill>
+                </span>
+                {statement.status === "paid" ? (
+                  <p className="mt-1 text-xs text-slate-500">
+                    {formatShortDate(statement.paidDate)} · {statement.referenceCode}
+                  </p>
+                ) : null}
               </div>
             </div>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-b border-hairline py-3 text-sm sm:grid-cols-4">
+              {(
+                [
+                  ["Rent due day", `${statement.rentDueDay} of each month`],
+                  ["Commission", statement.commissionBasis],
+                  [direct ? "Commission due" : "Remittance due", statement.dueWindow],
+                  ["For this month", windowText],
+                ] as const
+              ).map(([term, value]) => (
+                <div key={term}>
+                  <dt className="text-xs text-slate-500">{term}</dt>
+                  <dd className="font-semibold text-slate-900">{value}</dd>
+                </div>
+              ))}
+            </dl>
             <div className="divide-y divide-hairline">
               <MoneyRow
-                label="Gross rent collected"
-                note="Voided payments and deposits are excluded."
+                label={direct ? "Rent received by the landlord" : "Gross rent collected"}
+                note={
+                  direct
+                    ? "Tenants pay the landlord. The agency does not hold this money."
+                    : "Voided payments and deposits are excluded."
+                }
                 value={money(statement.grossRent)}
               />
+              {direct ? null : (
               <MoneyRow
                 label="Water collected"
                 note={statement.utilitiesRemitted ? "Passed on without commission." : "Kept by the agency for utility bills."}
                 value={money(statement.waterCollected)}
               />
-              {statement.otherUtilitiesCollected > 0 ? (
+              )}
+              {!direct && statement.otherUtilitiesCollected > 0 ? (
                 <MoneyRow label="Electricity and other charges" value={money(statement.otherUtilitiesCollected)} />
               ) : null}
               <MoneyRow
-                label={`Commission (${statement.commissionRate}% of rent)`}
-                value={`-${money(statement.commissionAmount)}`}
+                label={`${direct ? "Commission earned" : "Commission"} (${statement.commissionBasis})`}
+                value={`${minus}${money(statement.commissionAmount)}`}
               />
               {statement.expenses.map((expense) => (
                 <MoneyRow
@@ -226,28 +282,42 @@ export function PayoutStatements({
                     </>
                   }
                   note={[
+                    direct ? "Paid by the agency" : "",
                     EXPENSE_LABELS[expense.category] ?? expense.category,
                     expense.unitNumber ? `Unit ${expense.unitNumber}` : "",
                     formatShortDate(expense.expenseDate),
                   ]
                     .filter(Boolean)
                     .join(" · ")}
-                  value={`-${money(expense.amount)}`}
+                  value={`${minus}${money(expense.amount)}`}
                 />
               ))}
               {statement.otherExpenses > 0 ? (
-                <MoneyRow label="Other approved expenses" value={`-${money(statement.otherExpenses)}`} />
+                <MoneyRow label="Other approved expenses" value={`${minus}${money(statement.otherExpenses)}`} />
               ) : null}
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-forest px-4 py-3 text-white">
               <span className="text-sm font-semibold">
-                {direct ? "Landlord's net after commission" : "Net remittance"}
+                {direct
+                  ? "Agency commission invoice / fee due from landlord"
+                  : "Net remittance payable by agency to landlord"}
               </span>
-              <span className="num text-xl font-bold">{money(statement.netRemittance)}</span>
+              <span className="num text-xl font-bold">{money(statement.amount)}</span>
             </div>
-            {direct ? (
+            {statement.payments.map((payment) => (
+              <MoneyRow
+                key={payment.reference}
+                label={`${direct ? "Received" : "Paid"} ${formatShortDate(payment.date)}`}
+                note={`Ref ${payment.reference}`}
+                value={`-${money(payment.amount)}`}
+              />
+            ))}
+            {statement.settledAmount > 0 && statement.outstanding > 0 ? (
+              <MoneyRow label="Balance" value={money(statement.outstanding)} strong />
+            ) : null}
+            {direct && statement.outstanding > 0 && statement.payAgencyTo ? (
               <p className="mt-2 text-sm text-slate-600">
-                Rent on this plot goes straight to the landlord, so the agency has nothing to pay out.
+                Pay {agency} on <strong className="num">{statement.payAgencyTo}</strong>, {windowText}.
               </p>
             ) : null}
             {statement.shortfall > 0 ? (
@@ -266,19 +336,30 @@ export function PayoutStatements({
 
           <div className="space-y-4">
             <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4">
-              <h3 className="text-sm font-bold text-amber-950">Deposits held in trust</h3>
+              <h3 className="text-sm font-bold text-amber-950">
+                {statement.collectionMode === "direct_to_landlord" ? "Deposits held by the landlord" : "Security deposits held in trust"}
+              </h3>
               <p className="num mt-1 text-xl font-bold text-amber-950">{money(statement.depositsHeld)}</p>
               <p className="mt-1 text-xs text-amber-900">
-                This money belongs to the tenants. It is never part of a payout.
+                This money belongs to the tenants. It is never part of a {statement.collectionMode === "direct_to_landlord" ? "commission invoice" : "payout"}.
               </p>
             </div>
 
-            {!readOnly && canApprove && !direct ? (
+            {!readOnly && canApprove ? (
               <div className={card}>
-                <h3 className="text-sm font-bold text-slate-900">Payout</h3>
+                <h3 className="text-sm font-bold text-slate-900">
+                  {statement.status !== "approved"
+                    ? direct
+                      ? "Commission invoice"
+                      : "Payout"
+                    : direct
+                      ? "Record commission received from landlord"
+                      : "Record remittance paid to landlord"}
+                </h3>
                 {statement.status === "paid" ? (
                   <p className="mt-1 text-sm text-slate-600">
-                    Paid on {formatShortDate(statement.paidDate)}. Reference {statement.referenceCode}.
+                    {direct ? "Received" : "Paid"} on {formatShortDate(statement.paidDate)}. Reference{" "}
+                    {statement.referenceCode}.
                   </p>
                 ) : statement.status === "approved" ? (
                   <form
@@ -290,13 +371,14 @@ export function PayoutStatements({
                           action: "mark_paid",
                           batchId: statement.batchId,
                           referenceCode: reference,
+                          amount: Number(amount || statement.outstanding),
                           paidDate: paidDate || undefined,
                           payoutRail: rail,
                         })
                       );
                     }}
                   >
-                    <Field label="Paid through">
+                    <Field label={direct ? "Received through" : "Paid through"}>
                       <select className={field} value={rail} onChange={(e) => setRail(e.target.value)}>
                         <option value="bank">Bank transfer</option>
                         <option value="paybill">M-Pesa</option>
@@ -313,24 +395,39 @@ export function PayoutStatements({
                         onChange={(e) => setReference(e.target.value.toUpperCase())}
                       />
                     </Field>
-                    <Field label="Date paid (today if left empty)">
+                    <Field label={direct ? "Amount received (KES)" : "Amount remitted (KES)"}>
+                      <input
+                        className={`${field} num`}
+                        type="number"
+                        inputMode="decimal"
+                        min="0.01"
+                        max={statement.outstanding}
+                        step="0.01"
+                        required
+                        value={amount || statement.outstanding}
+                        onChange={(e) => setAmount(e.target.value)}
+                      />
+                    </Field>
+                    <Field label={`Date ${direct ? "received" : "paid"} (today if left empty)`}>
                       <input className={field} type="date" value={paidDate} onChange={(e) => setPaidDate(e.target.value)} />
                     </Field>
                     <button className={`${primaryButton} w-full`} disabled={Boolean(busy)}>
-                      {busy === "paid" ? "Saving…" : "Mark as paid"}
+                      {busy === "paid" ? "Saving…" : direct ? "Record commission received" : "Record remittance paid"}
                     </button>
-                    <button
-                      type="button"
-                      className={`${quietButton} w-full`}
-                      disabled={Boolean(busy)}
-                      onClick={() =>
-                        void run("reopen", () =>
-                          payout({ action: "reject", batchId: statement.batchId, reason: "Reopened for review" })
-                        )
-                      }
-                    >
-                      Reopen for changes
-                    </button>
+                    {statement.settledAmount > 0 ? null : (
+                      <button
+                        type="button"
+                        className={`${quietButton} w-full`}
+                        disabled={Boolean(busy)}
+                        onClick={() =>
+                          void run("reopen", () =>
+                            payout({ action: "reject", batchId: statement.batchId, reason: "Reopened for review" })
+                          )
+                        }
+                      >
+                        Reopen for changes
+                      </button>
+                    )}
                   </form>
                 ) : (
                   <>
@@ -343,11 +440,11 @@ export function PayoutStatements({
                       disabled={Boolean(busy)}
                       onClick={() =>
                         void run("approve", () =>
-                          payout({ action: "approve", plotId, expectedNet: statement.netRemittance })
+                          payout({ action: "approve", plotId, expectedNet: statement.amount })
                         )
                       }
                     >
-                      {busy === "approve" ? "Approving…" : "Approve payout"}
+                      {busy === "approve" ? "Approving…" : direct ? "Approve invoice" : "Approve payout"}
                     </button>
                   </>
                 )}

@@ -5,6 +5,8 @@
  *   overdue  → `overdueDays` after the due date   (rent_arrears_notice)
  *   lockout  → `lockoutDays` after the due date   (+penalty on the ledger)
  *
+ * The due date is each plot's own rent due day, or the agency default.
+ *
  * Every step runs at most once per tenant and month: the unique row in
  * `rent_ladder_events` is claimed before anything is sent or charged. A step is
  * only taken within a few days of its date, so switching the ladder on late in
@@ -25,6 +27,7 @@ import {
 import { writeAuditLog } from "./audit";
 import { formatKES, formatPeriodLabel, formatShortDate } from "./format";
 import { payToLabel } from "./pay-to";
+import { addDays, dayOfMonth, resolvePlotTerms, type PlotTerms } from "./plot-terms";
 import { normalizeKenyanPhone } from "./phone";
 import { eatDateISO } from "./time-eat";
 import type { TenantLedgerItem } from "./types";
@@ -39,27 +42,13 @@ type Schedule = typeof reminderSchedules.$inferSelect;
 const CATCH_UP_DAYS = 3;
 const RETRY_FAILED_AFTER_MS = 20 * 60 * 60 * 1000;
 
-function addDays(iso: string, days: number): string {
-  const date = new Date(`${iso}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-
 function shiftMonth(period: string, delta: number): string {
   const [year, month] = period.split("-").map(Number);
   return new Date(Date.UTC(year, month - 1 + delta, 1)).toISOString().slice(0, 7);
 }
 
-/** Due date of a month; day 31 becomes the last day of a shorter month. */
-export function rentDueDate(period: string, dueDay: number): string {
-  const [year, month] = period.split("-").map(Number);
-  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  return `${period}-${String(Math.min(Math.max(1, dueDay), last)).padStart(2, "0")}`;
-}
-
 export type LadderRules = Pick<
   Schedule,
-  | "rentDueDay"
   | "preDueEnabled"
   | "preDueDays"
   | "overdueEnabled"
@@ -68,24 +57,27 @@ export type LadderRules = Pick<
   | "lockoutDays"
 >;
 
-/** Steps to take on `today`, across the neighbouring months. Pure. */
+/** Steps to take on `today` for one due day, across the neighbouring months. Pure. */
 export function dueSteps(
   rules: LadderRules,
+  terms: Pick<PlotTerms, "rentDueDay" | "rentGraceDays">,
   today: string
 ): Array<{ period: string; step: LadderStep; dueDate: string }> {
   const steps: Array<{ period: string; step: LadderStep; dueDate: string }> = [];
   for (const delta of [-1, 0, 1]) {
     const period = shiftMonth(today.slice(0, 7), delta);
-    const dueDate = rentDueDate(period, rules.rentDueDay);
+    const dueDate = dayOfMonth(period, terms.rentDueDay);
     const within = (from: string, to: string) => today >= from && today <= to;
     if (rules.preDueEnabled && within(addDays(dueDate, -rules.preDueDays), dueDate)) {
       steps.push({ period, step: "pre_due", dueDate });
     }
-    const overdueOn = addDays(dueDate, rules.overdueDays);
+    // Rent is not in arrears during the grace days, so neither step falls in them.
+    const firstLateDay = terms.rentGraceDays + 1;
+    const overdueOn = addDays(dueDate, Math.max(rules.overdueDays, firstLateDay));
     if (rules.overdueEnabled && within(overdueOn, addDays(overdueOn, CATCH_UP_DAYS))) {
       steps.push({ period, step: "overdue", dueDate });
     }
-    const lockoutOn = addDays(dueDate, rules.lockoutDays);
+    const lockoutOn = addDays(dueDate, Math.max(rules.lockoutDays, firstLateDay));
     if (rules.autoLockoutEnabled && within(lockoutOn, addDays(lockoutOn, CATCH_UP_DAYS))) {
       steps.push({ period, step: "lockout", dueDate });
     }
@@ -241,17 +233,26 @@ export async function runAgencyLadder(agencyId: string, now = new Date()): Promi
     .limit(1);
   if (!schedule?.ladderEnabled) return summary;
   const today = eatDateISO(now);
-  const steps = dueSteps(schedule, today);
-  if (steps.length > 0) {
-    const [agency] = await db.select().from(agencies).where(eq(agencies.id, agencyId)).limit(1);
-    const plotRows = await db.select().from(plots).where(eq(plots.agencyId, agencyId));
-    const plotById = new Map(plotRows.map((plot) => [plot.id, plot]));
-    for (const { period, step, dueDate } of steps) {
+  const [agency] = await db.select().from(agencies).where(eq(agencies.id, agencyId)).limit(1);
+  const plotRows = await db.select().from(plots).where(eq(plots.agencyId, agencyId));
+  const plotById = new Map(plotRows.map((plot) => [plot.id, plot]));
+  // Plots with the same due day and grace share their steps.
+  const groups = new Map<string, { terms: PlotTerms; plotIds: Set<string> }>();
+  for (const plot of plotRows) {
+    const terms = resolvePlotTerms(plot, agency);
+    const key = `${terms.rentDueDay}/${terms.rentGraceDays}`;
+    const group = groups.get(key) ?? { terms, plotIds: new Set<string>() };
+    group.plotIds.add(plot.id);
+    groups.set(key, group);
+  }
+  for (const { terms, plotIds } of groups.values()) {
+    for (const { period, step, dueDate } of dueSteps(schedule, terms, today)) {
       const workspace = await getWorkspacePayload(period, agencyId);
       const reviewing = new Set(
         workspace.mpesaSubmissions.filter((item) => item.status === "pending_approval").map((item) => item.tenantId)
       );
       for (const tenant of workspace.tenants) {
+        if (!plotIds.has(tenant.plotId)) continue;
         if (tenant.status !== "active" && tenant.status !== "notice") continue;
         if (tenant.moveInDate && tenant.moveInDate.slice(0, 10) > dueDate) continue;
         if (step === "lockout") {
@@ -270,7 +271,10 @@ export async function runAgencyLadder(agencyId: string, now = new Date()): Promi
         if (tenant.payable.total <= 0 || (step === "overdue" && reviewing.has(tenant.id))) continue;
         const payTo = payToLabel(agency, plotById.get(tenant.plotId));
         if (!payTo) {
-          summary.error ||= "Add a Till or Paybill number in Settings before sending reminders.";
+          summary.error ||=
+            tenant.collectionMode === "direct_to_landlord"
+              ? `Add the landlord's Till, Paybill or bank account on ${tenant.plotName} before sending reminders.`
+              : "Add a Till or Paybill number in Settings before sending reminders.";
           continue;
         }
         const claim = await claimStep(agencyId, tenant.id, period, step);

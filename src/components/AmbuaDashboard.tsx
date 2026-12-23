@@ -79,6 +79,7 @@ import {
   getCurrentPeriod,
   shiftPeriod,
 } from "@/lib/format";
+import { collectionModeLabel, commissionLabel, ordinal, settlementLabel } from "@/lib/plot-terms";
 import { FieldWork } from "./FieldWork";
 import { KpiStrip } from "./KpiStrip";
 import { MobileNav } from "./MobileNav";
@@ -251,6 +252,16 @@ export function AmbuaDashboard({
     string | null
   >(null);
   const [payoutPlotId, setPayoutPlotId] = useState("");
+  /** Landlord settlements that are due or overdue today. */
+  const [settlementAlerts, setSettlementAlerts] = useState(0);
+  const officeStaff = Boolean(workspace) && workspace?.staffRole !== "field_agent";
+  useEffect(() => {
+    if (!officeStaff) return;
+    void fetch("/api/payouts", { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: { alerts?: unknown[] } | null) => setSettlementAlerts(data?.alerts?.length ?? 0))
+      .catch(() => undefined);
+  }, [officeStaff, workspace]);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [editPayment, setEditPayment] = useState<PaymentItem | null>(null);
   const [voidTarget, setVoidTarget] = useState<PaymentItem | null>(null);
@@ -552,15 +563,15 @@ export function AmbuaDashboard({
       (workspace?.tenants ?? []).filter((t) => selectedPlotId === "all" || t.plotId === selectedPlotId),
     [workspace, selectedPlotId]
   );
+  const selectedPlots = useMemo(
+    () => (workspace?.plots ?? []).filter((p) => selectedPlotId === "all" || p.id === selectedPlotId),
+    [workspace, selectedPlotId]
+  );
   const ledgerUnits = useMemo(() => currentUnits(plotTenants), [plotTenants]);
   const kpis = useMemo(
     () =>
-      ledgerKpis(
-        ledgerUnits,
-        plotTenants,
-        (workspace?.plots ?? []).filter((p) => selectedPlotId === "all" || p.id === selectedPlotId)
-      ),
-    [ledgerUnits, plotTenants, workspace, selectedPlotId]
+      ledgerKpis(ledgerUnits, plotTenants, selectedPlots),
+    [ledgerUnits, plotTenants, selectedPlots]
   );
 
   // Filtered tenant ledger rows (already naturally sorted per plot!)
@@ -785,7 +796,6 @@ export function AmbuaDashboard({
     landlordPhone: string;
     caretakerName: string;
     caretakerPhone: string;
-    commissionRate: number;
     totalUnits: number;
     notes: string;
     houseRules: string;
@@ -1284,6 +1294,7 @@ export function AmbuaDashboard({
       label: "Landlord Payouts",
       shortLabel: "Payouts",
       icon: Landmark,
+      badge: settlementAlerts || undefined,
     },
     {
       id: "review",
@@ -1437,8 +1448,18 @@ export function AmbuaDashboard({
       .filter((item) => canManageLedger || (item.id !== "settings" && item.id !== "moveouts")),
   }));
 
-  const renderStatusPill = (status: TenantLedgerItem["paymentStatus"]) => {
-    switch (status) {
+  const renderStatusPill = (tenant: TenantLedgerItem) => {
+    switch (tenant.paymentStatus) {
+      case "due_soon":
+        return (
+          <span
+            title={`Rent is due on ${formatShortDate(tenant.rentDueDate)}`}
+            className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold whitespace-nowrap text-slate-700 ring-1 ring-slate-200"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+            Due soon · {formatShortDate(tenant.rentDueDate).replace(/ \d{4}$/, "")}
+          </span>
+        );
       case "paid":
         return (
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200/80">
@@ -1712,7 +1733,7 @@ export function AmbuaDashboard({
               <div className="mt-1.5 flex items-center justify-between">
                 <span className="text-emerald-200/80">Commission</span>
                 <span className="font-numeric rounded bg-amber-400/20 px-1.5 py-0.5 font-bold text-amber-200">
-                  {workspace.agency.defaultCommissionRate}%
+                  {commissionLabel(workspace.agency.terms)}
                 </span>
               </div>
               {workspace.staffRole !== "field_agent" && (
@@ -2202,6 +2223,10 @@ export function AmbuaDashboard({
                       kpis={kpis}
                       period={billingPeriod}
                       currency={workspace.agency.currency}
+                      commission={{
+                        earned: selectedPlots.reduce((sum, plot) => sum + plot.commissionAmount, 0),
+                        fromLandlords: selectedPlots.reduce((sum, plot) => sum + plot.commissionReceivable, 0),
+                      }}
                       onShowArrears={() => setStatusFilter("arrears")}
                       onShowVacant={() => setStatusFilter("vacant")}
                     />
@@ -2324,7 +2349,7 @@ export function AmbuaDashboard({
                                 }`}
                               >
                                 {formatPlotName(plot.landlordName)} ·{" "}
-                                {plot.commissionRate}% fee
+                                {commissionLabel(plot.terms)} fee
                               </span>
                               {/* 4px collection progress rail along the bottom edge */}
                               <span
@@ -2587,7 +2612,7 @@ export function AmbuaDashboard({
                                         )}
                                       </td>
                                       <td className="px-4 py-4">
-                                        {renderStatusPill(tenant.paymentStatus)}
+                                        {renderStatusPill(tenant)}
                                       </td>
                                       <td className="px-5 py-4 text-right">
                                         <div className="inline-flex items-center gap-1">
@@ -2790,7 +2815,7 @@ export function AmbuaDashboard({
                                     </button>
                                   )}
                                 </div>
-                                {renderStatusPill(tenant.paymentStatus)}
+                                {renderStatusPill(tenant)}
                               </div>
 
                               <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-2.5 text-xs">
@@ -3027,7 +3052,9 @@ export function AmbuaDashboard({
                                         : "text-emerald-800"
                                     }`}
                                   >
-                                    Net: {formatKESDecimal(l.netLandlordPayable)}
+                                    {l.commissionReceivable > 0 && l.netLandlordPayable === 0
+                                      ? `Owes: ${formatKESDecimal(l.commissionReceivable)}`
+                                      : `Net: ${formatKESDecimal(l.netLandlordPayable)}`}
                                   </span>
                                 </div>
                               </button>
@@ -3064,12 +3091,12 @@ export function AmbuaDashboard({
                                     </span>
                                     <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800">
                                       <Percent className="h-3 w-3" />
-                                      {plot.commissionRate}% Fee
+                                      {commissionLabel(plot.terms)} fee
                                     </span>
                                     {periodRemittance && (
                                       <span className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2 py-0.5 text-[10px] font-bold text-white uppercase">
                                         <Stamp className="h-2.5 w-2.5" />
-                                        Remitted
+                                        {plot.terms.collectionMode === "direct_to_landlord" ? "Commission paid" : "Remitted"}
                                       </span>
                                     )}
                                   </div>
@@ -3125,6 +3152,10 @@ export function AmbuaDashboard({
                                     {plot.location}
                                   </p>
                                 )}
+                                <p>
+                                  {collectionModeLabel(plot.terms.collectionMode)}. Rent due on the{" "}
+                                  {ordinal(plot.terms.rentDueDay)}, settled {settlementLabel(plot.terms)}.
+                                </p>
                               </div>
 
                               <div className="mt-4 grid grid-cols-2 gap-2.5 rounded-xl bg-slate-50 p-3 text-xs">
@@ -3146,7 +3177,7 @@ export function AmbuaDashboard({
                                 </div>
                                 <div>
                                   <p className="text-[10px] font-semibold text-slate-500 uppercase">
-                                    {plot.commissionRate}% Commission
+                                    {commissionLabel(plot.terms)} commission
                                   </p>
                                   <p className="font-numeric mt-0.5 font-bold text-amber-800">
                                     {formatKESDecimal(plot.commissionAmount)}
@@ -3154,10 +3185,16 @@ export function AmbuaDashboard({
                                 </div>
                                 <div>
                                   <p className="text-[10px] font-semibold text-slate-500 uppercase">
-                                    Net to Landlord
+                                    {plot.terms.collectionMode === "direct_to_landlord"
+                                      ? "Due from landlord"
+                                      : "Net to landlord"}
                                   </p>
                                   <p className="font-numeric mt-0.5 font-bold text-slate-900">
-                                    {formatKESDecimal(plot.netLandlordPayable)}
+                                    {formatKESDecimal(
+                                      plot.terms.collectionMode === "direct_to_landlord"
+                                        ? plot.commissionReceivable
+                                        : plot.netLandlordPayable
+                                    )}
                                   </p>
                                 </div>
                               </div>
@@ -3245,14 +3282,20 @@ export function AmbuaDashboard({
                                   <strong className="font-numeric">
                                     {formatKES(rem.grossCollected)}
                                   </strong>{" "}
-                                  · {rem.commissionRate}% Fee:{" "}
+                                  · {rem.commissionRate > 0 ? `${rem.commissionRate}% fee` : "Fee"}:{" "}
                                   <strong className="font-numeric text-amber-800">
                                     {formatKESDecimal(rem.commissionAmount)}
                                   </strong>{" "}
-                                  · Net Sent:{" "}
-                                  <strong className="font-numeric text-emerald-800">
-                                    {formatKESDecimal(rem.netRemitted)}
-                                  </strong>{" "}
+                                  {rem.netRemitted > 0 ? (
+                                    <>
+                                      · Net sent:{" "}
+                                      <strong className="font-numeric text-emerald-800">
+                                        {formatKESDecimal(rem.netRemitted)}
+                                      </strong>{" "}
+                                    </>
+                                  ) : (
+                                    "received from landlord "
+                                  )}
                                   on{" "}
                                   <strong>
                                     {formatShortDate(rem.remittanceDate)}
@@ -4507,7 +4550,8 @@ export function AmbuaDashboard({
           name: c.caretakerName,
           phone: c.caretakerPhone,
         }))}
-        defaultCommissionRate={workspace.agency.defaultCommissionRate}
+        agencyDefaults={workspace.agency.terms}
+        canEditTerms={workspace.staffRole === "agency_owner"}
         fieldAgents={workspace.staffUsers.filter(
           (member) => member.role === "field_agent" && member.status === "active"
         )}

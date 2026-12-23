@@ -1,3 +1,4 @@
+import type { CollectionMode, PlotTerms, PlotTermsRow } from "./plot-terms";
 import type { TotalPayable } from "./total-payable";
 export type StampMode = "generated" | "image";
 export type StampBorderStyle =
@@ -47,6 +48,8 @@ export interface Agency {
   name: string;
   displayName: string;
   defaultCommissionRate: number;
+  /** Settings every plot follows unless it has its own. */
+  terms: PlotTerms;
   currency: string;
   phone: string;
   secondaryPhone: string;
@@ -167,8 +170,14 @@ export interface PlotSummary {
   landlordPhone: string;
   caretakerName: string;
   caretakerPhone: string;
-  commissionRate: number;
-  payoutDay: number;
+  /** Effective settings: the plot's own where set, otherwise the agency's. */
+  terms: PlotTerms;
+  /** The plot's own settings; "" or null follows the agency. */
+  overrides: Required<PlotTermsRow>;
+  landlordPaybill: string;
+  landlordTill: string;
+  landlordBankName: string;
+  landlordBankAccount: string;
   remitUtilities: boolean;
   waterRatePerUnit: number;
   serviceFeeAmount: number;
@@ -189,15 +198,21 @@ export interface PlotSummary {
   totalTenants: number;
   expectedRent: number;
   collectedRent: number;
+  /** Unpaid rent that is past its due date and grace days. */
   balanceArrears: number;
   commissionAmount: number;
+  /** Rent less commission where the agency collects; 0 on direct plots. */
   netLandlordPayable: number;
+  /** Commission due to the agency where the landlord collects. */
+  commissionReceivable: number;
   collectionRate: number;
 }
 
 export type TenantPaymentStatus =
   | "paid"
   | "partial"
+  /** Unpaid, but the plot's due day and grace days have not passed. */
+  | "due_soon"
   | "arrears"
   | "overpaid"
   | "vacated"
@@ -215,7 +230,12 @@ export interface TenantLedgerItem {
   plotName: string;
   landlordName: string;
   caretakerName: string;
-  commissionRate: number;
+  collectionMode: CollectionMode;
+  rentDueDay: number;
+  /** Date this month's rent falls due on the plot (`YYYY-MM-DD`). */
+  rentDueDate: string;
+  /** Till, Paybill or bank account this tenant pays into; "" when not set. */
+  payTo: string;
   unitNumber: string;
   fullName: string;
   phone: string;
@@ -646,9 +666,13 @@ export interface LandlordPortfolioSummary {
   activeTenants: number;
   expectedRent: number;
   collectedRent: number;
+  /** Unpaid rent that is past its due date and grace days. */
   balanceArrears: number;
   commissionAmount: number;
+  /** Rent less commission where the agency collects; 0 on direct plots. */
   netLandlordPayable: number;
+  /** Commission due to the agency where the landlord collects. */
+  commissionReceivable: number;
   collectionRate: number;
 }
 
@@ -707,6 +731,8 @@ export interface WorkspaceKpis {
   managementCommission: number;
   effectiveCommissionRate: number;
   netLandlordPayable: number;
+  /** Part of the commission that landlords who collect rent still owe or paid. */
+  commissionReceivable: number;
   collectionRate: number;
   activeTenantsCount: number;
   paidTenantsCount: number;
@@ -814,6 +840,8 @@ export interface AmbuaBackupV3Plot {
   commission?: number;
   totalUnits?: number;
   notes?: string;
+  /** Collection mode, commission, due-day and landlord account settings. */
+  terms?: Record<string, string | number | null>;
 }
 
 export interface AmbuaBackupV3Tenant {
@@ -918,6 +946,7 @@ export interface AmbuaBackupV3 {
     name: string;
     displayName?: string;
     defaultCommissionRate: number;
+    terms?: Record<string, string | number | null>;
     currency: string;
     phone?: string;
     secondaryPhone?: string;

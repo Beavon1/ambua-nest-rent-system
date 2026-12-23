@@ -35,7 +35,7 @@ const SITE_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://ambua-nest-rent-sy
 
 const TITLE = "Ambua Nest Realty — Rent & M-Pesa Management Software for Kenyan Agencies";
 const DESCRIPTION =
-  "Ambua Nest Realty is rent management software for Kenyan property agencies: M-Pesa rent reconciliation, 5%–6% commission landlord statements, caretaker, landlord and tenant portals, and A4 or 80mm stamped receipts. Start a 30-day free trial — no card required.";
+  "Ambua Nest Realty is rent management software for Kenyan property agencies: M-Pesa rent reconciliation, commission landlord statements, caretaker, landlord and tenant portals, and A4 or 80mm stamped receipts. Start a 30-day free trial — no card required.";
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -47,7 +47,7 @@ export const metadata: Metadata = {
     "property management Eldoret",
     "caretaker portal Kenya",
     "rent receipt A4 80mm",
-    "agency commission 5% 6%",
+    "agency commission",
   ],
   alternates: { canonical: "/" },
   openGraph: {
@@ -78,7 +78,7 @@ const FEATURES = [
   },
   {
     icon: Banknote,
-    title: "5%–6% commission statements",
+    title: "Commission statements",
     body: "Commission, arrears and deductions computed per plot, settled on each plot's payout day, with PENDING / PAID / OVERDUE on every landlord statement.",
   },
   {
@@ -132,7 +132,7 @@ const FAQS = [
   },
   {
     q: "How is the management commission calculated?",
-    a: "Commission is a configurable 5%–6% of rent collected per plot, with arrears and agreed deductions shown separately. The net payout is due on the payout day you set for each plot, and every amount is visible on the landlord statement.",
+    a: "Commission is a percentage of rent collected or a flat fee, set per agency and per plot, with arrears and agreed deductions shown separately. The net payout is due on the payout day you set for each plot, and every amount is visible on the landlord statement.",
   },
   {
     q: "Can tenants and caretakers use it without email?",

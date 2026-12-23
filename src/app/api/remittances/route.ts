@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { db } from "@/db";
-import { plots, remittances } from "@/db/schema";
+import { agencies, plots, remittances } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -15,6 +15,7 @@ import {
   requireActorScope,
 } from "@/lib/rbac";
 
+import { commissionOn, resolvePlotTerms } from "@/lib/plot-terms";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +25,8 @@ const createRemittanceSchema = z.object({
   landlordName: z.string().trim().min(1).max(160).optional(),
   billingPeriod: z.string().trim().optional().default(""),
   grossCollected: z.coerce.number().min(0),
-  commissionRate: z.coerce.number().min(0).max(100),
+  /** The plot's own commission when omitted. */
+  commissionRate: z.coerce.number().min(0).max(100).optional(),
   commissionAmount: z.coerce.number().min(0).optional(),
   netRemitted: z.coerce.number().min(0).optional(),
   remittanceDate: z.string().trim().optional().default(""),
@@ -122,10 +124,27 @@ export async function POST(request: NextRequest) {
         : getTodayISO();
 
       const grossCollected = parsed.data.grossCollected;
-      const commissionRate = parsed.data.commissionRate;
+      const [agency] = await db
+        .select()
+        .from(agencies)
+        .where(eq(agencies.id, plot.agencyId))
+        .limit(1);
+      const terms = resolvePlotTerms(plot, agency);
+      if (terms.collectionMode === "direct_to_landlord") {
+        return {
+          error: "The landlord collects the rent on this plot, so there is nothing to remit.",
+          status: 409 as const,
+        };
+      }
+      const commissionRate = parsed.data.commissionRate ?? terms.commissionRate;
       const commissionAmount =
         parsed.data.commissionAmount ??
-        Number(((grossCollected * commissionRate) / 100).toFixed(2));
+        commissionOn(
+          grossCollected,
+          parsed.data.commissionRate === undefined
+            ? terms
+            : { commissionType: "percent", commissionRate, commissionFlat: 0 }
+        );
       const netRemitted =
         parsed.data.netRemitted ??
         Number(Math.max(0, grossCollected - commissionAmount).toFixed(2));

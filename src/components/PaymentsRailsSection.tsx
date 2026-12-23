@@ -40,7 +40,6 @@ interface RailsPayload {
   rails: Rail[];
   paymentModes: string[];
   receivingDefault: string;
-  collectionModeDefault: string;
   stkEnabled: boolean;
   railLines: string[];
   canManage: boolean;
@@ -77,23 +76,6 @@ interface IntakeRow {
   status: "verified" | "duplicate" | "unmatched" | "mismatch_suspected";
   reasons: string;
   paymentId: string;
-}
-
-interface PayoutBatch {
-  id: string;
-  plotId: string;
-  landlordName: string;
-  billingPeriod: string;
-  collectionMode: string;
-  grossCollected: number;
-  rentCollected: number;
-  commissionRate: number;
-  commissionAmount: number;
-  expensesAmount: number;
-  netLandlordPayable: number;
-  status: string;
-  referenceCode: string;
-  approvedByName: string;
 }
 
 interface TenantOption {
@@ -465,11 +447,6 @@ export function PaymentsRailsSection({ actorRole = "agency_owner" }: { actorRole
           <h2 className="flex items-center gap-1.5 text-[13px] font-bold text-slate-900">
             <Layers size={14} className="text-slate-500" /> Modes of payment &amp; receiving
           </h2>
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-            {rails?.collectionModeDefault === "direct_to_landlord"
-              ? "Direct to landlord"
-              : "Agency collects & remits"}
-          </span>
         </div>
 
         <div className="mb-3 flex flex-wrap gap-1.5">

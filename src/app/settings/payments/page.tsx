@@ -3,6 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getServerSession } from "@/lib/session";
 import { normalizeStaffRole, STAFF_ROLE_LABELS } from "@/lib/staff";
+import { AgencyTermsCard } from "@/components/AgencyTermsCard";
 import { PaymentsRailsSection } from "@/components/PaymentsRailsSection";
 import { UtilityBillsPanel } from "@/components/UtilityBillsPanel";
 import { PoweredByCredit } from "@/components/ComplianceFooter";
@@ -10,12 +11,12 @@ import { PoweredByCredit } from "@/components/ComplianceFooter";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "Payments & rails",
+  title: "Payments & Commission",
   robots: { index: false, follow: false },
 };
 
 /**
- * /settings/payments — modes of payment, modes of receiving, STK Push prompts,
+ * /settings/payments — commission, due-date and settlement defaults, modes of payment, modes of receiving, STK Push prompts,
  * copy-ready prompts, bulk paste verification and landlord payouts.
  *
  * Server-rendered so the page cannot be reached without a workspace session.
@@ -48,6 +49,7 @@ export default async function PaymentsSettingsPage() {
           </p>
         </div>
 
+        <AgencyTermsCard canEdit={staffRole === "agency_owner"} />
         <PaymentsRailsSection actorRole={staffRole} />
         <UtilityBillsPanel />
 

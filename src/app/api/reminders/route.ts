@@ -28,7 +28,6 @@ const updateScheduleSchema = z.object({
   templateDay5: z.string().trim().min(10).max(2000).optional(),
   templateDay10: z.string().trim().min(10).max(2000).optional(),
   ladderEnabled: z.boolean().optional(),
-  rentDueDay: z.number().int().min(1).max(31).optional(),
   preDueEnabled: z.boolean().optional(),
   preDueDays: z.number().int().min(1).max(14).optional(),
   overdueEnabled: z.boolean().optional(),
@@ -40,7 +39,6 @@ const updateScheduleSchema = z.object({
 
 const LADDER_FIELDS = new Set([
   "ladderEnabled",
-  "rentDueDay",
   "preDueEnabled",
   "preDueDays",
   "overdueEnabled",

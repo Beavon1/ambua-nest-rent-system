@@ -29,6 +29,8 @@ import {
   plots,
   tenants,
 } from "@/db/schema";
+import { payToLabel } from "./pay-to";
+import { commissionBasis, resolvePlotTerms } from "./plot-terms";
 import { sha256 } from "./session";
 import { writeAuditLog } from "./audit";
 import {
@@ -106,6 +108,8 @@ export interface DocumentPayload {
     location: string;
     units: number;
     commissionRate: number;
+    /** Set only for a flat fee, e.g. "KES 3,000 flat per month". */
+    commissionBasis?: string;
     collectionMode: string;
     receivingRail: string;
     receivingAccount: string;
@@ -201,6 +205,8 @@ export function buildDocumentPayload(input: BuildPayloadInput): DocumentPayload 
       }
     : null;
 
+  const terms = resolvePlotTerms(plot, agency);
+  const direct = terms.collectionMode === "direct_to_landlord";
   const receivingRail = plot.receivingMode || agency.receivingModeDefault || "paybill";
   const receivingAccount =
     receivingRail === "till"
@@ -226,17 +232,18 @@ export function buildDocumentPayload(input: BuildPayloadInput): DocumentPayload 
       code: plot.code || "",
       location: plot.location || "",
       units: Number(plot.totalUnits) || 0,
-      commissionRate: Number(plot.commissionRate) || Number(agency.defaultCommissionRate) || 0,
-      collectionMode: plot.collectionMode || agency.collectionModeDefault || "agency_collected_remit",
-      receivingRail,
-      receivingAccount: receivingAccount || "",
+      commissionRate: terms.commissionRate,
+      ...(terms.commissionType === "flat" ? { commissionBasis: commissionBasis(terms) } : {}),
+      collectionMode: terms.collectionMode,
+      receivingRail: direct ? "" : receivingRail,
+      receivingAccount: direct ? payToLabel(agency, plot) : receivingAccount || "",
     },
     terms: {
       startDate: input.agreement?.startDate || "",
       endDate: input.agreement?.endDate || "",
       monthlyRent: Number(input.agreement?.monthlyRent ?? tenant?.monthlyRent) || 0,
       depositAmount: Number(input.agreement?.depositAmount) || 0,
-      rentDueDay: Number(input.agreement?.rentDueDay ?? 10) || 10,
+      rentDueDay: Number(input.agreement?.rentDueDay) || terms.rentDueDay,
       noticePeriodDays: Number(input.agreement?.noticePeriodDays ?? 30) || 30,
       lockoutPenalty: Number(input.agreement?.lockoutPenalty ?? tenant?.lockoutPenaltyDue) || 0,
       agreementFee: Number(input.agreement?.agreementFee) || 0,

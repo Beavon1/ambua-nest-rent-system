@@ -69,8 +69,6 @@ export async function GET(request: NextRequest) {
           statusBadge: commissionStatusLabel(row.status),
         })),
         totals: ledger.totals,
-        settlementDay: 11,
-        commissionRange: "5%–6%",
       },
       { headers: { "Cache-Control": "no-store" } }
     );

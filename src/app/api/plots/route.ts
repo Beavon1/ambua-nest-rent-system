@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { db } from "@/db";
-import { plots, tenants } from "@/db/schema";
+import { agencies, plots, tenants } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -17,6 +17,8 @@ import { agencyUsers } from "@/db/schema";
 import { stageApproval, stagedResponse } from "@/lib/approvals";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 import { phoneForStorage } from "@/lib/phone";
+import { commissionLabel, resolvePlotTerms } from "@/lib/plot-terms";
+import { PLOT_TERMS_KEYS, plotTermsShape, windowError } from "@/lib/plot-terms-input";
 import { sanitizeMultilineText } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
@@ -36,9 +38,7 @@ const createPlotSchema = z.object({
   landlordPhone: z.string().trim().max(40).optional().default(""),
   caretakerName: z.string().trim().max(160).optional().default(""),
   caretakerPhone: z.string().trim().max(40).optional().default(""),
-  commissionRate: z.coerce.number().min(0).max(100).optional().default(5),
-  /** Day of the next month the landlord is paid (1-28). */
-  payoutDay: z.coerce.number().int().min(1).max(28).optional(),
+  ...plotTermsShape,
   remitUtilities: z.boolean().optional(),
   /** KES per water unit; 0 = the rate is entered with each reading. */
   waterRatePerUnit: z.coerce.number().min(0).max(100_000).optional(),
@@ -115,6 +115,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const badWindow = windowError(parsed.data.settlementStartDay, parsed.data.settlementEndDay);
+    if (badWindow) return Response.json({ error: badWindow }, { status: 400 });
+    const [agency] = await db
+      .select()
+      .from(agencies)
+      .where(eq(agencies.id, actor.agencyId))
+      .limit(1);
+
     /** Maker-Checker: a field agent's new plot waits for the CEO. */
     if (isFieldAgent(actor)) {
       const staged = await stageApproval({
@@ -122,7 +130,7 @@ export async function POST(request: NextRequest) {
         kind: "plot",
         source: "/api/plots",
         payload: { ...parsed.data },
-        summary: `New plot "${parsed.data.name}" — Landlord ${parsed.data.landlordName}, ${parsed.data.totalUnits} unit(s), ${parsed.data.commissionRate}% commission.`,
+        summary: `New plot "${parsed.data.name}" — Landlord ${parsed.data.landlordName}, ${parsed.data.totalUnits} unit(s), ${commissionLabel(resolvePlotTerms(parsed.data, agency))} commission.`,
       });
       return stagedResponse(staged);
     }
@@ -163,8 +171,7 @@ export async function POST(request: NextRequest) {
           landlordPhone: phoneForStorage(parsed.data.landlordPhone),
           caretakerName: parsed.data.caretakerName,
           caretakerPhone: phoneForStorage(parsed.data.caretakerPhone),
-          commissionRate: parsed.data.commissionRate,
-          payoutDay: parsed.data.payoutDay,
+          ...Object.fromEntries(PLOT_TERMS_KEYS.map((key) => [key, parsed.data[key]])),
           remitUtilities: parsed.data.remitUtilities,
           waterRatePerUnit: parsed.data.waterRatePerUnit,
           serviceFeeAmount: parsed.data.serviceFeeAmount,
@@ -186,7 +193,7 @@ export async function POST(request: NextRequest) {
         action: "plot_created",
         entityType: "plot",
         entityId: row.id,
-        summary: `Created plot "${row.name}" under Landlord ${row.landlordName} (${row.commissionRate}% commission${row.caretakerName ? `, Caretaker: ${row.caretakerName}` : ", No Caretaker"}).`,
+        summary: `Created plot "${row.name}" under Landlord ${row.landlordName} (${commissionLabel(resolvePlotTerms(row, agency))} commission${row.caretakerName ? `, Caretaker: ${row.caretakerName}` : ", No Caretaker"}).`,
       });
 
       return row;

@@ -18,6 +18,17 @@
  *
  *   water: shared_master_meter   — one master bill split across occupied units
  *          individual_submeter   — per-unit meter readings × rate
+ *
+ * Since migration 0015 a water charge is also captured in one of two ENTRY
+ * modes (`water_billing_mode`, per plot with a per-unit override):
+ *   `direct`  — Direct Amount/Arrears (default): type the arrears B/F and
+ *               the monthly charge straight onto the account
+ *               (`setWaterBillDirect`), no readings needed
+ *   `metered` — Meter Reading Mode: Previous/Current readings × rate
+ *               (`saveUnitUtilityReading` with both readings)
+ * The entry mode is orthogonal to the metering mode above and is stamped on
+ * the tenant (`water_current_mode`) whenever a bill is set, so the ledger
+ * can show how the open bill was captured.
  *   power: individual_token      — each unit has its own KPLC prepaid token
  *                                  meter. Reference ONLY (token purchases are
  *                                  logged, never billed): excluded from monthly
@@ -57,7 +68,14 @@ import {
 import { formatKES, formatKESDecimal, getCurrentPeriod } from "./format";
 import { agencyPublicPhone } from "./platform-contact";
 import { writeAuditLog } from "./audit";
-import { billedAmount, chargeWater, withNetWater } from "./water-balance";
+import { billedAmount, chargeWater, loadWaterPaid, withNetWater } from "./water-balance";
+import {
+  computeWaterLedger,
+  effectiveWaterEntryMode,
+  isWaterEntryMode,
+  normalizeWaterEntryMode,
+  type WaterEntryMode,
+} from "./water-billing";
 import {
   classifyUtilityProof,
   destinationWarning,
@@ -256,6 +274,26 @@ export interface UtilityBill {
   /** Effective metering mode for this unit (plot mode + per-unit override). */
   mode: string;
   /**
+   * Water only: the effective ENTRY mode (`direct` | `metered`) — plot
+   * default plus the unit override. Empty for power.
+   */
+  entryMode?: string;
+  /** Water only: the unit's stored entry-mode override ('' = plot default). */
+  entryModeOverride?: string;
+  /**
+   * Water only: the entry mode that produced the open bill
+   * ('direct' | 'metered' | 'shared' | ''). Falls back to the effective
+   * entry mode when nothing has been stamped yet.
+   */
+  currentMode?: string;
+  /** Water only: arrears B/F and current bill as billed (gross, pre-payment). */
+  arrearsBf?: number;
+  currentGross?: number;
+  /** Water only: Water Paid applied to the open bills (incl. credit slice). */
+  paidAmount?: number;
+  /** Water only: overpayment held as credit against the next bill. */
+  credit?: number;
+  /**
    * TRUE for prepaid-token power: the meter/token is a reference only, so the
    * bill, arrears and payment-proof collection are all excluded.
    */
@@ -318,6 +356,21 @@ export async function tenantBillSnapshot(input: {
   const powerCurrent = Number(tenant.currentPowerBill) || 0;
   const powerArrears = Number(tenant.powerArrears) || 0;
 
+  // Gross billed figures + Water Paid for the ledger columns, from the RAW
+  // columns (before withNetWater netted payments off them).
+  const waterPaidTotal =
+    (await loadWaterPaid(input.agencyId, [tenant.id])).get(tenant.id) ?? 0;
+  const ledger = computeWaterLedger({
+    currentWaterBill: Number(row.tenant.currentWaterBill) || 0,
+    waterArrears: Number(row.tenant.waterArrears) || 0,
+    waterPaidApplied: Number(row.tenant.waterPaidApplied) || 0,
+    waterPaid: waterPaidTotal,
+  });
+  const entryMode = effectiveWaterEntryMode(
+    plot.waterBillingMode,
+    tenant.waterBillingModeOverride
+  );
+
   const water: UtilityBill = {
     kind: "water",
     currentBill: waterCurrent,
@@ -329,6 +382,13 @@ export async function tenantBillSnapshot(input: {
     token: "",
     tenantPayable: waterResponsibility === "tenant",
     mode: waterMode,
+    entryMode,
+    entryModeOverride: tenant.waterBillingModeOverride || "",
+    currentMode: tenant.waterCurrentMode || entryMode,
+    arrearsBf: ledger.arrearsBf,
+    currentGross: ledger.currentBill,
+    paidAmount: ledger.paid,
+    credit: ledger.credit,
     referenceOnly: false,
   };
 
@@ -473,6 +533,253 @@ export async function setPowerBill(input: {
 }
 
 /**
+ * Direct Amount water billing (migration 0015): sets a tenant's Monthly Water
+ * Charge and Water Arrears B/F straight onto the account — no meter readings.
+ *
+ * `amount` is the month's charge as billed (gross) and `arrearsBf`, when
+ * given, is the B/F as billed (gross). Both are written to the RAW tenant
+ * columns with `waterPaidApplied` preserved, so payments already received
+ * keep allocating arrears-first exactly as `netWater` expects: re-saving the
+ * figures the ledger shows changes nothing, and editing them moves the
+ * balance by the edit. Omitting `arrearsBf` keeps the current B/F, except
+ * when the billing month rolls forward — then whatever is still unpaid from
+ * the month that just closed becomes the B/F (the chargeWater convention)
+ * and the cash that settled that month stays applied to it.
+ *
+ * A per-unit bill under a shared master meter is refused: the share comes
+ * from the plot's master capture (`save_shared_bill`), never a typed amount.
+ */
+export async function setWaterBillDirect(input: {
+  agencyId: string;
+  tenantId: string;
+  /** Monthly water charge (gross, KES); recomputed from readings when metered. */
+  amount: number;
+  /** Water Arrears B/F as billed (gross, KES); omit to keep/roll forward. */
+  arrearsBf?: number;
+  billingMonth?: string;
+  /**
+   * Entry mode for this bill. 'metered' requires prev/curr readings + a rate
+   * and stamps the bill as metered; anything else is a Direct Amount entry.
+   */
+  entryMode?: string;
+  prevReading?: number | null;
+  currReading?: number | null;
+  ratePerUnit?: number;
+  actorName: string;
+  actorRole?: string;
+}): Promise<{ ok: boolean; error?: string; snapshot?: TenantBillSnapshot }> {
+  const round = (value: number) => Math.round((Number(value) || 0) * 100) / 100;
+  const round3 = (value: number) => Math.round((Number(value) || 0) * 1000) / 1000;
+  const metered = input.entryMode === "metered";
+  let amount = round(input.amount);
+  let unitsConsumed = 0;
+  let ratePerUnit = 0;
+  if (metered) {
+    const prev = input.prevReading == null ? null : Number(input.prevReading);
+    const curr = input.currReading == null ? null : Number(input.currReading);
+    ratePerUnit = round3(input.ratePerUnit ?? 0);
+    if (prev === null || curr === null || !Number.isFinite(prev) || !Number.isFinite(curr)) {
+      return { ok: false, error: "Enter both the previous and current meter readings." };
+    }
+    if (curr < prev) {
+      return { ok: false, error: "Current reading is below the previous reading. Check the meter." };
+    }
+    if (!(ratePerUnit > 0)) {
+      return { ok: false, error: "Enter the water rate per unit for the metered calculation." };
+    }
+    unitsConsumed = round3(curr - prev);
+    amount = round(unitsConsumed * ratePerUnit);
+  }
+  if (!Number.isFinite(amount) || amount < 0) {
+    return { ok: false, error: "The water charge cannot be negative." };
+  }
+  const arrearsBf =
+    input.arrearsBf === undefined ? undefined : round(input.arrearsBf);
+  if (arrearsBf !== undefined && (!Number.isFinite(arrearsBf) || arrearsBf < 0)) {
+    return { ok: false, error: "Water arrears B/F cannot be negative." };
+  }
+  const month = /^(\d{4})-(0[1-9]|1[0-2])$/.test(input.billingMonth ?? "")
+    ? input.billingMonth!
+    : getCurrentPeriod();
+
+  const [row] = await db
+    .select({ tenant: tenants, plot: plots })
+    .from(tenants)
+    .innerJoin(plots, eq(plots.id, tenants.plotId))
+    .where(and(eq(tenants.id, input.tenantId), eq(tenants.agencyId, input.agencyId)))
+    .limit(1);
+  if (!row) return { ok: false, error: "Tenant not found in this agency." };
+  const { tenant: t, plot } = row;
+
+  const meteringMode = effectiveWaterMode(plot.waterMode, t.waterModeOverride);
+  if (meteringMode === "shared_master_meter") {
+    return {
+      ok: false,
+      error:
+        "This unit is on the plot's shared master meter — capture the master water bill for the plot instead of a per-unit amount.",
+    };
+  }
+
+  const openMonth = t.waterBillingMonth || "";
+  const rawCurrent = Number(t.currentWaterBill) || 0;
+  const rawArrears = Number(t.waterArrears) || 0;
+  const rawApplied = Number(t.waterPaidApplied) || 0;
+  const paidTotal =
+    (await loadWaterPaid(input.agencyId, [t.id])).get(t.id) ?? 0;
+  const before = computeWaterLedger({
+    currentWaterBill: rawCurrent,
+    waterArrears: rawArrears,
+    waterPaidApplied: rawApplied,
+    waterPaid: paidTotal,
+  });
+
+  const now = new Date();
+  let nextCurrent = amount;
+  let nextArrears = rawArrears;
+  let nextApplied = rawApplied;
+  let nextMonth = openMonth || month;
+
+  if (openMonth && month < openMonth) {
+    // Correcting an earlier month: the difference lands in arrears B/F (the
+    // chargeWater convention), the open month's charge is untouched.
+    const previousAmount = await billedAmount({
+      agencyId: input.agencyId,
+      tenantId: t.id,
+      kind: "water",
+      billingPeriod: month,
+    });
+    nextArrears = Math.max(0, round(rawArrears + amount - previousAmount));
+    nextCurrent = rawCurrent;
+    nextMonth = openMonth;
+  } else if (openMonth && month > openMonth) {
+    // Rolling into a new month: the unpaid balance of the closing cycle
+    // becomes the B/F, and the cash that settled that cycle stays applied
+    // to it (only leftover credit keeps allocating forward).
+    const allocatedToClosing = round(rawArrears + rawCurrent - before.balanceDue);
+    const unappliedBefore = round(paidTotal - rawApplied);
+    const leftoverCredit = Math.max(0, round(unappliedBefore - allocatedToClosing));
+    nextArrears = arrearsBf ?? before.balanceDue;
+    nextCurrent = amount;
+    nextApplied = round(paidTotal - leftoverCredit);
+    nextMonth = month;
+  } else {
+    nextArrears = arrearsBf ?? rawArrears;
+    nextCurrent = amount;
+    nextMonth = month;
+  }
+
+  const stampMode = metered ? "metered" : "direct";
+  await db
+    .update(tenants)
+    .set({
+      currentWaterBill: nextCurrent,
+      waterArrears: nextArrears,
+      waterBillingMonth: nextMonth,
+      waterPaidApplied: nextApplied,
+      waterCurrentMode: stampMode,
+      updatedAt: now,
+    })
+    .where(and(eq(tenants.id, t.id), eq(tenants.agencyId, input.agencyId)));
+
+  // Keep the unit-bill history in step (proof fields preserved on conflict).
+  const unitValues = {
+    agencyId: input.agencyId,
+    plotId: t.plotId,
+    tenantId: t.id,
+    kind: "water" as const,
+    billingPeriod: month,
+    mode: metered ? meteringMode : "direct_amount",
+    meterNo: (t.waterMeterNo ?? "").slice(0, 60),
+    accountNo: (t.waterAccountNo ?? "").slice(0, 60),
+    prevReading: metered ? (input.prevReading ?? null) : null,
+    currReading: metered ? (input.currReading ?? null) : null,
+    unitsConsumed: metered ? unitsConsumed : 0,
+    ratePerUnit: metered ? ratePerUnit : 0,
+    amount,
+    flatFee: 0,
+    flatFeeLabel: "",
+    splitFormula: metered
+      ? `${unitsConsumed} units × ${formatKESDecimal(ratePerUnit)} = ${formatKESDecimal(amount)}`
+      : "Direct Amount",
+    weight: 1,
+    dueDate: "",
+    createdBy: input.actorName,
+    updatedAt: now,
+  };
+  await db
+    .insert(utilityUnitBills)
+    .values({ id: `uub-${crypto.randomUUID().slice(0, 12)}`, ...unitValues, createdAt: now })
+    .onConflictDoUpdate({
+      target: [
+        utilityUnitBills.agencyId,
+        utilityUnitBills.tenantId,
+        utilityUnitBills.kind,
+        utilityUnitBills.billingPeriod,
+      ],
+      set: {
+        mode: unitValues.mode,
+        amount: unitValues.amount,
+        prevReading: unitValues.prevReading,
+        currReading: unitValues.currReading,
+        unitsConsumed: unitValues.unitsConsumed,
+        ratePerUnit: unitValues.ratePerUnit,
+        splitFormula: unitValues.splitFormula,
+        updatedAt: now,
+      },
+    });
+
+  const after = computeWaterLedger({
+    currentWaterBill: nextCurrent,
+    waterArrears: nextArrears,
+    waterPaidApplied: nextApplied,
+    waterPaid: paidTotal,
+  });
+
+  await writeAuditLog({
+    agencyId: input.agencyId,
+    actorRole: input.actorRole ?? "admin",
+    actorName: input.actorName,
+    action: "utility.water_direct_set",
+    entityType: "tenant",
+    entityId: t.id,
+    summary: `${metered ? "Metered" : "Direct"} water bill for ${t.fullName} (${t.unitNumber}, ${month}) set — charge ${formatKES(amount)}, arrears B/F ${formatKES(after.arrearsBf)}, total due ${formatKES(after.totalDue)}, paid ${formatKES(after.paid)}, balance ${formatKES(after.balanceDue)}.`,
+    before: {
+      currentWaterBill: rawCurrent,
+      waterArrears: rawArrears,
+      waterBillingMonth: openMonth,
+      balanceDue: before.balanceDue,
+      credit: before.credit,
+    },
+    after: {
+      currentWaterBill: nextCurrent,
+      waterArrears: nextArrears,
+      waterBillingMonth: nextMonth,
+      totalDue: after.totalDue,
+      paid: after.paid,
+      balanceDue: after.balanceDue,
+      credit: after.credit,
+      mode: stampMode,
+    },
+    metadata: {
+      billingMonth: month,
+      plotId: plot.id,
+      entryMode: stampMode as WaterEntryMode,
+      prevReading: unitValues.prevReading,
+      currReading: unitValues.currReading,
+      unitsConsumed,
+      ratePerUnit,
+    },
+  });
+
+  const snapshot = await tenantBillSnapshot({
+    agencyId: input.agencyId,
+    tenantId: t.id,
+    billingPeriod: month,
+  });
+  return { ok: true, snapshot: snapshot ?? undefined };
+}
+
+/**
  * Records the responsibility flag for a plot's utilities. Utility money is
  * pass-through, so flipping this changes who is billed — never the commission.
  */
@@ -581,12 +888,20 @@ export async function setPlotUtilityModes(input: {
   plotId: string;
   waterMode?: string;
   powerMode?: string;
+  /** Water ENTRY mode default for the plot: 'direct' | 'metered' (0015). */
+  waterBillingMode?: string;
   actorName: string;
   actorRole?: string;
 }): Promise<{
   ok: boolean;
   error?: string;
-  plot?: { id: string; name: string; waterMode: string; powerMode: string };
+  plot?: {
+    id: string;
+    name: string;
+    waterMode: string;
+    powerMode: string;
+    waterBillingMode: string;
+  };
 }> {
   if (input.waterMode !== undefined && !isWaterBillingMode(input.waterMode)) {
     return { ok: false, error: "Unknown water mode." };
@@ -594,10 +909,18 @@ export async function setPlotUtilityModes(input: {
   if (input.powerMode !== undefined && !isPowerBillingMode(input.powerMode)) {
     return { ok: false, error: "Unknown power mode." };
   }
+  if (
+    input.waterBillingMode !== undefined &&
+    !isWaterEntryMode(input.waterBillingMode)
+  ) {
+    return { ok: false, error: "Unknown water billing mode. Use direct or metered." };
+  }
 
   const patch: Partial<typeof plots.$inferInsert> = {};
   if (input.waterMode !== undefined) patch.waterMode = input.waterMode;
   if (input.powerMode !== undefined) patch.powerMode = input.powerMode;
+  if (input.waterBillingMode !== undefined)
+    patch.waterBillingMode = input.waterBillingMode;
   if (Object.keys(patch).length === 0) {
     return { ok: false, error: "Provide waterMode and/or powerMode." };
   }
@@ -611,6 +934,7 @@ export async function setPlotUtilityModes(input: {
       name: plots.name,
       waterMode: plots.waterMode,
       powerMode: plots.powerMode,
+      waterBillingMode: plots.waterBillingMode,
     });
 
   if (!updated.length) return { ok: false, error: "Plot not found in this agency." };
@@ -622,8 +946,12 @@ export async function setPlotUtilityModes(input: {
     action: "utility.modes_set",
     entityType: "plot",
     entityId: input.plotId,
-    summary: `Billing modes for ${updated[0].name} set — water: ${updated[0].waterMode}, power: ${updated[0].powerMode}.`,
-    metadata: { waterMode: updated[0].waterMode, powerMode: updated[0].powerMode },
+    summary: `Billing modes for ${updated[0].name} set — water: ${updated[0].waterMode}, water entry: ${normalizeWaterEntryMode(updated[0].waterBillingMode)}, power: ${updated[0].powerMode}.`,
+    metadata: {
+      waterMode: updated[0].waterMode,
+      powerMode: updated[0].powerMode,
+      waterBillingMode: updated[0].waterBillingMode,
+    },
   });
 
   return { ok: true, plot: updated[0] };
@@ -642,6 +970,11 @@ export async function setUnitUtilityModes(input: {
   waterMode?: string;
   /** Empty string clears the override; otherwise a valid power mode. */
   powerMode?: string;
+  /**
+   * Water ENTRY-mode override: '' clears it (follow the plot), otherwise
+   * 'direct' | 'metered' pins this unit's capture screen (migration 0015).
+   */
+  waterBillingMode?: string;
   actorName: string;
   actorRole?: string;
 }): Promise<{ ok: boolean; error?: string }> {
@@ -658,6 +991,12 @@ export async function setUnitUtilityModes(input: {
     }
     patch.powerModeOverride = input.powerMode;
   }
+  if (input.waterBillingMode !== undefined) {
+    if (input.waterBillingMode !== "" && !isWaterEntryMode(input.waterBillingMode)) {
+      return { ok: false, error: "Unknown water billing mode. Use direct or metered." };
+    }
+    patch.waterBillingModeOverride = input.waterBillingMode;
+  }
   if (Object.keys(patch).length <= 1) {
     return { ok: false, error: "Provide waterMode and/or powerMode." };
   }
@@ -672,6 +1011,7 @@ export async function setUnitUtilityModes(input: {
       unitNumber: tenants.unitNumber,
       waterModeOverride: tenants.waterModeOverride,
       powerModeOverride: tenants.powerModeOverride,
+      waterBillingModeOverride: tenants.waterBillingModeOverride,
     });
   if (!updated) return { ok: false, error: "Tenant not found in this agency." };
 
@@ -682,10 +1022,11 @@ export async function setUnitUtilityModes(input: {
     action: "utility.unit_modes_set",
     entityType: "tenant",
     entityId: updated.id,
-    summary: `Billing-mode override for ${updated.fullName} (${updated.unitNumber}) — water: ${updated.waterModeOverride || "plot default"}, power: ${updated.powerModeOverride || "plot default"}.`,
+    summary: `Billing-mode override for ${updated.fullName} (${updated.unitNumber}) — water: ${updated.waterModeOverride || "plot default"}, water entry: ${updated.waterBillingModeOverride || "plot default"}, power: ${updated.powerModeOverride || "plot default"}.`,
     metadata: {
       waterModeOverride: updated.waterModeOverride,
       powerModeOverride: updated.powerModeOverride,
+      waterBillingModeOverride: updated.waterBillingModeOverride,
     },
   });
   return { ok: true };
@@ -709,6 +1050,8 @@ async function applyTenantUtilityCharge(input: {
   billingMonth: string;
   /** What this month was billed at before. */
   previousAmount: number;
+  /** Water entry mode that produced the charge ('direct'|'metered'|'shared'). */
+  waterModeEntry?: string;
 }): Promise<{ carriedArrears: number }> {
   const { tenant, kind, billingMonth } = input;
   const amount = Math.round((Number(input.amount) || 0) * 100) / 100;
@@ -720,6 +1063,7 @@ async function applyTenantUtilityCharge(input: {
       amount,
       billingMonth,
       previousAmount: input.previousAmount,
+      mode: input.waterModeEntry,
     });
   }
 
@@ -1038,6 +1382,7 @@ export async function saveSharedUtilityBill(input: {
       amount: share.share,
       billingMonth: billingPeriod,
       previousAmount,
+      waterModeEntry: input.kind === "water" ? "shared" : undefined,
     });
   }
 
@@ -1277,6 +1622,14 @@ export async function saveUnitUtilityReading(input: {
     amount,
     billingMonth: billingPeriod,
     previousAmount,
+    // A computed reading charge is Metered; a typed amount with no readings
+    // behind it is a Direct Amount entry (migration 0015).
+    waterModeEntry:
+      input.kind === "water"
+        ? unitsConsumed > 0
+          ? "metered"
+          : "direct"
+        : undefined,
   });
 
   await writeAuditLog({

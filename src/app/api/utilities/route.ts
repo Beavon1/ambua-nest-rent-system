@@ -33,6 +33,7 @@ import {
   saveUnitUtilityReading,
   setPlotUtilityModes,
   setPowerBill,
+  setWaterBillDirect,
   setPrepaidTokenReference,
   setUnitUtilityModes,
   setUtilityResponsibility,
@@ -43,6 +44,7 @@ import {
   type UtilityKind,
 } from "@/lib/utility-billing";
 import { parseKplcBillSms, looksLikeKplcSms } from "@/lib/kplc-sms";
+import { isWaterEntryMode, normalizeWaterEntryMode } from "@/lib/water-billing";
 import { PROOF_STATUS_LABELS, type ProofStatus } from "@/lib/utility-payment-proof";
 import { getCurrentPeriod, formatPeriodLabel } from "@/lib/format";
 import { sendWindowedWhatsApp } from "@/lib/whatsapp-delivery";
@@ -70,6 +72,7 @@ const bodySchema = z.object({
   action: z
     .enum([
       "set_power",
+      "set_water_direct",
       "set_responsibility",
       "set_modes",
       "set_unit_modes",
@@ -97,6 +100,14 @@ const bodySchema = z.object({
   // ---- metering modes ----------------------------------------------------
   waterMode: z.string().trim().max(40).optional(),
   powerMode: z.string().trim().max(40).optional(),
+  // ---- water ENTRY mode (0015): direct | metered -------------------------
+  waterBillingMode: z.string().trim().max(40).optional(),
+  waterBillingModeOverride: z.string().trim().max(40).optional(),
+  /** Direct set: remember the entry mode chosen for this bill on the unit. */
+  entryMode: z.enum(["direct", "metered"]).optional(),
+  saveAsUnitDefault: z.boolean().optional(),
+  /** Direct set: Water Arrears B/F as billed (gross KES). */
+  arrearsBf: z.number().finite().nonnegative().optional(),
   // ---- shared master bill ------------------------------------------------
   masterTotal: z.number().finite().nonnegative().optional(),
   masterPrevReading: z.number().finite().optional(),
@@ -332,6 +343,8 @@ export async function GET(request: NextRequest) {
           waterAccountNo: tenants.waterAccountNo,
           waterMeterNo: tenants.waterMeterNo,
           waterModeOverride: tenants.waterModeOverride,
+          waterBillingModeOverride: tenants.waterBillingModeOverride,
+          waterCurrentMode: tenants.waterCurrentMode,
           powerModeOverride: tenants.powerModeOverride,
         })
         .from(tenants)
@@ -384,6 +397,8 @@ export async function GET(request: NextRequest) {
               meterOverride: row?.waterMeterNo ?? "",
               accountOverride: row?.waterAccountNo ?? "",
               modeOverride: row?.waterModeOverride ?? "",
+              billingModeOverride: row?.waterBillingModeOverride ?? "",
+              currentMode: row?.waterCurrentMode || snapshotPayload(snapshot).water.currentMode || "",
               unitBill: waterBill,
             },
             power: {
@@ -410,6 +425,7 @@ export async function GET(request: NextRequest) {
             waterResponsibility: plot.waterResponsibility || "",
             powerResponsibility: plot.powerResponsibility || "",
             waterMode: normalizeWaterBillingMode(plot.waterMode),
+            waterBillingMode: normalizeWaterEntryMode(plot.waterBillingMode),
             powerMode: normalizePowerBillingMode(plot.powerMode),
             waterPaybillBusinessNo: plot.waterPaybillBusinessNo || "",
             waterPaybillAccountNo: plot.waterPaybillAccountNo || "",
@@ -600,7 +616,9 @@ export async function POST(request: NextRequest) {
       }
       if (
         (input.waterMode !== undefined && !isWaterBillingMode(input.waterMode)) ||
-        (input.powerMode !== undefined && !isPowerBillingMode(input.powerMode))
+        (input.powerMode !== undefined && !isPowerBillingMode(input.powerMode)) ||
+        (input.waterBillingMode !== undefined &&
+          !isWaterEntryMode(input.waterBillingMode))
       ) {
         return Response.json(
           { error: "Unknown metering mode.", code: "INVALID_INPUT" },
@@ -617,6 +635,7 @@ export async function POST(request: NextRequest) {
           plotId: input.plotId,
           waterMode: input.waterMode,
           powerMode: input.powerMode,
+          waterBillingMode: input.waterBillingMode,
           actorName: actor.actorName,
           actorRole: actor.role,
         })
@@ -664,6 +683,16 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
+      if (
+        input.waterBillingModeOverride !== undefined &&
+        input.waterBillingModeOverride !== "" &&
+        !isWaterEntryMode(input.waterBillingModeOverride)
+      ) {
+        return Response.json(
+          { error: "Unknown water billing mode. Use direct or metered.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
 
       const tenantCheck = await scopedTenant(actor, input.tenantId);
       if ("response" in tenantCheck) return tenantCheck.response;
@@ -674,6 +703,7 @@ export async function POST(request: NextRequest) {
           tenantId: input.tenantId,
           waterMode: input.waterMode,
           powerMode: input.powerMode,
+          waterBillingMode: input.waterBillingModeOverride,
           actorName: actor.actorName,
           actorRole: actor.role,
         })
@@ -1125,6 +1155,75 @@ export async function POST(request: NextRequest) {
         billingPeriod,
         results,
         summary,
+      });
+    }
+
+    // ---- Direct Amount water bill (0015) -----------------------------------
+    // Types the monthly charge (and optionally the arrears B/F) straight onto
+    // the tenant's account — no readings. Caretakers may set bills (same gate
+    // as readings); remembering the chosen entry mode on the unit is a mode
+    // change, so it stays with the office (`approve_records`).
+    if (input.action === "set_water_direct") {
+      if (!input.tenantId || input.amount === undefined) {
+        return Response.json(
+          {
+            error: "tenantId and amount are required to set a direct water bill.",
+            code: "INVALID_INPUT",
+          },
+          { status: 400 }
+        );
+      }
+      const tenantCheck = await scopedTenant(actor, input.tenantId);
+      if ("response" in tenantCheck) return tenantCheck.response;
+
+      const billingMonth =
+        input.billingMonth || input.billingPeriod || getCurrentPeriod();
+      const result = await withDatabaseReady(() =>
+        setWaterBillDirect({
+          agencyId: actor.agencyId,
+          tenantId: input.tenantId!,
+          amount: input.amount!,
+          arrearsBf: input.arrearsBf,
+          billingMonth,
+          entryMode: input.entryMode,
+          prevReading: input.prevReading ?? null,
+          currReading: input.currReading ?? null,
+          ratePerUnit: input.ratePerUnit,
+          actorName: actor.actorName,
+          actorRole: actor.role,
+        })
+      );
+      if (!result.ok) {
+        return Response.json(
+          { error: result.error ?? "Failed to set the water bill", code: "FAILED" },
+          { status: 400 }
+        );
+      }
+
+      let warning = "";
+      if (input.saveAsUnitDefault && input.entryMode) {
+        if (actor.role === "admin" && staffCan(actor, "approve_records")) {
+          const saved = await withDatabaseReady(() =>
+            setUnitUtilityModes({
+              agencyId: actor.agencyId,
+              tenantId: input.tenantId!,
+              waterBillingMode: input.entryMode,
+              actorName: actor.actorName,
+              actorRole: actor.role,
+            })
+          );
+          if (!saved.ok) warning = saved.error ?? "Bill saved, but the unit default mode was not saved.";
+        } else {
+          warning =
+            "Bill saved. Only the agency owner or office can remember this as the unit's default water mode.";
+        }
+      }
+
+      return Response.json({
+        ok: true,
+        action: "set_water_direct",
+        snapshot: result.snapshot ? snapshotPayload(result.snapshot) : null,
+        warning: warning || null,
       });
     }
 

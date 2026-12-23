@@ -19,7 +19,8 @@ import {
 } from "./format";
 import type { WhatsAppReceiptStatus } from "./types";
 import { writeAuditLog } from "./audit";
-import { chargeLabel, rentCredit } from "./payment-allocation";
+import { chargeLabel, rentCredit, waterCredit } from "./payment-allocation";
+import { netWater } from "./water-balance";
 import { recordWhatsAppMessage } from "./whatsapp-log";
 
 export interface WhatsAppReceiptFormatInput {
@@ -43,6 +44,10 @@ export interface WhatsAppReceiptFormatInput {
   tenantName: string;
   remainingBalance: number;
   creditBalance?: number;
+  /** Signed water balance after this payment (negative = water credit). */
+  waterBalance?: number;
+  /** Signed combined rent + water balance (negative = overall credit). */
+  combinedBalance?: number;
 }
 
 export function buildFormattedWhatsAppReceiptText(
@@ -60,10 +65,24 @@ export function buildFormattedWhatsAppReceiptText(
 
   const balanceLine =
     (input.creditBalance ?? 0) > 0
-      ? `Credit Balance: CR ${formatKES(input.creditBalance ?? 0, currency)}`
-      : `Remaining Balance: ${formatKES(Math.max(0, input.remainingBalance), currency)}`;
+      ? `Rent Credit Balance: CR ${formatKES(input.creditBalance ?? 0, currency)}`
+      : `Rent Balance: ${formatKES(Math.max(0, input.remainingBalance), currency)}`;
+  const signedLine = (label: string, value: number) =>
+    value < 0
+      ? `${label}: CR ${formatKES(Math.abs(value), currency)}`
+      : `${label}: ${formatKES(value, currency)}`;
+  const waterLine =
+    input.waterBalance !== undefined
+      ? `\n${signedLine("Water Balance", input.waterBalance)}`
+      : "";
+  const combinedLine =
+    input.combinedBalance !== undefined
+      ? `\n${signedLine("Combined Total Payable", input.combinedBalance)}`
+      : "";
+  const isWaterReceipt =
+    input.chargeLabel != null && input.chargeLabel.toLowerCase().includes("water");
 
-  return `*OFFICIAL RENT RECEIPT — ${brand.toUpperCase()}*
+  return `*${isWaterReceipt ? "OFFICIAL WATER BILL RECEIPT" : "OFFICIAL RENT RECEIPT"} — ${brand.toUpperCase()}*
 Receipt No: *${receiptNo}*
 Tenant: *${input.tenantName}*
 Property & Unit: *${input.plotName} — Unit ${input.unitNumber}*
@@ -73,7 +92,7 @@ ${input.chargeLabel && input.chargeLabel !== "Rent" ? `Payment For: *${input.cha
 Payment Channel: *${input.paymentMethod}${input.mpesaCode ? ` · Ref: ${input.mpesaCode}` : ""}*
 Date of Payment: *${formatShortDate(input.paymentDate)}*
 Date Logged to System: *${formatDateTimeKE(input.loggedAt)}*
-${balanceLine}
+${balanceLine}${waterLine}${combinedLine}
 
 ${input.thankYouNote || "Thank you for your timely rent payment!"}
 — ${brand}${input.agencyPhone ? ` | Tel: ${input.agencyPhone}` : ""}`;
@@ -187,6 +206,21 @@ export async function dispatchWhatsAppReceipt(options: {
   const remainingBalance = Math.max(0, expected - totalPaid);
   const creditBalance = totalPaid > expected ? totalPaid - expected : 0;
 
+  // Water balance is account-wide (all periods), shown separately from rent.
+  const allTenantPayments = await db
+    .select()
+    .from(payments)
+    .where(eq(payments.tenantId, payment.tenantId));
+  const waterNet = tenant
+    ? netWater(
+        tenant,
+        allTenantPayments.reduce((sum, p) => sum + waterCredit(p), 0)
+      )
+    : { due: 0, credit: 0 };
+  const round2 = (value: number) => Math.round(value * 100) / 100;
+  const waterBalance = round2(waterNet.due - waterNet.credit);
+  const combinedBalance = round2(remainingBalance - creditBalance + waterBalance);
+
   const receiptText = buildFormattedWhatsAppReceiptText({
     agencyName: agency?.name || "",
     agencyDisplayName: agency?.displayName || agency?.name || "",
@@ -207,6 +241,8 @@ export async function dispatchWhatsAppReceipt(options: {
     tenantName: tenant?.fullName || "Tenant",
     remainingBalance,
     creditBalance,
+    waterBalance,
+    combinedBalance,
   });
 
   const tenantPhone = tenant?.phone || "";
@@ -327,7 +363,7 @@ export async function dispatchWhatsAppReceipt(options: {
       messageType: "thank_you",
       channel: "whatsapp",
       billingPeriod: payment.billingPeriod,
-      subject: `WhatsApp Rent Receipt — ${payment.mpesaCode || formatKES(payment.amount)}`,
+      subject: `WhatsApp ${chargeLabel(payment)} Receipt — ${payment.mpesaCode || formatKES(payment.amount)}`,
       body: receiptText,
       recipientPhone: tenant.phone,
     });

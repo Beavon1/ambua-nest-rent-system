@@ -81,6 +81,11 @@ interface UnitBill {
     modeOverride: string;
     meterOverride: string;
     accountOverride: string;
+    /** Water entry mode behind the open bill: direct | metered | shared. */
+    entryMode?: string;
+    entryModeOverride?: string;
+    billingModeOverride?: string;
+    currentMode?: string;
     unitBill: UnitBillRow | null;
   };
   power: {
@@ -126,6 +131,8 @@ interface PlotInfo {
   powerResponsibility: string;
   waterMode: string;
   powerMode: string;
+  /** Plot default water entry mode: direct | metered. */
+  waterBillingMode?: string;
   waterPaybillBusinessNo: string;
   waterPaybillAccountNo: string;
 }
@@ -206,6 +213,11 @@ const inputClass =
 const WATER_MODE_OPTIONS = [
   { value: "individual_submeter", label: "Individual submeter" },
   { value: "shared_master_meter", label: "Shared master meter (split)" },
+];
+/** Water ENTRY mode (how the charge is typed in) — orthogonal to metering. */
+const WATER_ENTRY_OPTIONS = [
+  { value: "direct", label: "Direct Amount" },
+  { value: "metered", label: "Meter Reading" },
 ];
 const POWER_MODE_OPTIONS = [
   { value: "individual_token", label: "Prepaid token — own meter (reference)" },
@@ -366,6 +378,8 @@ export function UtilityBillsPanel() {
     water: "individual_submeter",
     power: "individual_postpaid",
   });
+  /** Plot default water entry mode for new bills (Direct Amount by default). */
+  const [waterEntryMode, setWaterEntryMode] = useState<"direct" | "metered">("direct");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -503,6 +517,7 @@ export function UtilityBillsPanel() {
         water: data.plot?.waterMode || "individual_submeter",
         power: normPowerMode(data.plot?.powerMode),
       });
+      setWaterEntryMode(data.plot?.waterBillingMode === "metered" ? "metered" : "direct");
       setCanSetResponsibility(Boolean(data.canSetResponsibility));
       setCanSetModes(Boolean(data.canSetModes));
       setCanSetBills(data.canSetBills !== false);
@@ -586,8 +601,14 @@ export function UtilityBillsPanel() {
     setError(null);
     setNotice(null);
     try {
-      await post({ action: "set_modes", plotId, waterMode: modes.water, powerMode: modes.power });
-      setNotice("Metering modes updated for this plot.");
+      await post({
+        action: "set_modes",
+        plotId,
+        waterMode: modes.water,
+        powerMode: modes.power,
+        waterBillingMode: waterEntryMode,
+      });
+      setNotice("Metering modes and the default water entry mode updated for this plot.");
       reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save modes");
@@ -616,6 +637,34 @@ export function UtilityBillsPanel() {
       reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save the unit mode");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  /** Per-unit water ENTRY override ("" = follow the plot default). */
+  const saveUnitEntryMode = async (unit: UnitBill, value: string) => {
+    setBusy(`entry-${unit.tenantId}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await post({
+        action: "set_unit_modes",
+        tenantId: unit.tenantId,
+        waterBillingModeOverride: value,
+      });
+      setNotice(
+        `${unit.unitNumber}: water entry ${
+          value === "metered"
+            ? "pinned to Meter Reading"
+            : value === "direct"
+              ? "pinned to Direct Amount"
+              : "back to the plot default entry mode"
+        }.`
+      );
+      reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save the unit water entry mode");
     } finally {
       setBusy("");
     }
@@ -1259,7 +1308,7 @@ export function UtilityBillsPanel() {
       </div>
 
       {/* Metering modes — office/owner decision, changes what tenants are billed. */}
-      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+      <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <label className={labelClass}>Water metering mode</label>
           <div className="flex gap-1">
@@ -1313,6 +1362,39 @@ export function UtilityBillsPanel() {
               </button>
             )}
           </div>
+        </div>
+        <div>
+          <label className={labelClass}>Water entry mode (plot default)</label>
+          <div className="flex gap-1">
+            <select
+              className={inputClass}
+              value={waterEntryMode}
+              disabled={!canSetModes}
+              onChange={(event) =>
+                setWaterEntryMode(event.target.value === "metered" ? "metered" : "direct")
+              }
+            >
+              {WATER_ENTRY_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            {canSetModes && (
+              <button
+                type="button"
+                onClick={() => void saveModes()}
+                disabled={busy === "modes"}
+                className="rounded-lg border border-slate-300 px-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {busy === "modes" ? <Loader2 className="h-3 w-3 animate-spin" /> : "Save"}
+              </button>
+            )}
+          </div>
+          <p className="mt-1 text-[10px] leading-snug text-slate-500">
+            How new water bills are typed in. Direct Amount (default) needs no readings;
+            Meter Reading calculates from previous/current readings.
+          </p>
         </div>
         <div className="flex items-end">
           <p className="text-[10px] leading-snug text-slate-500">
@@ -1508,6 +1590,36 @@ export function UtilityBillsPanel() {
                                     </option>
                                   ))}
                                 </select>
+                                <select
+                                  className={`${inputClass} w-36 py-1 text-[10px]`}
+                                  value={
+                                    unit.water.billingModeOverride ??
+                                    unit.water.entryModeOverride ??
+                                    ""
+                                  }
+                                  disabled={!canSetModes || busy === `entry-${unit.tenantId}`}
+                                  aria-label={`Water entry override for unit ${unit.unitNumber}`}
+                                  onChange={(event) =>
+                                    void saveUnitEntryMode(unit, event.target.value)
+                                  }
+                                >
+                                  <option value="">Entry: plot default</option>
+                                  {WATER_ENTRY_OPTIONS.map((option) => (
+                                    <option key={option.value} value={option.value}>
+                                      {option.label}
+                                    </option>
+                                  ))}
+                                </select>
+                                <span className="block text-[9.5px] text-slate-400">
+                                  Open bill:{" "}
+                                  {unit.water.currentMode === "metered" ||
+                                  unit.water.entryMode === "metered"
+                                    ? "Metered"
+                                    : unit.water.currentMode === "shared" ||
+                                        unit.water.entryMode === "shared"
+                                      ? "Shared Split"
+                                      : "Direct Amount"}
+                                </span>
                               </div>
                             </td>
                             <td className="py-1.5 pr-2">

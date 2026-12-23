@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { db } from "@/db";
-import { payments, plots, tenants } from "@/db/schema";
+import { payments, plots, tenants, waterReminders } from "@/db/schema";
+import { loadWaterPaid, netWater } from "@/lib/water-balance";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
@@ -341,13 +342,43 @@ export async function POST(request: NextRequest) {
         approvedByRole: actor.staffRole || actor.role,
       }).catch(() => null);
 
+      // A water payment deducts from the tenant's water balance (the netting
+      // in water-balance.ts reads `water_amount` on every payment row, so the
+      // deduction is immediate on the next load, and any remainder still owed
+      // carries forward as next month's arrears B/F when the next bill is
+      // charged). Once the water account is clear, open water reminders are
+      // settled so the arrears list cannot go stale.
+      let waterBalance: { due: number; credit: number } | null = null;
+      let settledWaterReminders = 0;
+      if (split.water > 0) {
+        const paidWater =
+          (await loadWaterPaid(plot.agencyId, [tenant.id])).get(tenant.id) ?? 0;
+        const net = netWater(tenant, paidWater);
+        waterBalance = { due: net.due, credit: net.credit };
+        if (net.due <= 0) {
+          const cleared = await db
+            .update(waterReminders)
+            .set({ status: "settled", settledAt: now, updatedAt: now })
+            .where(
+              and(
+                eq(waterReminders.tenantId, tenant.id),
+                eq(waterReminders.status, "sent")
+              )
+            )
+            .returning({ id: waterReminders.id });
+          settledWaterReminders = cleared.length;
+        }
+      }
+
       await writeAuditLog({
         agencyId: plot.agencyId,
         actor,
-        action: "payment_recorded_manually",
+        action: split.water > 0 && split.water >= split.rent && split.rent === 0
+          ? "water_payment_recorded"
+          : "payment_recorded_manually",
         entityType: "payment",
         entityId: created.id,
-        summary: `Recorded KES ${Number(parsed.data.amount).toLocaleString()} (${parsed.data.paymentMethod}${mpesaCode ? `, ${mpesaCode}` : ""}) for ${tenant.fullName} — ${plot.name} Unit ${tenant.unitNumber}, period ${billingPeriod}.`,
+        summary: `Recorded KES ${Number(parsed.data.amount).toLocaleString()} (${parsed.data.paymentMethod}${mpesaCode ? `, ${mpesaCode}` : ""}) for ${tenant.fullName} — ${plot.name} Unit ${tenant.unitNumber}, period ${billingPeriod}${chargeType !== "rent" ? `, ${chargeType}` : ""}${waterBalance ? `, water balance after: ${waterBalance.due}` : ""}.`,
         after: {
           amount: parsed.data.amount,
           mpesaCode,
@@ -355,6 +386,13 @@ export async function POST(request: NextRequest) {
           paymentDate,
           billingPeriod,
           tenantId: tenant.id,
+          chargeType,
+          rentAmount: split.rent,
+          waterAmount: split.water,
+          depositAmount: split.deposit,
+          waterBalanceAfter: waterBalance?.due ?? null,
+          waterCreditAfter: waterBalance?.credit ?? null,
+          settledWaterReminders,
         },
       });
 
@@ -374,6 +412,8 @@ export async function POST(request: NextRequest) {
       return {
         payment: finalPayment ?? created,
         whatsappDelivery,
+        waterBalance,
+        settledWaterReminders,
         status: 201 as const,
       };
     });
@@ -387,7 +427,12 @@ export async function POST(request: NextRequest) {
     }
 
     return Response.json(
-      { payment: result.payment, whatsappDelivery: result.whatsappDelivery },
+      {
+        payment: result.payment,
+        whatsappDelivery: result.whatsappDelivery,
+        waterBalance: result.waterBalance,
+        settledWaterReminders: result.settledWaterReminders,
+      },
       { status: 201 }
     );
   } catch (error) {

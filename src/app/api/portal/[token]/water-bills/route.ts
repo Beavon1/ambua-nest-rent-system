@@ -146,6 +146,9 @@ export async function POST(
       }
     }
 
+    // A bill typed for the open month is a Direct Amount entry — stamp the
+    // mode behind it so the water ledger shows the right Billing Mode.
+    const stampDirect = parsed.data.billingMonth === currentMonth;
     const [updated] = await db
       .update(tenants)
       .set({
@@ -153,6 +156,7 @@ export async function POST(
         waterArrears: newArrears,
         waterBillingMonth: newMonth,
         waterPaidApplied: tenant.waterPaidApplied,
+        ...(stampDirect ? { waterCurrentMode: "direct" } : {}),
         updatedAt: new Date(),
       })
       .where(and(eq(tenants.id, tenant.id), eq(tenants.agencyId, link.agencyId)))

@@ -1,7 +1,8 @@
 import { formatShortDate } from "@/lib/format";
 import React from "react";
 import Link from "next/link";
-import { rentCredit } from "@/lib/payment-allocation";
+import { chargeLabel, rentCredit, waterCredit } from "@/lib/payment-allocation";
+import { netWater } from "@/lib/water-balance";
 import { redirect } from "next/navigation";
 import { and, asc, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
@@ -173,6 +174,48 @@ export default async function A4ReceiptPage({
   const totalPaid = history.reduce((sum, item) => sum + rentCredit(item), 0);
   const arrears = Number(row.tenant?.arrearsBroughtForward) || 0;
 
+  // Separate rent / water balances (never merged silently). The sparkline
+  // history above is capped at 12 rows, so balances use every payment.
+  const allPayments = await db
+    .select()
+    .from(payments)
+    .where(
+      and(
+        eq(payments.tenantId, row.payment.tenantId),
+        eq(payments.agencyId, row.payment.agencyId)
+      )
+    );
+  const penaltyDue = row.tenant?.lockoutActive
+    ? Math.max(0, Number(row.tenant.lockoutPenaltyDue) || 0)
+    : 0;
+  const rentBalance = Math.round(
+    (expectedRent + Math.max(0, arrears) + penaltyDue -
+      allPayments.reduce((sum, item) => sum + rentCredit(item), 0)) * 100
+  ) / 100;
+  const waterNet = row.tenant
+    ? netWater(
+        row.tenant,
+        allPayments.reduce((sum, item) => sum + waterCredit(item), 0)
+      )
+    : { due: 0, credit: 0 };
+  const waterBalance = Math.round((waterNet.due - waterNet.credit) * 100) / 100;
+  const combinedBalance = Math.round((rentBalance + waterBalance) * 100) / 100;
+  const signed = (value: number) =>
+    value < 0 ? `CR ${formatKES(Math.abs(value))}` : formatKES(value);
+  const paidForParts = [
+    Number(row.payment.rentAmount) > 0 ? `Rent ${formatKES(row.payment.rentAmount)}` : "",
+    Number(row.payment.waterAmount) > 0 ? `Water ${formatKES(row.payment.waterAmount)}` : "",
+    Number(row.payment.depositAmount) > 0
+      ? `Security Deposit ${formatKES(row.payment.depositAmount)}`
+      : "",
+    Number(row.payment.powerAmount) > 0 ? `Power ${formatKES(row.payment.powerAmount)}` : "",
+    Number(row.payment.penaltyAmount) > 0
+      ? `Penalty ${formatKES(row.payment.penaltyAmount)}`
+      : "",
+  ].filter(Boolean);
+  const paidFor =
+    paidForParts.length > 0 ? paidForParts.join(" · ") : chargeLabel(row.payment);
+
   return (
     <main className="mx-auto max-w-[210mm] bg-white px-4 py-6 text-slate-900 print:px-0 print:py-0">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -253,6 +296,7 @@ export default async function A4ReceiptPage({
             ["Payment channel", row.payment.paymentMethod || "M-Pesa"],
             ["M-Pesa code", row.payment.mpesaCode || "—"],
             ["Amount paid", formatKES(amount)],
+            ["Paid for", paidFor],
             ["Billing period", row.payment.billingPeriod ? formatPeriodLabel(row.payment.billingPeriod) : "—"],
             ["Rent due date", dueDate ? `${formatShortDate(dueDate)} (${ordinal(terms.rentDueDay)} monthly)` : "—"],
             ["Payment date", formatShortDate(row.payment.paymentDate)],
@@ -274,6 +318,20 @@ export default async function A4ReceiptPage({
             { label: "Arrears", value: formatKES(arrears) },
           ].map((cell) => (
             <div key={cell.label} className="rounded-lg border border-slate-300 px-2 py-1.5">
+              <p className="text-[9px] font-bold uppercase tracking-wide text-slate-500">{cell.label}</p>
+              <p className="font-numeric text-[12px] font-black">{cell.value}</p>
+            </div>
+          ))}
+        </section>
+
+        {/* Separate rent / water balances + combined total payable */}
+        <section className="mt-2 grid grid-cols-3 gap-2 text-center">
+          {[
+            { label: "Rent balance", value: signed(rentBalance) },
+            { label: "Water balance", value: signed(waterBalance) },
+            { label: "Combined total payable", value: signed(combinedBalance) },
+          ].map((cell) => (
+            <div key={cell.label} className="rounded-lg border border-forest/40 bg-emerald-50/40 px-2 py-1.5">
               <p className="text-[9px] font-bold uppercase tracking-wide text-slate-500">{cell.label}</p>
               <p className="font-numeric text-[12px] font-black">{cell.value}</p>
             </div>

@@ -60,6 +60,17 @@ export function rentCredit(row: LedgerRowLike): number {
   return Math.max(0, roundMoney(amount - nonRent));
 }
 
+/**
+ * Verified water money on this row (0 when voided). The split column wins;
+ * legacy rows posted as a whole `chargeType: "water"` payment count in full.
+ */
+export function waterCredit(row: LedgerRowLike): number {
+  if (isVoidedPayment(row)) return 0;
+  const water = num(row.waterAmount);
+  if (water > 0) return roundMoney(water);
+  return row.chargeType === "water" ? num(row.amount) : 0;
+}
+
 /** Verified deposit money on this row (0 when voided). */
 export function depositCredit(row: LedgerRowLike): number {
   if (isVoidedPayment(row)) return 0;

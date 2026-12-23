@@ -5,11 +5,13 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { formatKES, formatPeriodLabel, formatPhoneDisplay, formatShortDate, getCurrentPeriod } from "@/lib/format";
 import { sendNow } from "@/lib/offline-queue";
-import { chargeLabel } from "@/lib/payment-allocation";
+import { chargeLabel, waterCredit } from "@/lib/payment-allocation";
+import { waterEntryModeLabel } from "@/lib/water-billing";
 import type { AgreementItem, HouseInspectionItem, PaymentItem, TenantLedgerItem } from "@/lib/types";
 import type { MeterUnit } from "@/lib/water-readings";
 import { PhotoForm, ReadingRow, type Save } from "./FieldWork";
 import { PayableCard } from "./PayableCard";
+import { SetWaterBillModal } from "./WaterLedgerTable";
 import { PhotoCompare } from "./PhotoCompare";
 import { TenantStatusPill } from "./TenantStatusPill";
 import { Field, MoneyRow, Pill, api, card, errorText, field, primaryButton, quietButton } from "./ui-kit";
@@ -44,6 +46,8 @@ export interface UnitDrawerProps {
   onClose: () => void;
   onChanged: () => Promise<void>;
   onRecordPayment: () => void;
+  /** Opens the payment modal preset to the Water Bill charge type. */
+  onRecordWaterPayment?: () => void;
   onEdit: () => void;
   onMessage: () => void;
   onMoveOut: () => void;
@@ -393,10 +397,19 @@ async function saveNow(entry: Parameters<Save>[0]): Promise<void> {
   }
 }
 
-function Water({ tenant, occupied, onChanged }: SectionProps) {
+function Water({
+  tenant,
+  occupied,
+  onChanged,
+  payments,
+  onRecordPayment,
+  onRecordWaterPayment,
+  onReceipt,
+}: SectionProps) {
   const [period, setPeriod] = useState(getCurrentPeriod);
   const [unit, setUnit] = useState<MeterUnit | null | undefined>();
   const [message, setMessage] = useState("");
+  const [setBillOpen, setSetBillOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -412,18 +425,131 @@ function Water({ tenant, occupied, onChanged }: SectionProps) {
     queueMicrotask(() => void load());
   }, [load]);
 
+  // Water ledger (gross billed figures; paid applied arrears-first).
+  const arrearsBf = tenant.waterArrearsBf ?? tenant.waterArrears ?? 0;
+  const currentGross = tenant.waterCurrentGross ?? tenant.currentWaterBill ?? 0;
+  const waterPaid = tenant.waterPaid ?? 0;
+  const waterBalance = tenant.waterBalance ?? tenant.waterTotalDue ?? 0;
+  const modeMetric =
+    tenant.waterCurrentMode === "metered"
+      ? "Metered"
+      : tenant.waterCurrentMode === "shared"
+        ? "Shared Split"
+        : tenant.waterCurrentMode === "direct"
+          ? "Direct Amount"
+          : waterEntryModeLabel(tenant.waterBillingMode || tenant.waterCurrentMode || "");
+  const statusLabel =
+    tenant.waterStatus === "credit"
+      ? "Credit"
+      : tenant.waterStatus === "arrears"
+        ? "Arrears"
+        : "Paid";
+  const lastWaterPayment = [...payments]
+    .filter((payment) => waterCredit(payment) > 0)
+    .sort((a, b) => `${b.paymentDate} ${b.createdAt}`.localeCompare(`${a.paymentDate} ${a.createdAt}`))[0];
+
   if (!occupied) return <p className={`${card} text-sm text-slate-600`}>Readings start when a tenant moves in.</p>;
   return (
     <>
       <div className={card}>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-extrabold text-slate-900">Water ledger</h3>
+          <span className="flex items-center gap-1.5">
+            <span
+              className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
+                modeMetric === "Metered"
+                  ? "border-teal-200 bg-teal-50 text-teal-800"
+                  : modeMetric === "Shared Split"
+                    ? "border-violet-200 bg-violet-50 text-violet-800"
+                    : "border-sky-200 bg-sky-50 text-sky-800"
+              }`}
+              title={
+                tenant.waterBillingModeOverride
+                  ? `Unit pinned to ${modeMetric} entry (plot default ${tenant.waterBillingMode === "metered" ? "Metered" : "Direct Amount"})`
+                  : `Plot default entry mode: ${tenant.waterBillingMode === "metered" ? "Metered" : "Direct Amount"}`
+              }
+            >
+              {modeMetric}
+            </span>
+            <span
+              className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                statusLabel === "Credit"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : statusLabel === "Arrears"
+                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                    : "border-slate-200 bg-slate-50 text-slate-600"
+              }`}
+            >
+              {statusLabel}
+            </span>
+          </span>
+        </div>
+        <MoneyRow label="Water Arrears B/F" value={formatKES(arrearsBf)} />
         <MoneyRow
-          label="This month's water"
+          label="Current month water bill"
           note={tenant.waterBillingMonth ? formatPeriodLabel(tenant.waterBillingMonth) : undefined}
-          value={formatKES(tenant.currentWaterBill)}
+          value={formatKES(currentGross)}
         />
-        <MoneyRow label="Earlier water unpaid" value={formatKES(tenant.waterArrears)} />
-        <MoneyRow label="Water balance" value={formatKES(tenant.waterTotalDue)} strong />
+        <MoneyRow label="Total water due" value={formatKES(arrearsBf + currentGross)} />
+        <MoneyRow label="Water paid" value={formatKES(waterPaid)} />
+        <MoneyRow
+          label="Water balance"
+          value={waterBalance < 0 ? `CR ${formatKES(-waterBalance)}` : formatKES(waterBalance)}
+          strong
+        />
+        <p className="mt-2 text-[11px] text-slate-500">
+          {tenant.lastWaterMpesaCode || tenant.lastWaterPaymentDate ? (
+            <>
+              Last water M-Pesa:{" "}
+              <span className="font-mono font-bold text-slate-700">
+                {tenant.lastWaterMpesaCode || "—"}
+              </span>
+              {tenant.lastWaterPaymentDate
+                ? ` · ${formatShortDate(tenant.lastWaterPaymentDate)}`
+                : ""}
+            </>
+          ) : (
+            "No water payment yet."
+          )}
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={primaryButton}
+            onClick={() => (onRecordWaterPayment ?? onRecordPayment)()}
+          >
+            + Post Water Payment
+          </button>
+          <button type="button" className={quietButton} onClick={() => setSetBillOpen(true)}>
+            Set Water Bill
+          </button>
+          {lastWaterPayment ? (
+            <>
+              <button
+                type="button"
+                className={quietButton}
+                onClick={() => onReceipt(lastWaterPayment)}
+              >
+                Receipt (A4)
+              </button>
+              <a className={quietButton} href={thermalReceiptHref(lastWaterPayment.id)} target="_blank" rel="noopener noreferrer">
+                Receipt (80mm)
+              </a>
+            </>
+          ) : null}
+        </div>
       </div>
+      {setBillOpen && (
+        <SetWaterBillModal
+          tenant={tenant}
+          onClose={() => setSetBillOpen(false)}
+          onSaved={async () => {
+            setSetBillOpen(false);
+            await onChanged();
+          }}
+          onToast={(type, text) => setMessage(type === "error" ? text : "")}
+        />
+      )}
       <div className={card}>
         <Field label="Reading for">
           <input

@@ -15,6 +15,142 @@ import { formatPeriodLabel, getTodayISO } from "./format";
 
 export type WaterReminderType = "new_bill" | "unsettled_arrears";
 
+/* ------------------------------------------------------------------------- */
+/* Dual entry modes: Direct Amount vs Meter Reading (migration 0015)        */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * How a monthly water charge is CAPTURED. This is deliberately separate from
+ * the metering mode in `utility-billing.ts` (`shared_master_meter` /
+ * `individual_submeter`), which decides where the figure comes from on
+ * shared-meter plots:
+ *
+ *   `direct`  — Direct Amount / Arrears Mode (the default): the office or
+ *               caretaker types the Water Arrears B/F and the Monthly Water
+ *               Charge (e.g. KES 2,015) straight onto the tenant's account.
+ *   `metered` — Meter Reading Mode: the Previous/Current reading calculator
+ *               (`units consumed × rate + flat fee`), kept for sub-metered
+ *               plots and partner agencies.
+ */
+export type WaterEntryMode = "direct" | "metered";
+
+/** The mode that actually produced the bill currently open on an account. */
+export type WaterCurrentMode = WaterEntryMode | "shared" | "";
+
+export const WATER_ENTRY_MODES: WaterEntryMode[] = ["direct", "metered"];
+
+export function isWaterEntryMode(value: unknown): value is WaterEntryMode {
+  return typeof value === "string" && (WATER_ENTRY_MODES as string[]).includes(value);
+}
+
+/** Blank/unknown plot column → Direct Amount, the primary mode since 0015. */
+export function normalizeWaterEntryMode(value: unknown): WaterEntryMode {
+  return isWaterEntryMode(value) ? value : "direct";
+}
+
+/** Per-unit override wins when valid; otherwise the plot's entry mode. */
+export function effectiveWaterEntryMode(
+  plotMode: unknown,
+  unitOverride: unknown
+): WaterEntryMode {
+  return isWaterEntryMode(unitOverride)
+    ? unitOverride
+    : normalizeWaterEntryMode(plotMode);
+}
+
+export const WATER_ENTRY_MODE_LABELS: Record<WaterEntryMode, string> = {
+  direct: "Direct Amount",
+  metered: "Metered",
+};
+
+export function waterEntryModeLabel(mode: unknown): string {
+  if (mode === "shared") return "Shared Meter Split";
+  return WATER_ENTRY_MODE_LABELS[normalizeWaterEntryMode(mode)];
+}
+
+/* ------------------------------------------------------------------------- */
+/* Water ledger figures (the Water Bills & Arrears table)                    */
+/* ------------------------------------------------------------------------- */
+
+export type WaterLedgerStatus = "paid" | "arrears" | "credit";
+
+/**
+ * One tenant's water account, presented so the columns reconcile:
+ *
+ *   Total Due (gross billed: arrears B/F + current month)
+ *     − Water Paid (cash applied to those open bills, arrears first,
+ *       plus any overpayment sitting as credit)
+ *   = Balance (signed: negative means the tenant is in credit)
+ *
+ * `current`/`arrears`/`paidApplied` are the RAW tenant columns and
+ * `waterPaid` is the tenant's total non-voided water payments — the same
+ * inputs `netWater` (water-balance.ts) nets. They are spelled out here as
+ * plain numbers so this pure helper stays client-safe and unit-testable.
+ */
+export interface WaterLedgerFigures {
+  /** Arrears B/F as billed (gross, before payments allocated to it). */
+  arrearsBf: number;
+  /** Current month's bill as billed (gross). */
+  currentBill: number;
+  /** arrearsBf + currentBill. */
+  totalDue: number;
+  /** Cash applied to the open bills plus overpayment held as credit. */
+  paid: number;
+  /** Still owed after payments (net arrears + net current). */
+  balanceDue: number;
+  /** Overpayment beyond everything billed; comes off the next bill. */
+  credit: number;
+  /** Signed balance: positive = owed, negative = in credit. */
+  balance: number;
+  status: WaterLedgerStatus;
+}
+
+export function computeWaterLedger(input: {
+  currentWaterBill: number;
+  waterArrears: number;
+  waterPaidApplied: number;
+  /** Total non-voided water payments received for this tenant. */
+  waterPaid: number;
+}): WaterLedgerFigures {
+  const round = (value: number) => Math.round((Number(value) || 0) * 100) / 100;
+  const grossCurrent = Math.max(0, round(input.currentWaterBill));
+  const grossArrears = Math.max(0, round(input.waterArrears));
+  const totalDue = round(grossCurrent + grossArrears);
+
+  // Mirror netWater's allocation (arrears first, then current) so the net
+  // figures here always agree with the tenant columns the rest of the app
+  // reads through withNetWater.
+  const unapplied = round((Number(input.waterPaid) || 0) - (Number(input.waterPaidApplied) || 0));
+  let arrears = grossArrears;
+  let current = grossCurrent;
+  let left = unapplied;
+  if (left < 0) arrears = round(arrears - left);
+  left = Math.max(0, left);
+  const offArrears = Math.min(left, arrears);
+  arrears = round(arrears - offArrears);
+  left = round(left - offArrears);
+  const offCurrent = Math.min(left, current);
+  current = round(current - offCurrent);
+  left = round(left - offCurrent);
+
+  const balanceDue = round(arrears + current);
+  const credit = round(left);
+  // Cash counted against the open bills, plus the credit slice of it, so
+  // Total Due − Paid = signed Balance exactly.
+  const paid = round(totalDue - balanceDue + credit);
+  const balance = round(balanceDue - credit);
+  return {
+    arrearsBf: grossArrears,
+    currentBill: grossCurrent,
+    totalDue,
+    paid,
+    balanceDue,
+    credit,
+    balance,
+    status: credit > 0 ? "credit" : balanceDue > 0 ? "arrears" : "paid",
+  };
+}
+
 export const WATER_REMINDER_TYPES: WaterReminderType[] = [
   "new_bill",
   "unsettled_arrears",

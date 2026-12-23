@@ -255,6 +255,18 @@ export const plots = pgTable(
      */
     waterMode: text("water_mode").notNull().default("individual_submeter"),
     /**
+     * Water ENTRY mode — how a monthly charge is captured (migration 0015):
+     *   `direct`  — Direct Amount / Arrears (default): the office types the
+     *               arrears B/F and the monthly charge (e.g. KES 2,015).
+     *   `metered` — Meter Reading Mode: Previous/Current submeter readings
+     *               × the plot rate (the classic calculator, kept optional).
+     * Orthogonal to `water_mode` above: on a `shared_master_meter` plot the
+     * master bill is still split; the entry mode only picks the per-unit
+     * capture screen. Units may override with
+     * `tenants.water_billing_mode_override`.
+     */
+    waterBillingMode: text("water_billing_mode").notNull().default("direct"),
+    /**
      * Power billing mode for the plot (per-unit override in
      * `tenants.power_mode_override`):
      *
@@ -386,6 +398,20 @@ export const tenants = pgTable(
      */
     waterModeOverride: text("water_mode_override").notNull().default(""),
     powerModeOverride: text("power_mode_override").notNull().default(""),
+    /**
+     * Per-unit water ENTRY-mode override (migration 0015): '' follows
+     * `plots.water_billing_mode`; 'direct' | 'metered' pins this unit to the
+     * Direct Amount screen or the meter-reading calculator.
+     */
+    waterBillingModeOverride: text("water_billing_mode_override")
+      .notNull()
+      .default(""),
+    /**
+     * The entry mode that produced the OPEN bill in `current_water_bill`:
+     * 'direct' | 'metered' | 'shared' (a split share) | '' (nothing billed).
+     * Shown as the ledger's Billing Mode column.
+     */
+    waterCurrentMode: text("water_current_mode").notNull().default(""),
     status: text("status").notNull().default("active"),
     lockoutActive: boolean("lockout_active").notNull().default(false),
     lockoutPenaltyDue: doublePrecision("lockout_penalty_due")

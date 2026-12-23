@@ -12,6 +12,7 @@ import {
   resolveActorContext,
 } from "@/lib/rbac";
 import { parseReasons } from "@/lib/mpesa-reconcile";
+import { payerAliasKey } from "@/lib/payer-aliases";
 import { phoneVariants } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
@@ -34,7 +35,7 @@ export async function GET(request: NextRequest) {
     if (denied) return denied;
 
     const statusParam = request.nextUrl.searchParams.get("status") ?? "needs_review";
-    const allowed = ["needs_review", "duplicate", "pending_verification", "rejected", "matched", "all"];
+    const allowed = ["needs_review", "duplicate", "pending_verification", "rejected", "matched", "refund_flagged", "all"];
     const status = allowed.includes(statusParam) ? statusParam : "needs_review";
     const limitRaw = Number(request.nextUrl.searchParams.get("limit") ?? 50);
     const limit = Math.min(Math.max(limitRaw || 50, 1), 200);
@@ -61,7 +62,7 @@ export async function GET(request: NextRequest) {
       ]);
 
       const plotById = new Map(agencyPlots.map((plot) => [plot.id, plot]));
-      const activeTenants = agencyTenants.filter((t) => t.status !== "vacated");
+      const activeTenants = agencyTenants.filter((t) => t.status !== "vacated" && t.status !== "vacant");
 
       const items = events.map((event) => {
         const senderVariants = new Set(
@@ -128,6 +129,7 @@ export async function GET(request: NextRequest) {
           rawMessage: event.rawMessage,
           createdAt: event.createdAt.toISOString(),
           suggestions,
+          canRemember: payerAliasKey(event) !== null,
         };
       });
 
@@ -137,7 +139,7 @@ export async function GET(request: NextRequest) {
         .where(
           and(
             eq(mpesaIngestionEvents.agencyId, actor.agencyId),
-            inArray(mpesaIngestionEvents.status, ["needs_review", "pending_verification"])
+            inArray(mpesaIngestionEvents.status, ["needs_review", "pending_verification", "refund_flagged"])
           )
         );
 
@@ -148,6 +150,7 @@ export async function GET(request: NextRequest) {
           pendingVerification: pendingCounts.filter(
             (c) => c.status === "pending_verification"
           ).length,
+          refundFlagged: pendingCounts.filter((c) => c.status === "refund_flagged").length,
         },
       };
     });

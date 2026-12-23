@@ -326,6 +326,8 @@ export const tenants = pgTable(
       .default(0),
     /** `YYYY-MM` of the bill held in `currentWaterBill`. */
     waterBillingMonth: text("water_billing_month").notNull().default(""),
+    /** Water payments the two bill columns already allow for (see water-balance). */
+    waterPaidApplied: doublePrecision("water_paid_applied").notNull().default(0),
     /**
      * Optional per-unit water account (own meter / own ELDOWAS account). Empty
      * means "use the plot's default water account".

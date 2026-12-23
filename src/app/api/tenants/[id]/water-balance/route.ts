@@ -12,6 +12,7 @@ import {
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { writeAuditLog } from "@/lib/audit";
+import { withNetWater } from "@/lib/water-balance";
 import { loadTenantAndPlot } from "@/lib/evictions-server";
 import { normalizePaybillValue, waterTotalDue } from "@/lib/water-billing";
 
@@ -99,7 +100,8 @@ export async function PATCH(
     const result = await withDatabaseReady(async () => {
       const bundle = await loadTenantAndPlot(id, actor.agencyId);
       if (!bundle) return { notFound: true as const };
-      const { tenant, plot } = bundle;
+      const { plot } = bundle;
+      const [tenant] = await withNetWater(actor.agencyId, [bundle.tenant]);
 
       const scopeErr = assertPlotScope(
         actor,
@@ -136,6 +138,7 @@ export async function PATCH(
           waterArrears: nextArrears,
           waterBillingMonth: nextMonth,
           waterAccountNo: nextAccountNo,
+          waterPaidApplied: tenant.waterPaidApplied,
           updatedAt: new Date(),
         })
         .where(and(eq(tenants.id, tenant.id), eq(tenants.agencyId, actor.agencyId)))

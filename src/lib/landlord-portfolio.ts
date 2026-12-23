@@ -9,6 +9,7 @@
  * Everything is computed from the same tables `buildPortalPayload` reads, so
  * the WhatsApp summary and the portal can never disagree.
  */
+import { withNetWater } from "./water-balance";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { payments, plots, portalAccessLinks, tenants } from "@/db/schema";
@@ -191,7 +192,7 @@ export async function buildLandlordPortfolioSummary(
     ]);
 
   const tenantsByPlot = new Map<string, typeof tenantRows>();
-  for (const tenant of tenantRows) {
+  for (const tenant of await withNetWater(agencyId, tenantRows)) {
     const bucket = tenantsByPlot.get(tenant.plotId) ?? [];
     bucket.push(tenant);
     tenantsByPlot.set(tenant.plotId, bucket);

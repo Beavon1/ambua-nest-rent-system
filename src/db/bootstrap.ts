@@ -18,7 +18,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-24.2";
+export const BOOTSTRAP_VERSION = "2026-12-24.3";
 
 export interface BootstrapStatus {
   version: string;
@@ -3218,6 +3218,15 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
       `ALTER TABLE plots ADD COLUMN IF NOT EXISTS water_rate_per_unit NUMERIC(12,4) NOT NULL DEFAULT 0`,
       `ALTER TABLE plots ADD COLUMN IF NOT EXISTS service_fee_amount NUMERIC(12,2) NOT NULL DEFAULT 0`,
       `ALTER TABLE plots ADD COLUMN IF NOT EXISTS service_fee_label TEXT NOT NULL DEFAULT ''`,
+      // Balances shown before the upgrade stay as they are: every water
+      // payment so far counts as already taken off. Runs once, while NULL.
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_paid_applied DOUBLE PRECISION`,
+      `UPDATE tenants SET water_paid_applied = COALESCE((
+  SELECT SUM(p.water_amount) FROM payments p
+  WHERE p.tenant_id = tenants.id AND p.approval_stage <> 'voided'
+), 0) WHERE water_paid_applied IS NULL`,
+      `ALTER TABLE tenants ALTER COLUMN water_paid_applied SET DEFAULT 0`,
+      `ALTER TABLE tenants ALTER COLUMN water_paid_applied SET NOT NULL`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS payment_plan_active BOOLEAN NOT NULL DEFAULT FALSE`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS payment_plan_note TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS payment_plan_set_by TEXT NOT NULL DEFAULT ''`,

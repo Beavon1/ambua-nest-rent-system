@@ -32,7 +32,6 @@ const patchInspectionSchema = z.object({
   moveOutNotes: z.string().trim().max(2000).optional(),
   comparisonSummary: z.string().trim().max(3000).optional(),
   damageDeductionEstimate: z.coerce.number().min(0).optional(),
-  signerName: z.string().trim().max(160).optional(),
 });
 
 export async function PATCH(
@@ -126,7 +125,7 @@ export async function PATCH(
           };
         }
         const signer =
-          parsed.data.signerName ||
+          actor.actorName ||
           tenant?.fullName ||
           plot?.caretakerName ||
           "Agent / Tenant Sign-Off";
@@ -181,7 +180,7 @@ export async function PATCH(
           };
         }
         const signer =
-          parsed.data.signerName ||
+          actor.actorName ||
           plot?.caretakerName ||
           "Agent / Caretaker Exit Sign-Off";
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { PayableCard } from "./PayableCard";
 import React, { useCallback, useState } from "react";
 import {
   AlertCircle,
@@ -373,36 +374,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
         </div>
       )}
 
-      {/* Read-only balances */}
-      <section className="grid gap-3 sm:grid-cols-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-          <p className="text-[11px] font-semibold text-slate-500">Monthly Rent Due</p>
-          <p className="font-numeric mt-1 text-xl font-extrabold text-slate-900">
-            {formatKES(data.totals.rentDue)}
-          </p>
-          <p className="mt-0.5 text-[10px] text-slate-400">
-            Period {data.billingPeriod}
-          </p>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-          <p className="text-[11px] font-semibold text-slate-500">Verified Balance</p>
-          <p className="font-numeric mt-1 text-xl font-extrabold text-amber-700">
-            {formatKES(data.totals.rentArrears)}
-          </p>
-          <p className="mt-0.5 text-[10px] text-slate-400">
-            Paid: {formatKES(data.totals.rentCollected)}
-          </p>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-          <p className="flex items-center gap-1 text-[11px] font-semibold text-slate-500">
-            <Droplets className="h-3.5 w-3.5 text-sky-600" /> Water Balance
-          </p>
-          <p className="font-numeric mt-1 text-xl font-extrabold text-slate-900">
-            {formatKES(data.totals.waterDue)}
-          </p>
-          <p className="mt-0.5 text-[10px] text-slate-400">Updated by agency</p>
-        </div>
-      </section>
+      {tenancy?.payable ? <PayableCard payable={tenancy.payable} period={data.billingPeriod} /> : null}
 
       {/* Lease summary, house rules & plot contacts */}
       <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">

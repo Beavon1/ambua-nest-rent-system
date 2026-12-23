@@ -79,6 +79,7 @@ import {
   getCurrentPeriod,
   shiftPeriod,
 } from "@/lib/format";
+import { FieldWork } from "./FieldWork";
 import { KpiCards, type DisplayedKpis } from "./KpiCards";
 import { SyncStatusBadge, type SyncState } from "./SyncStatusBadge";
 import { RecordPaymentModal } from "./RecordPaymentModal";
@@ -2128,6 +2129,21 @@ export function AmbuaDashboard({
                   )}
                 </div>
 
+                {viewRole === "admin" && workspace.suspenseCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("review")}
+                    aria-label={`${workspace.suspenseCount} unmatched payments in suspense`}
+                    className="tap-target inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100"
+                  >
+                    <span className="hidden sm:inline">Suspense</span>
+                    <ShieldAlert className="h-4 w-4 sm:hidden" aria-hidden />
+                    <span className="num rounded-full bg-amber-700 px-1.5 text-white">
+                      {workspace.suspenseCount}
+                    </span>
+                  </button>
+                )}
+
                 {viewRole === "admin" && <TrialHeaderPill />}
 
                 <SyncStatusBadge
@@ -4089,6 +4105,11 @@ export function AmbuaDashboard({
                 {/* ---------- TAB 6c: WATER BILLS & ARREARS ---------- */}
                 {activeTab === "water" && (
                   <div className="space-y-5">
+                    <FieldWork
+                      onChanged={() => {
+                        void fetchWorkspace(billingPeriod);
+                      }}
+                    />
                     <WaterPaybillSettingsStrip
                       plots={workspace.plots.map((plot) => ({
                         id: plot.id,

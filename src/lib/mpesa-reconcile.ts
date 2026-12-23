@@ -33,6 +33,7 @@ import { getCurrentPeriod, normalizeMpesaCode } from "./format";
 import { hashRawMessage, parseMpesaMessage } from "./mpesa";
 import { normalizeKenyanPhone, phoneVariants, samePhone } from "./phone";
 import { writeAuditLog } from "./audit";
+import { aliasTenantIds, recordAliasUse } from "./payer-aliases";
 import { dispatchWhatsAppReceipt } from "./whatsapp-receipt";
 import type { ActorContext } from "./rbac";
 
@@ -42,11 +43,14 @@ export type MpesaIngestionStatus =
   | "needs_review"
   | "pending_verification"
   | "duplicate"
-  | "rejected";
+  | "rejected"
+  /** Money to send back; it stays in suspense and never reaches the ledger. */
+  | "refund_flagged";
 export type MpesaMatchStrategy =
   | "receipt"
   | "account_reference"
   | "phone"
+  | "payer_alias"
   | "manual"
   | "none";
 
@@ -112,6 +116,8 @@ export interface MatchInput {
   senderPhone?: string;
   amount?: number;
   forcedTenantId?: string;
+  /** Tenancies an admin verified this sender pays for. */
+  aliasTenantIds?: string[];
   plots: MatchPlot[];
   tenants: MatchTenant[];
 }
@@ -121,8 +127,9 @@ export interface MatchInput {
  *
  * Deliberately conservative: money is only auto-posted when the account/unit
  * reference resolves to exactly one active tenancy AND the sender phone matches
- * that tenant's number on file. Every other outcome returns `needs_review`
- * with a human-readable reason.
+ * that tenant's number on file, or when an admin has already verified that this
+ * sender pays for the unit. Every other outcome returns `needs_review` with a
+ * human-readable reason.
  */
 export function decideMpesaMatch(input: MatchInput): MpesaMatchResult {
   const amount = Number(input.amount ?? 0);
@@ -257,7 +264,47 @@ export function decideMpesaMatch(input: MatchInput): MpesaMatchResult {
   refCandidates.slice(0, 6).forEach(pushCandidate);
   phoneCandidates.slice(0, 6).forEach(pushCandidate);
 
-  // ---- 4. Decision --------------------------------------------------------
+  // ---- 4. Verified payer --------------------------------------------------
+  const aliasIds = new Set(input.aliasTenantIds ?? []);
+  const aliasTenants = activeTenants.filter(
+    (t) => aliasIds.has(t.id) && t.status !== "vacant"
+  );
+  if (aliasTenants.length > 0) {
+    // A reference that names units narrows the alias; one that names only other
+    // units contradicts it. Without one, the sender's own tenancy competes.
+    const agreed = refCandidates.length
+      ? aliasTenants.filter((t) => refCandidates.some((c) => c.id === t.id))
+      : aliasTenants;
+    const ownElsewhere =
+      refCandidates.length === 0 && phoneCandidates.some((t) => !aliasIds.has(t.id));
+    const tenant = agreed[0];
+    const plot = tenant ? plotById.get(tenant.plotId) : undefined;
+    if (agreed.length === 1 && plot && !ownElsewhere) {
+      return {
+        status: "matched",
+        strategy: "payer_alias",
+        confidence: 95,
+        reasons: [],
+        tenant: tenant as unknown as TenantRow,
+        plot: plot as unknown as PlotRow,
+        candidates: [toCandidateByTenant(tenant)],
+      };
+    }
+    aliasTenants.slice(0, 6).forEach(pushCandidate);
+    return needsReview(
+      [
+        agreed.length === 0
+          ? `This payer is remembered for ${aliasTenants
+              .map((t) => `Unit ${t.unitNumber}`)
+              .join(", ")}, but the reference "${reference}" points to another unit.`
+          : "This payer pays for more than one unit. Choose the unit, or split the payment.",
+      ],
+      "payer_alias",
+      candidateSummary
+    );
+  }
+
+  // ---- 5. Decision --------------------------------------------------------
   if (!ref && !senderPhone) {
     return needsReview(
       [
@@ -371,12 +418,14 @@ export async function resolveMpesaMatch(input: {
   agencyId: string;
   accountReference?: string;
   senderPhone?: string;
+  senderName?: string;
   amount?: number;
   forcedTenantId?: string;
 }): Promise<MpesaMatchResult> {
-  const [agencyPlots, agencyTenants] = await Promise.all([
+  const [agencyPlots, agencyTenants, aliasIds] = await Promise.all([
     db.select().from(plots).where(eq(plots.agencyId, input.agencyId)),
     db.select().from(tenants).where(eq(tenants.agencyId, input.agencyId)),
+    aliasTenantIds(input.agencyId, input),
   ]);
 
   return decideMpesaMatch({
@@ -384,6 +433,7 @@ export async function resolveMpesaMatch(input: {
     senderPhone: input.senderPhone,
     amount: input.amount,
     forcedTenantId: input.forcedTenantId,
+    aliasTenantIds: aliasIds,
     plots: agencyPlots.map((plot) => ({
       id: plot.id,
       name: plot.name,
@@ -528,6 +578,7 @@ export async function ingestMpesaConfirmation(
     agencyId: input.agencyId,
     accountReference,
     senderPhone,
+    senderName,
     amount,
     forcedTenantId: input.forcedTenantId,
   });
@@ -601,6 +652,10 @@ export async function ingestMpesaConfirmation(
       }`,
     });
 
+    if (match.strategy === "payer_alias") {
+      await recordAliasUse(input.agencyId, { senderPhone, senderName }, match.tenant.id);
+    }
+
     const [refreshed] = await db
       .select()
       .from(mpesaIngestionEvents)
@@ -627,6 +682,8 @@ export async function postPaymentForIngestion(params: {
   actor?: ActorContext | null;
   actorName?: string;
   notes?: string;
+  /** Set when the caller splits the payment first and sends receipts itself. */
+  skipReceipt?: boolean;
 }): Promise<PaymentRow> {
   const { event, tenant, plot } = params;
   const receipt = normalizeMpesaCode(event.mpesaReceiptNumber);
@@ -664,6 +721,8 @@ export async function postPaymentForIngestion(params: {
         billingPeriod: event.billingPeriod || getCurrentPeriod(),
         notes: (params.notes ?? "").slice(0, 400),
         ingestionEventId: event.id,
+        createdByName: (params.actorName ?? "").slice(0, 120),
+        createdByUserId: params.actor?.userId ?? "",
         createdAt: now,
         updatedAt: now,
       })
@@ -709,12 +768,14 @@ export async function postPaymentForIngestion(params: {
       },
     });
 
-    await dispatchWhatsAppReceipt({
-      paymentId: created.id,
-      mode: "auto",
-      actorRole: "system",
-      actorName: "M-Pesa auto-match",
-    }).catch(() => null);
+    if (!params.skipReceipt) {
+      await dispatchWhatsAppReceipt({
+        paymentId: created.id,
+        mode: "auto",
+        actorRole: "system",
+        actorName: "M-Pesa auto-match",
+      }).catch(() => null);
+    }
 
     const [final] = await db
       .select()

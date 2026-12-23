@@ -1,5 +1,6 @@
 "use client";
 
+import { clearFieldCache } from "@/lib/offline-queue";
 import React, { useState } from "react";
 import Link from "next/link";
 import {
@@ -44,6 +45,7 @@ export function PortalShell({
   const signOut = async () => {
     setSigningOut(true);
     try {
+      await clearFieldCache();
       await fetch("/api/auth/session", { method: "DELETE" });
     } catch {
       // Ignore network errors and still leave the page.

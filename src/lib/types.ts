@@ -1,3 +1,4 @@
+import type { TotalPayable } from "./total-payable";
 export type StampMode = "generated" | "image";
 export type StampBorderStyle =
   | "double-circle"
@@ -246,6 +247,11 @@ export interface TenantLedgerItem {
   waterArrears: number;
   /** currentWaterBill + waterArrears — what the tenant must pay for water. */
   waterTotalDue: number;
+  /** Rent, water, fees and earlier balances in one itemised total. */
+  payable: TotalPayable;
+  /** An agreed payment plan stops automatic lockout penalties. */
+  paymentPlanActive: boolean;
+  paymentPlanNote: string;
   /** `YYYY-MM` of the bill held in currentWaterBill. */
   waterBillingMonth: string;
   /** Unit-level water account override; blank = use the plot default. */
@@ -773,6 +779,8 @@ export interface WorkspacePayload {
   /** Maker-Checker queue, newest first. */
   pendingApprovals: PendingApprovalItem[];
   pendingApprovalCount: number;
+  /** Payments held in suspense: unmatched or waiting for a refund. */
+  suspenseCount: number;
   syncedAt: string;
 }
 

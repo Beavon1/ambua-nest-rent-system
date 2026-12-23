@@ -25,6 +25,7 @@ import { PayoutStatements } from "./PayoutStatements";
 import { PortalConditionPhotos } from "./PortalConditionPhotos";
 import { formatKES, formatPeriodLabel, formatShortDate } from "@/lib/format";
 import { ComplianceFooter } from "./ComplianceFooter";
+import { FieldWork } from "./FieldWork";
 import { CaretakerSubmissionsPanel } from "./CaretakerSubmissionsPanel";
 import { LandlordApprovalsPanel } from "./LandlordApprovalsPanel";
 import { LandlordBulkImportCard } from "./LandlordBulkImportCard";
@@ -663,11 +664,13 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
           }))}
       />
 
-      {/* Caretaker: water bill capture */}
+      {!isLandlord && canWater ? <FieldWork token={token} onChanged={() => void refresh()} /> : null}
+
+      {/* Caretaker: a bill figure without a meter reading */}
       {canWater && (
         <section className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
           <p className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-            <Droplets className="h-4 w-4 text-sky-600" /> Submit monthly water bill
+            <Droplets className="h-4 w-4 text-sky-600" /> Water bill without a reading
           </p>
           <p className="mt-0.5 text-[10.5px] text-slate-500">
             Enter the bill for the current month. A bill for an earlier month is

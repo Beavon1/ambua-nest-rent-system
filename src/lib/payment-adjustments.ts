@@ -195,7 +195,8 @@ export async function voidPayment(input: {
 export async function reallocatePayment(input: {
   agencyId: string;
   paymentId: string;
-  lines: AllocationInput[];
+  /** A line may name another unit when one transfer pays for several. */
+  lines: Array<AllocationInput & { tenantId?: string; plotId?: string }>;
   reason: string;
   actor: ActorContext;
 }): Promise<AdjustmentResult<{ paymentIds: string[]; total: number }>> {
@@ -211,6 +212,19 @@ export async function reallocatePayment(input: {
       if (group.length === 0) return NOT_FOUND;
       const live = group.filter((row) => !isVoidedPayment(row));
       if (live.length === 0) return ALREADY_VOIDED;
+
+      // Without a unit on every line the amounts could land on the wrong tenant.
+      if (
+        new Set(live.map((row) => row.tenantId)).size > 1 &&
+        lines.some((line) => !line.tenantId)
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          code: "SPLIT_ACROSS_UNITS",
+          error: "This payment is shared by several units. Void it and record it again to change it.",
+        };
+      }
 
       const total = roundMoney(live.reduce((sum, row) => sum + (Number(row.amount) || 0), 0));
       const invalid = validateAllocations(lines, total);
@@ -231,6 +245,9 @@ export async function reallocatePayment(input: {
           ...allocationColumns(line.category, line.amount),
           amount: line.amount,
           billingPeriod: line.billingPeriod,
+          ...(line.tenantId && line.plotId
+            ? { tenantId: line.tenantId, plotId: line.plotId }
+            : {}),
           splitGroupId: isSplit ? groupId : "",
           // The code printed on a receipt is derived from its amount.
           verificationCode: original.verificationCode

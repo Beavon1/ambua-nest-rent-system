@@ -14,6 +14,7 @@ import {
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { writeAuditLog } from "@/lib/audit";
+import { withNetWater } from "@/lib/water-balance";
 import { getCurrentPeriod } from "@/lib/format";
 import {
   buildWaterReminderMessage,
@@ -274,7 +275,7 @@ export async function POST(request: NextRequest) {
           }
         }
         targets = selectWaterReminderCandidates(
-          targets.map((tenant) => ({
+          (await withNetWater(actor.agencyId, targets)).map((tenant) => ({
             ...tenant,
             currentWaterBill: Number(tenant.currentWaterBill) || 0,
             waterArrears: Number(tenant.waterArrears) || 0,
@@ -292,6 +293,8 @@ export async function POST(request: NextRequest) {
           };
         }
       }
+
+      targets = await withNetWater(actor.agencyId, targets);
 
       // ---- send -------------------------------------------------------------
       const reminderType = input.reminderType as "new_bill" | "unsettled_arrears";

@@ -57,6 +57,7 @@ import {
 import { formatKES, formatKESDecimal, getCurrentPeriod } from "./format";
 import { agencyPublicPhone } from "./platform-contact";
 import { writeAuditLog } from "./audit";
+import { billedAmount, chargeWater, withNetWater } from "./water-balance";
 import {
   classifyUtilityProof,
   destinationWarning,
@@ -304,7 +305,8 @@ export async function tenantBillSnapshot(input: {
     .limit(1);
   if (!row) return null;
 
-  const { tenant, plot } = row;
+  const { plot } = row;
+  const [tenant] = await withNetWater(input.agencyId, [row.tenant]);
   const waterResponsibility = responsibilityFor(plot.waterResponsibility);
   const powerResponsibility = responsibilityFor(plot.powerResponsibility);
   const waterMode = effectiveWaterMode(plot.waterMode, tenant.waterModeOverride);
@@ -705,29 +707,20 @@ async function applyTenantUtilityCharge(input: {
   kind: UtilityKind;
   amount: number;
   billingMonth: string;
+  /** What this month was billed at before. */
+  previousAmount: number;
 }): Promise<{ carriedArrears: number }> {
   const { tenant, kind, billingMonth } = input;
   const amount = Math.round((Number(input.amount) || 0) * 100) / 100;
 
   if (kind === "water") {
-    const previousCurrent = Number(tenant.currentWaterBill) || 0;
-    const sameMonth = tenant.waterBillingMonth === billingMonth;
-    const carriedArrears = sameMonth
-      ? Number(tenant.waterArrears) || 0
-      : Math.round(
-          ((Number(tenant.waterArrears) || 0) + previousCurrent) * 100
-        ) / 100;
-
-    await db
-      .update(tenants)
-      .set({
-        currentWaterBill: amount,
-        waterArrears: carriedArrears,
-        waterBillingMonth: billingMonth,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(tenants.id, tenant.id), eq(tenants.agencyId, tenant.agencyId)));
-    return { carriedArrears };
+    return chargeWater({
+      agencyId: tenant.agencyId,
+      tenantId: tenant.id,
+      amount,
+      billingMonth,
+      previousAmount: input.previousAmount,
+    });
   }
 
   const previousCurrent = Number(tenant.currentPowerBill) || 0;
@@ -1021,6 +1014,7 @@ export async function saveSharedUtilityBill(input: {
       updatedAt: now,
     };
 
+    const previousAmount = await billedAmount(unitValues);
     await db
       .insert(utilityUnitBills)
       .values({
@@ -1043,6 +1037,7 @@ export async function saveSharedUtilityBill(input: {
       kind: input.kind,
       amount: share.share,
       billingMonth: billingPeriod,
+      previousAmount,
     });
   }
 
@@ -1103,6 +1098,9 @@ export async function saveUnitUtilityReading(input: {
   ratePerUnit?: number;
   /** Direct bill amount, used when no rate/reading computation applies. */
   amount?: number;
+  /** Flat garbage or security fee billed together with the reading. */
+  flatFee?: number;
+  flatFeeLabel?: string;
   meterNo?: string;
   accountNo?: string;
   dueDate?: string;
@@ -1196,6 +1194,13 @@ export async function saveUnitUtilityReading(input: {
     };
   }
   if (amount < 0) return { ok: false, error: "The bill amount cannot be negative." };
+  const flatFee = Math.max(0, Math.round((Number(input.flatFee) || 0) * 100) / 100);
+  const flatFeeLabel = flatFee > 0 ? (input.flatFeeLabel ?? "").trim().slice(0, 60) || "Service fee" : "";
+  const formula =
+    rate > 0 && unitsConsumed > 0
+      ? `${unitsConsumed} units × ${formatKESDecimal(rate)} = ${formatKESDecimal(amount)}`
+      : "";
+  amount = Math.round((amount + flatFee) * 100) / 100;
 
   const billingPeriod = /^\d{4}-\d{2}$/.test(input.billingPeriod)
     ? input.billingPeriod
@@ -1236,16 +1241,18 @@ export async function saveUnitUtilityReading(input: {
     unitsConsumed,
     ratePerUnit: rate,
     amount,
-    splitFormula:
-      rate > 0 && unitsConsumed > 0
-        ? `${unitsConsumed} units × ${formatKESDecimal(rate)} = ${formatKESDecimal(amount)}`
-        : "",
+    flatFee,
+    flatFeeLabel,
+    splitFormula: [formula, flatFee > 0 ? `${flatFeeLabel} ${formatKESDecimal(flatFee)}` : ""]
+      .filter(Boolean)
+      .join(" + "),
     weight: 1,
     dueDate: (input.dueDate ?? "").slice(0, 20),
     createdBy: input.actorName,
     updatedAt: now,
   };
 
+  const previousAmount = await billedAmount(unitValues);
   const [unitBill] = await db
     .insert(utilityUnitBills)
     .values({
@@ -1269,6 +1276,7 @@ export async function saveUnitUtilityReading(input: {
     kind: input.kind,
     amount,
     billingMonth: billingPeriod,
+    previousAmount,
   });
 
   await writeAuditLog({

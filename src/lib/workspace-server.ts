@@ -1,3 +1,7 @@
+import { buildTotalPayable } from "./total-payable";
+import { waterBillDetails } from "./water-readings";
+import { effectivePowerMode, isPrepaidPowerMode } from "./utility-billing";
+import { withNetWater } from "./water-balance";
 import { db } from "@/db";
 import {
   agencies,
@@ -22,7 +26,7 @@ import {
 } from "@/db/schema";
 import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
 import { normaliseCommissionRate } from "./commissions";
-import { agencyUsers, pendingApprovals, portalAccessLinks } from "@/db/schema";
+import { agencyUsers, mpesaIngestionEvents, pendingApprovals, portalAccessLinks } from "@/db/schema";
 import {
   STAFF_ROLE_LABELS,
   normalizeStaffRole,
@@ -36,7 +40,7 @@ import {
 } from "./payment-allocation";
 import { APPROVAL_KIND_LABELS, buildPendingApprovalItem } from "./approvals";
 import { describeRails, loadAgencyRails } from "./payment-rails";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   compareUnitsNatural,
   getCurrentPeriod,
@@ -466,9 +470,17 @@ export async function getWorkspacePayload(
     }
 
     // Build enriched tenants and apply natural room ordering grouped by plot name
-    const enrichedTenants: TenantLedgerItem[] = tenantRows
+    const netTenants = await withNetWater(activeAgencyId, tenantRows);
+    const waterDetails = await waterBillDetails(activeAgencyId, netTenants);
+    const enrichedTenants: TenantLedgerItem[] = netTenants
       .map((t) => {
         const plot = plotMap.get(t.plotId);
+        const tenantPaysWater = (plot?.waterResponsibility || "tenant") === "tenant";
+        const powerDue =
+          (plot?.powerResponsibility || "tenant") === "tenant" &&
+          !isPrepaidPowerMode(effectivePowerMode(plot?.powerMode, t.powerModeOverride))
+            ? (Number(t.currentPowerBill) || 0) + (Number(t.powerArrears) || 0)
+            : 0;
         const payStats = periodPaymentsByTenant.get(t.id);
         const isActive = t.status === "active" || t.status === "notice";
         const lockoutActive = Boolean(t.lockoutActive);
@@ -535,6 +547,21 @@ export async function getWorkspacePayload(
           waterArrears: Number(t.waterArrears) || 0,
           waterTotalDue:
             (Number(t.currentWaterBill) || 0) + (Number(t.waterArrears) || 0),
+          payable: isActive
+            ? buildTotalPayable({
+                monthlyRent: Number(t.monthlyRent) || 0,
+                arrearsBroughtForward: Math.max(0, Number(t.arrearsBroughtForward) || 0),
+                lockoutPenalty: lockoutPenaltyDue,
+                rentPaid: paidForPeriod,
+                waterCurrent: tenantPaysWater ? t.currentWaterBill : 0,
+                waterArrears: tenantPaysWater ? t.waterArrears : 0,
+                waterCredit: tenantPaysWater ? t.waterCredit : 0,
+                waterBill: waterDetails.get(t.id),
+                powerDue,
+              })
+            : { lines: [], total: 0 },
+          paymentPlanActive: t.paymentPlanActive,
+          paymentPlanNote: t.paymentPlanNote,
           waterBillingMonth: t.waterBillingMonth,
           waterAccountNo: t.waterAccountNo,
           plotWaterPaybillBusinessNo: plot?.waterPaybillBusinessNo ?? "",
@@ -1593,6 +1620,20 @@ export async function getWorkspacePayload(
       (item) => item.status === "pending_approval"
     ).length;
 
+    let suspenseCount = 0;
+    if (scope?.role === "admin") {
+      const [row] = await db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(mpesaIngestionEvents)
+        .where(
+          and(
+            eq(mpesaIngestionEvents.agencyId, activeAgencyId),
+            inArray(mpesaIngestionEvents.status, ["needs_review", "refund_flagged"])
+          )
+        );
+      suspenseCount = row?.total ?? 0;
+    }
+
     // Receiving rails feed receipts, statements and prompts. A rails read is
     // never allowed to take the whole workspace down: fall back to the legacy
     // Paybill line from `paybillNotes` when the table read fails.
@@ -1629,6 +1670,7 @@ export async function getWorkspacePayload(
       staffUsers,
       pendingApprovals: approvalItems,
       pendingApprovalCount,
+      suspenseCount,
       billingPeriod,
       agency: {
         id: resolvedAgency.id,

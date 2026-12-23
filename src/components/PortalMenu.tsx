@@ -1,5 +1,6 @@
 "use client";
 
+import { clearFieldCache } from "@/lib/offline-queue";
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
@@ -44,6 +45,7 @@ export function PortalMenu({ session }: { session: SessionInfo }) {
   const signOut = async () => {
     setSigningOut(true);
     try {
+      await clearFieldCache();
       await fetch("/api/auth/session", { method: "DELETE" });
     } catch {
       // Ignore and still navigate away.

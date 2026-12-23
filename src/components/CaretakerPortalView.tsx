@@ -33,10 +33,15 @@ import { buildApiHeaders } from "@/lib/role-headers";
 import { BulkPasteCard } from "./BulkPasteCard";
 import { MpesaPasteCard } from "./MpesaPasteCard";
 import { NoticesSection } from "./NoticesSection";
+import { ExpenseForm } from "./ExpenseForm";
+import { FieldWork } from "./FieldWork";
+import { card } from "./ui-kit";
 import { InspectionSection } from "./InspectionSection";
 import { WhatsAppAiSection } from "./WhatsAppAiSection";
 
 type CaretakerTab =
+  | "field"
+  | "expenses"
   | "rooms"
   | "mpesa"
   | "notices"
@@ -372,6 +377,8 @@ export function CaretakerPortalView({
                   icon: Building2,
                   count: assignedTenants.length,
                 },
+                { id: "field" as const, label: "Readings & photos", icon: Camera, count: 0 },
+                { id: "expenses" as const, label: "Repair costs", icon: Wrench, count: 0 },
                 {
                   id: "mpesa" as const,
                   label: "Paste M-Pesa (To Admin)",
@@ -451,6 +458,18 @@ export function CaretakerPortalView({
               );
             })}
           </div>
+
+          {tab === "field" && <FieldWork onChanged={() => void onRefresh()} />}
+          {tab === "expenses" && (
+            <div className={card}>
+            <ExpenseForm
+              plots={caretakerPlots.map(({ id, name }) => ({ id, name }))}
+              endpoint="/api/expenses"
+              period={billingPeriod}
+              onSaved={() => onToast("success", "Expense saved. The office will review it.")}
+            />
+            </div>
+          )}
 
           {/* TAB 1: Rooms Grouped Per Assigned Plot in Natural Order */}
           {tab === "rooms" && (

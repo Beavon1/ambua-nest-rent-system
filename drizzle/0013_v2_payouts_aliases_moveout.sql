@@ -155,3 +155,14 @@ CREATE TABLE IF NOT EXISTS rent_ladder_events (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS uq_rent_ladder_step ON rent_ladder_events(agency_id, tenant_id, billing_period, step);
+--> statement-breakpoint
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_paid_applied DOUBLE PRECISION;
+--> statement-breakpoint
+UPDATE tenants SET water_paid_applied = COALESCE((
+  SELECT SUM(p.water_amount) FROM payments p
+  WHERE p.tenant_id = tenants.id AND p.approval_stage <> 'voided'
+), 0) WHERE water_paid_applied IS NULL;
+--> statement-breakpoint
+ALTER TABLE tenants ALTER COLUMN water_paid_applied SET DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE tenants ALTER COLUMN water_paid_applied SET NOT NULL;

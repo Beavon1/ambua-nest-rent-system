@@ -80,7 +80,19 @@ import {
   shiftPeriod,
 } from "@/lib/format";
 import { FieldWork } from "./FieldWork";
-import { KpiCards, type DisplayedKpis } from "./KpiCards";
+import { KpiStrip } from "./KpiStrip";
+import { MobileNav } from "./MobileNav";
+import { PaymentCards } from "./PaymentCards";
+import { MoveOutPanel } from "./MoveOutPanel";
+import { SharedCodeBanner } from "./SharedCodeBanner";
+import { UnitDrawer, thermalReceiptHref } from "./UnitDrawer";
+import {
+  LEDGER_FILTERS,
+  currentUnits,
+  ledgerKpis,
+  matchesFilter,
+  type LedgerFilter,
+} from "@/lib/ledger-filter";
 import { SyncStatusBadge, type SyncState } from "./SyncStatusBadge";
 import { RecordPaymentModal } from "./RecordPaymentModal";
 import { PlotModal } from "./PlotModal";
@@ -150,6 +162,7 @@ type ActiveTab =
   | "agreements"
   | "inspections"
   | "notices"
+  | "moveouts"
   | "evictions"
   | "water"
   | "reminders"
@@ -200,7 +213,7 @@ export function AmbuaDashboard({
   const [selectedLandlordFilter, setSelectedLandlordFilter] =
     useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<LedgerFilter>("all");
   const [paymentSearch, setPaymentSearch] = useState<string>("");
   const [paymentPeriodScope, setPaymentPeriodScope] = useState<
     "selected" | "all"
@@ -245,6 +258,8 @@ export function AmbuaDashboard({
   const [sendingLinkId, setSendingLinkId] = useState("");
   const [bulkSending, setBulkSending] = useState(false);
   const [photoTenantId, setPhotoTenantId] = useState("");
+  const [drawerTenantId, setDrawerTenantId] = useState("");
+  const [moveOutTenantId, setMoveOutTenantId] = useState("");
   const [receiptPayment, setReceiptPayment] = useState<PaymentItem | null>(
     null
   );
@@ -522,117 +537,36 @@ export function AmbuaDashboard({
     }
   };
 
-  // Computed KPIs based on selected plot filter
-  const displayedKpis: DisplayedKpis = useMemo(() => {
-    if (!workspace) {
-      return {
-        totalExpected: 0,
-        totalCollected: 0,
-        totalBalance: 0,
-        managementCommission: 0,
-        netLandlordPayable: 0,
-        commissionLabel: "5% Management Commission",
-        collectionRate: 0,
-        activeTenantsCount: 0,
-        paidTenantsCount: 0,
-        arrearsTenantsCount: 0,
-        scopeLabel: "All Plots",
-      };
+  /** M-Pesa codes per tenant, so the ledger search finds any payment. */
+  const codesByTenant = useMemo(() => {
+    const codes = new Map<string, string>();
+    for (const payment of workspace?.payments ?? []) {
+      if (!payment.mpesaCode) continue;
+      codes.set(payment.tenantId, `${codes.get(payment.tenantId) ?? ""} ${payment.mpesaCode}`);
     }
+    return codes;
+  }, [workspace]);
 
-    if (selectedPlotId === "all") {
-      const rate = workspace.agency.defaultCommissionRate || 5;
-      return {
-        totalExpected: workspace.kpis.totalExpected,
-        totalCollected: workspace.kpis.totalCollected,
-        totalBalance: workspace.kpis.totalBalance,
-        managementCommission: workspace.kpis.managementCommission,
-        netLandlordPayable: workspace.kpis.netLandlordPayable,
-        commissionLabel: `${rate}% Management Commission`,
-        collectionRate: workspace.kpis.collectionRate,
-        activeTenantsCount: workspace.kpis.activeTenantsCount,
-        paidTenantsCount: workspace.kpis.paidTenantsCount,
-        arrearsTenantsCount: workspace.kpis.arrearsTenantsCount,
-        scopeLabel: `${workspace.plots.length} Managed Plots`,
-      };
-    }
-
-    const plot = workspace.plots.find((p) => p.id === selectedPlotId);
-    if (!plot) {
-      return {
-        totalExpected: workspace.kpis.totalExpected,
-        totalCollected: workspace.kpis.totalCollected,
-        totalBalance: workspace.kpis.totalBalance,
-        managementCommission: workspace.kpis.managementCommission,
-        netLandlordPayable: workspace.kpis.netLandlordPayable,
-        commissionLabel: "5% Management Commission",
-        collectionRate: workspace.kpis.collectionRate,
-        activeTenantsCount: workspace.kpis.activeTenantsCount,
-        paidTenantsCount: workspace.kpis.paidTenantsCount,
-        arrearsTenantsCount: workspace.kpis.arrearsTenantsCount,
-        scopeLabel: "All Plots",
-      };
-    }
-
-    const plotActiveTenants = workspace.tenants.filter(
-      (t) =>
-        t.plotId === plot.id &&
-        (t.status === "active" || t.status === "notice")
-    );
-    return {
-      totalExpected: plot.expectedRent,
-      totalCollected: plot.collectedRent,
-      totalBalance: plot.balanceArrears,
-      managementCommission: plot.commissionAmount,
-      netLandlordPayable: plot.netLandlordPayable,
-      commissionLabel: `${plot.commissionRate}% Management Commission`,
-      collectionRate: plot.collectionRate,
-      activeTenantsCount: plot.activeTenants,
-      paidTenantsCount: plotActiveTenants.filter(
-        (t) => t.paymentStatus === "paid" || t.paymentStatus === "overpaid"
-      ).length,
-      arrearsTenantsCount: plotActiveTenants.filter(
-        (t) => t.paymentStatus === "arrears"
-      ).length,
-      scopeLabel: `${plot.name} · ${plot.landlordName}`,
-    };
-  }, [workspace, selectedPlotId]);
-
-  const statusPillCounts = useMemo(() => {
-    if (!workspace) {
-      return { all: 0, arrears: 0, partial: 0, paid: 0, overpaid: 0 };
-    }
-    const base = workspace.tenants.filter(
-      (t) => selectedPlotId === "all" || t.plotId === selectedPlotId
-    );
-    return {
-      all: base.length,
-      arrears: base.filter((t) => t.paymentStatus === "arrears").length,
-      partial: base.filter((t) => t.paymentStatus === "partial").length,
-      paid: base.filter((t) => t.paymentStatus === "paid").length,
-      overpaid: base.filter((t) => t.paymentStatus === "overpaid").length,
-    };
-  }, [workspace, selectedPlotId]);
+  const plotTenants = useMemo(
+    () =>
+      (workspace?.tenants ?? []).filter((t) => selectedPlotId === "all" || t.plotId === selectedPlotId),
+    [workspace, selectedPlotId]
+  );
+  const ledgerUnits = useMemo(() => currentUnits(plotTenants), [plotTenants]);
+  const kpis = useMemo(() => ledgerKpis(ledgerUnits, plotTenants), [ledgerUnits, plotTenants]);
 
   // Filtered tenant ledger rows (already naturally sorted per plot!)
   const filteredTenants = useMemo(() => {
-    if (!workspace) return [];
-    const q = searchQuery.trim().toLowerCase();
-    return workspace.tenants.filter((t) => {
-      if (selectedPlotId !== "all" && t.plotId !== selectedPlotId) {
-        return false;
-      }
-      if (statusFilter !== "all" && t.paymentStatus !== statusFilter) {
-        return false;
-      }
-      if (q) {
-        const hay =
-          `${t.fullName} ${t.unitNumber} ${t.phone} ${t.plotName} ${t.lastMpesaCode} ${t.landlordName}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+    const words = searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    // A search also reaches former tenants, whose payments stay on file.
+    return (words.length > 0 ? plotTenants : ledgerUnits).filter((t) => {
+      if (!matchesFilter(t, statusFilter)) return false;
+      if (words.length === 0) return true;
+      const hay =
+        `${t.fullName} ${t.unitNumber} ${t.phone} ${t.phone.replace(/\D/g, "").replace(/^254/, "0")} ${t.plotName} ${codesByTenant.get(t.id) ?? ""} ${t.landlordName}`.toLowerCase();
+      return words.every((word) => hay.includes(word));
     });
-  }, [workspace, selectedPlotId, statusFilter, searchQuery]);
+  }, [plotTenants, ledgerUnits, statusFilter, searchQuery, codesByTenant]);
 
   // Group filtered tenants cleanly by plot while preserving natural room order within each plot
   const groupedTenantsByPlot = useMemo(() => {
@@ -729,17 +663,27 @@ export function AmbuaDashboard({
 
   const unreadNotifCount = roleNotifications.filter((n) => !n.isRead).length;
 
+  const latestPaymentOf = (tenant: TenantLedgerItem) =>
+    workspace?.payments.find(
+      (p) => p.tenantId === tenant.id && p.billingPeriod === billingPeriod
+    ) ?? workspace?.payments.find((p) => p.tenantId === tenant.id);
+
   const openLatestReceiptForTenant = (tenant: TenantLedgerItem) => {
-    if (!workspace) return;
-    const match =
-      workspace.payments.find(
-        (p) => p.tenantId === tenant.id && p.billingPeriod === billingPeriod
-      ) ?? workspace.payments.find((p) => p.tenantId === tenant.id);
+    const match = latestPaymentOf(tenant);
     if (match) {
       setReceiptPayment(match);
     } else {
       pushToast("info", `No payment receipt found yet for ${tenant.fullName}.`);
     }
+  };
+
+  const closeDrawer = useCallback(() => setDrawerTenantId(""), []);
+
+  const startMoveOut = (tenant: TenantLedgerItem) => {
+    setDrawerTenantId("");
+    setMoveOutTenantId(tenant.id);
+    setActiveTab("moveouts");
+    window.scrollTo({ top: 0 });
   };
 
   // Actions
@@ -1103,49 +1047,6 @@ export function AmbuaDashboard({
   };
 
   // Broadcast every active tenant their own link on WhatsApp.
-  const handleSendAppLinksToAll = async () => {
-    const activeCount =
-      workspace?.tenants.filter((t) => t.status === "active").length ?? 0;
-    if (!activeCount) {
-      pushToast("info", "No active tenants to send to.");
-      return;
-    }
-    if (
-      !window.confirm(
-        `Send each active tenant (${activeCount}) their personal app link on WhatsApp?`
-      )
-    ) {
-      return;
-    }
-    pushToast("info", "Sending personal app links…");
-    try {
-      const res = await fetch("/api/tenants/app-link-all", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      const json = (await res.json().catch(() => null)) as {
-        message?: string;
-        failures?: Array<{ name: string }>;
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(json?.error || "Could not send the app links.");
-      }
-      pushToast("success", json?.message || "App links sent.");
-      if (json?.failures?.length) {
-        pushToast(
-          "info",
-          `Not delivered: ${json.failures.map((f) => f.name).join(", ")}.`
-        );
-      }
-    } catch (err) {
-      pushToast(
-        "error",
-        err instanceof Error ? err.message : "Could not send the app links."
-      );
-    }
-  };
 
   const handleSaveAgreement = async (payload: AgreementSavePayload) => {
     const isEdit = Boolean(payload.id);
@@ -1381,6 +1282,7 @@ export function AmbuaDashboard({
       label: "M-Pesa Reconciliation",
       shortLabel: "Review",
       icon: ShieldAlert,
+      badge: workspace?.suspenseCount || undefined,
     },
     {
       id: "approvals",
@@ -1418,6 +1320,12 @@ export function AmbuaDashboard({
       shortLabel: "Notices",
       icon: FileSignature,
       badge: workspace?.notices.length || undefined,
+    },
+    {
+      id: "moveouts",
+      label: "Move-Outs & Deposits",
+      shortLabel: "Move-out",
+      icon: DoorOpen,
     },
     {
       id: "evictions",
@@ -1508,9 +1416,18 @@ export function AmbuaDashboard({
   const navSections: { label: string; ids: ActiveTab[] }[] = [
     { label: "Operations", ids: ["overview", "plots", "tenants", "agreements", "inspections"] },
     { label: "Payments & Arrears", ids: ["payments", "review", "payouts", "approvals", "water", "reminders", "bank", "phase2"] },
-    { label: "Notices & Field", ids: ["notices", "evictions", "letters", "submissions"] },
+    { label: "Notices & Field", ids: ["notices", "moveouts", "evictions", "letters", "submissions"] },
     { label: "Agency & System", ids: ["ai", "audit", "backup", "portallinks", "settings"] },
   ];
+
+  const visibleSections = navSections.map((section) => ({
+    label: section.label,
+    items: section.ids
+      .map((id) => navItems.find((item) => item.id === id))
+      .filter((item): item is (typeof navItems)[number] => Boolean(item))
+      // Field agents cannot change agency settings or settle a move-out.
+      .filter((item) => canManageLedger || (item.id !== "settings" && item.id !== "moveouts")),
+  }));
 
   const renderStatusPill = (status: TenantLedgerItem["paymentStatus"]) => {
     switch (status) {
@@ -1616,6 +1533,9 @@ export function AmbuaDashboard({
     );
   }
 
+  const drawerTenant = drawerTenantId
+    ? workspace.tenants.find((t) => t.id === drawerTenantId) ?? null
+    : null;
   const receiptTenant = receiptPayment
     ? workspace.tenants.find((t) => t.id === receiptPayment.tenantId) ?? null
     : null;
@@ -1640,7 +1560,7 @@ export function AmbuaDashboard({
 
   return (
     <>
-      <div className="app-shell-root min-h-screen bg-canvas pb-20 lg:flex lg:pb-0">
+      <div className="app-shell-root min-h-screen bg-canvas pb-36 lg:flex lg:pb-0">
         {/* Desktop Left Sidebar */}
         <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-slate-200/90 bg-forest text-white lg:sticky lg:top-0 lg:flex lg:h-screen">
           {/* Primary Top-Left Brand + Overview Anchor */}
@@ -1690,16 +1610,8 @@ export function AmbuaDashboard({
               className="flex-1 overflow-y-auto px-3 pt-1 pb-3"
               aria-label="Primary Navigation"
             >
-              {navSections.map((section) => {
-                const sectionItems = section.ids
-                  .map((id) => navItems.find((item) => item.id === id))
-                  .filter((item): item is (typeof navItems)[number] => Boolean(item))
-                  // Field agents cannot change agency branding/Paybill/commission,
-                  // so the settings console is not offered to them.
-                  .filter(
-                    (item) =>
-                      !(item.id === "settings" && workspace?.staffRole === "field_agent")
-                  );
+              {visibleSections.map((section) => {
+                const sectionItems = section.items;
                 if (sectionItems.length === 0) return null;
                 return (
                   <div key={section.label} className="mb-1">
@@ -1877,7 +1789,7 @@ export function AmbuaDashboard({
                     setViewRole("admin");
                     setActiveTab("overview");
                   }}
-                  className={`inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-extrabold transition sm:text-sm ${
+                  className={`hidden items-center gap-2 rounded-xl px-3 py-2 text-xs font-extrabold transition sm:text-sm lg:inline-flex ${
                     viewRole === "admin" && activeTab === "overview"
                       ? "bg-forest text-white shadow-xs"
                       : "border border-emerald-200 bg-emerald-50 text-forest hover:bg-emerald-100"
@@ -2025,7 +1937,9 @@ export function AmbuaDashboard({
                 <PortalMenu session={session} />
                 {/* 4-Role View Switcher (Admin, Caretaker, Landlord, Tenant) */}
                 <div
-                  className="inline-flex items-center rounded-full border border-hairline bg-group p-0.5 text-[11px] font-bold"
+                  className={`items-center rounded-full border border-hairline bg-group p-0.5 text-[11px] font-bold lg:inline-flex ${
+                    viewRole === "admin" ? "hidden" : "inline-flex"
+                  }`}
                   role="tablist"
                   aria-label="Preview role view"
                   title="Preview a role's view inside this console"
@@ -2161,11 +2075,10 @@ export function AmbuaDashboard({
                       setPaymentTargetTenantId(undefined);
                       setPaymentModalOpen(true);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-accent sm:px-3.5"
+                    className="hidden items-center gap-1.5 rounded-xl bg-forest px-3.5 py-2 text-xs font-bold text-white transition hover:bg-accent lg:inline-flex"
                   >
                     <Plus className="h-4 w-4" />
-                    <span className="hidden sm:inline">Record Payment</span>
-                    <span className="sm:hidden">Pay</span>
+                    Record Payment
                   </button>
                 )}
               </div>
@@ -2247,6 +2160,7 @@ export function AmbuaDashboard({
             {viewRole === "admin" && (
               <>
                 <TrialStatusBanner variant="compact" className="mb-3" />
+                {session.sharedCode && <SharedCodeBanner ownerView />}
 
                 {/* Temporary password prompt (set by the CEO in Office Team) */}
                 {workspace.staffMustChangePassword && (
@@ -2276,9 +2190,12 @@ export function AmbuaDashboard({
                 {/* ---------- TAB 1: OVERVIEW & LEDGER ---------- */}
                 {activeTab === "overview" && (
                   <>
-                    <KpiCards
-                      kpis={displayedKpis}
+                    <KpiStrip
+                      kpis={kpis}
+                      period={billingPeriod}
                       currency={workspace.agency.currency}
+                      onShowArrears={() => setStatusFilter("arrears")}
+                      onShowVacant={() => setStatusFilter("vacant")}
                     />
 
                     {/* Plot Filter Pills Strip */}
@@ -2451,77 +2368,32 @@ export function AmbuaDashboard({
                               type="search"
                               value={searchQuery}
                               onChange={(e) => setSearchQuery(e.target.value)}
-                              placeholder="Search tenant, unit, phone, M-Pesa…"
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-xs font-medium text-slate-800 transition focus:border-emerald-600 focus:bg-white focus:outline-none sm:w-72"
+                              placeholder="Unit, tenant, phone or M-Pesa code"
+                              aria-label="Search the ledger"
+                              className="min-h-11 w-full rounded-xl border border-hairline-strong bg-white py-2 pr-3 pl-9 text-sm text-slate-900 focus:border-accent focus:outline-none sm:w-80"
                             />
                           </div>
                         </div>
 
                         {/* Quick Status Filter Pills */}
                         <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                          {(
-                            [
-                              {
-                                id: "all",
-                                label: "All Units",
-                                count: statusPillCounts.all,
-                                activeClass: "bg-slate-900 text-white",
-                                idleClass:
-                                  "bg-slate-100 text-slate-700 hover:bg-slate-200",
-                              },
-                              {
-                                id: "arrears",
-                                label: "Unpaid / Arrears",
-                                count: statusPillCounts.arrears,
-                                activeClass: "bg-red-600 text-white",
-                                idleClass:
-                                  "bg-red-50 text-red-700 hover:bg-red-100",
-                              },
-                              {
-                                id: "partial",
-                                label: "Partial",
-                                count: statusPillCounts.partial,
-                                activeClass: "bg-amber-600 text-white",
-                                idleClass:
-                                  "bg-amber-50 text-amber-800 hover:bg-amber-100",
-                              },
-                              {
-                                id: "paid",
-                                label: "Paid",
-                                count: statusPillCounts.paid,
-                                activeClass: "bg-emerald-700 text-white",
-                                idleClass:
-                                  "bg-emerald-50 text-emerald-800 hover:bg-emerald-100",
-                              },
-                              {
-                                id: "overpaid",
-                                label: "Credit",
-                                count: statusPillCounts.overpaid,
-                                activeClass: "bg-teal-700 text-white",
-                                idleClass:
-                                  "bg-teal-50 text-teal-800 hover:bg-teal-100",
-                              },
-                            ] as const
-                          ).map((pill) => {
+                          {LEDGER_FILTERS.map((pill) => {
                             const active = statusFilter === pill.id;
                             return (
                               <button
                                 key={pill.id}
                                 type="button"
+                                aria-pressed={active}
                                 onClick={() => setStatusFilter(pill.id)}
-                                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold transition ${
-                                  active ? pill.activeClass : pill.idleClass
+                                className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-sm font-semibold sm:min-h-9 ${
+                                  active
+                                    ? "border-forest bg-forest text-white"
+                                    : "border-hairline-strong bg-white text-slate-700 hover:bg-group"
                                 }`}
                               >
-                                <span>{pill.label}</span>
-                                <span
-                                  className={`font-numeric rounded-full px-1.5 py-0.2 text-[10px] ${
-                                    active
-                                      ? "bg-white/20 text-white"
-                                      : "bg-white/80 text-slate-700"
-                                  }`}
-                                >
-                                  {pill.count}
+                                {pill.label}
+                                <span className={`num ${active ? "text-emerald-100" : "text-slate-500"}`}>
+                                  {ledgerUnits.filter((t) => matchesFilter(t, pill.id)).length}
                                 </span>
                               </button>
                             );
@@ -2591,12 +2463,22 @@ export function AmbuaDashboard({
                                   {group.tenants.map((tenant) => (
                                     <tr
                                       key={tenant.id}
-                                      className="transition hover:bg-slate-50/80"
+                                      onClick={(event) => {
+                                        if (!(event.target as HTMLElement).closest("button, a")) {
+                                          setDrawerTenantId(tenant.id);
+                                        }
+                                      }}
+                                      className="cursor-pointer transition hover:bg-slate-50/80"
                                     >
                                       <td className="px-5 py-4">
-                                        <span className="num inline-flex rounded-lg bg-group px-2.5 py-1 text-xs font-extrabold text-forest">
+                                        <button
+                                          type="button"
+                                          onClick={() => setDrawerTenantId(tenant.id)}
+                                          aria-label={`Open unit ${tenant.unitNumber}`}
+                                          className="num inline-flex rounded-lg bg-group px-2.5 py-1 text-xs font-extrabold text-forest hover:bg-emerald-100"
+                                        >
                                           {tenant.unitNumber}
-                                        </span>
+                                        </button>
                                       </td>
                                       <td className="px-4 py-4">
                                         <p className="font-semibold text-slate-900">
@@ -2749,6 +2631,19 @@ export function AmbuaDashboard({
                                                 <Receipt className="h-3.5 w-3.5" />
                                               </button>
                                             )}
+                                          {latestPaymentOf(tenant) && (
+                                            <a
+                                              href={thermalReceiptHref(latestPaymentOf(tenant)!.id)}
+                                              target="_blank"
+                                              rel="noopener"
+                                              title="80mm Thermal Receipt"
+                                              aria-label={`80mm thermal receipt for ${tenant.fullName}`}
+                                              className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-card px-2 py-1.5 text-xs font-semibold text-forest hover:bg-group"
+                                            >
+                                              <Printer className="h-3.5 w-3.5" />
+                                              80mm
+                                            </a>
+                                          )}
                                           <button
                                             type="button"
                                             onClick={() =>
@@ -2851,17 +2746,23 @@ export function AmbuaDashboard({
                             <div key={tenant.id} className="space-y-3 p-4">
                               <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0">
-                                  <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setDrawerTenantId(tenant.id)}
+                                    className="block min-h-11 w-full text-left"
+                                  >
+                                  <span className="flex flex-wrap items-center gap-2">
                                     <span className="num rounded-md bg-group px-2 py-0.5 text-xs font-bold text-forest">
                                       {tenant.unitNumber}
                                     </span>
                                     <span className="truncate text-xs font-semibold text-slate-600">
                                       {formatPlotName(tenant.plotName)}
                                     </span>
-                                  </div>
-                                  <p className="mt-1 text-sm font-bold text-slate-900">
+                                  </span>
+                                  <span className="mt-1 block text-base font-bold text-slate-900">
                                     {tenant.fullName}
-                                  </p>
+                                  </span>
+                                  </button>
                                   {tenant.phone ? (
                                     <p className="num text-xs text-slate-500">
                                       {formatPhoneDisplay(tenant.phone)}
@@ -2935,7 +2836,20 @@ export function AmbuaDashboard({
                                     </span>
                                   )}
                                 </span>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {latestPaymentOf(tenant) && (
+                                    <a
+                                      href={thermalReceiptHref(latestPaymentOf(tenant)!.id)}
+                                      target="_blank"
+                                      rel="noopener"
+                                      title="80mm Thermal Receipt"
+                                      aria-label={`80mm thermal receipt for ${tenant.fullName}`}
+                                      className="tap-target inline-flex items-center gap-1 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-bold text-forest"
+                                    >
+                                      <Printer className="h-3.5 w-3.5" />
+                                      80mm
+                                    </a>
+                                  )}
                                   {tenant.paidForPeriod > 0 && (
                                     <button
                                       type="button"
@@ -3480,7 +3394,13 @@ export function AmbuaDashboard({
                         </div>
                       </div>
 
-                      <div className="overflow-x-auto">
+                      <PaymentCards
+                        payments={filteredPayments}
+                        onReceipt={setReceiptPayment}
+                        onSplit={canManageLedger ? setEditPayment : undefined}
+                        onVoid={canManageLedger ? setVoidTarget : undefined}
+                      />
+                      <div className="hidden overflow-x-auto md:block">
                         <table className="w-full text-left text-xs">
                           <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold tracking-wide text-slate-500 uppercase">
                             <tr>
@@ -3583,8 +3503,17 @@ export function AmbuaDashboard({
                                         className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-900 ring-1 ring-emerald-200 transition hover:bg-emerald-100"
                                       >
                                         <Receipt className="h-3.5 w-3.5" />
-                                        Receipt
+                                        A4 Receipt
                                       </button>
+                                      <a
+                                        href={thermalReceiptHref(pay.id)}
+                                        target="_blank"
+                                        rel="noopener"
+                                        className="inline-flex items-center gap-1 rounded-lg border border-hairline-strong px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap text-forest hover:bg-group"
+                                      >
+                                        <Printer className="h-3.5 w-3.5" />
+                                        80mm Thermal Receipt
+                                      </a>
                                       {canManageLedger && (
                                         <>
                                           <button
@@ -3651,14 +3580,6 @@ export function AmbuaDashboard({
                                 : `Send Links to All Unnotified Active Tenants (${unnotifiedTenants.length})`}
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => void handleSendAppLinksToAll()}
-                            className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
-                          >
-                            <Send className="h-4 w-4" />
-                            Send App Link to All Active Tenants
-                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -3799,6 +3720,16 @@ export function AmbuaDashboard({
                                           </span>
                                         )}
                                       </button>
+                                      {canManageLedger && (t.status === "active" || t.status === "notice") && (
+                                        <button
+                                          type="button"
+                                          onClick={() => startMoveOut(t)}
+                                          className="inline-flex items-center gap-1 rounded-lg border border-hairline-strong px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap text-slate-700 hover:bg-group"
+                                        >
+                                          <DoorOpen className="h-3.5 w-3.5" />
+                                          Initiate Move-Out / Vacate
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         onClick={() => void handleTenantAppLink(t)}
@@ -4073,6 +4004,16 @@ export function AmbuaDashboard({
                   />
                 )}
 
+                {activeTab === "moveouts" && canManageLedger && (
+                  <MoveOutPanel
+                    key={moveOutTenantId}
+                    startTenantId={moveOutTenantId || undefined}
+                    tenants={workspace.tenants}
+                    staffName={session.actorName}
+                    onChanged={() => void fetchWorkspace(billingPeriod)}
+                  />
+                )}
+
                 {/* ---------- TAB 6b: EVICTION / NOTICE TO VACATE ---------- */}
                 {activeTab === "evictions" && (
                   <EvictionNoticesTab
@@ -4215,6 +4156,7 @@ export function AmbuaDashboard({
                     tenants={workspace.tenants}
                     schedule={workspace.reminderSchedule}
                     runs={workspace.reminderRuns}
+                    canEditLadder={canManageLedger}
                     onRefresh={async () => {
                       await fetchWorkspace(billingPeriod);
                     }}
@@ -4393,38 +4335,35 @@ export function AmbuaDashboard({
           </main>
         </div>
 
-        {/* Mobile Bottom Scrollable Navigation Bar (Admin View) */}
         {viewRole === "admin" && (
-          <nav
-            aria-label="Mobile Navigation"
-            className="no-print safe-bottom fixed right-0 bottom-0 left-0 z-40 border-t border-hairline bg-white/95 px-1.5 py-1.5 backdrop-blur-md lg:hidden"
+          <MobileNav
+            active={activeTab}
+            groups={visibleSections}
+            onSelect={(id) => setActiveTab(id as ActiveTab)}
+            onRecordPayment={() => {
+              setPaymentTargetTenantId(undefined);
+              setPaymentModalOpen(true);
+            }}
           >
-            <div className="no-scrollbar mx-auto flex max-w-xl items-center gap-1 overflow-x-auto">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    className={`tap-target flex min-w-[62px] shrink-0 flex-col items-center justify-center rounded-xl px-1.5 py-1.5 text-[10px] font-bold transition ${
-                      active
-                        ? "bg-accent-soft text-forest"
-                        : "text-slate-500 hover:text-forest"
-                    }`}
-                  >
-                    <Icon
-                      className={`h-4 w-4 ${
-                        active ? "text-accent" : "text-slate-400"
-                      }`}
-                    />
-                    <span className="mt-0.5 truncate">{item.shortLabel}</span>
-                  </button>
-                );
-              })}
+            <div className="mt-4 grid grid-cols-2 gap-2 border-t border-hairline pt-4">
+              {(["caretaker", "landlord", "tenant"] as const).map((role) => (
+                <button
+                  key={role}
+                  type="button"
+                  onClick={() => setViewRole(role)}
+                  className="min-h-12 rounded-lg border border-hairline px-3 text-left text-sm font-semibold text-slate-800 capitalize"
+                >
+                  {role} view
+                </button>
+              ))}
+              <a
+                href="/settings/account"
+                className="inline-flex min-h-12 items-center rounded-lg border border-hairline px-3 text-sm font-semibold text-slate-800"
+              >
+                My account
+              </a>
             </div>
-          </nav>
+          </MobileNav>
         )}
       </div>
 
@@ -4439,6 +4378,45 @@ export function AmbuaDashboard({
         onSubmitOnline={handleRecordPaymentOnline}
         onQueueOffline={handleQueueOfflinePayment}
       />
+
+      {drawerTenant && (
+        <UnitDrawer
+          key={drawerTenant.id}
+          tenant={drawerTenant}
+          payments={workspace.payments.filter((p) => p.tenantId === drawerTenant.id)}
+          voidedPayments={workspace.voidedPayments.filter((p) => p.tenantId === drawerTenant.id)}
+          inspection={workspace.inspections.find((i) => i.tenantId === drawerTenant.id) ?? null}
+          period={billingPeriod}
+          canManage={canManageLedger}
+          sendingLink={sendingLinkId === drawerTenant.id}
+          onClose={closeDrawer}
+          onChanged={async () => {
+            await fetchWorkspace(billingPeriod);
+          }}
+          onRecordPayment={() => openQuickPaymentForTenant(drawerTenant.id)}
+          onEdit={() => {
+            setEditingTenant(drawerTenant);
+            setTenantModalVacant(false);
+            setTenantModalOpen(true);
+          }}
+          onMessage={() =>
+            setMessagingTarget({
+              tenant: drawerTenant,
+              mode: drawerTenant.balanceForPeriod <= 0 ? "thank_you" : "reminder",
+            })
+          }
+          onMoveOut={() => startMoveOut(drawerTenant)}
+          onLockout={() => void handleToggleLockout(drawerTenant)}
+          onReceipt={setReceiptPayment}
+          onSplit={setEditPayment}
+          onVoid={setVoidTarget}
+          onSendLink={() => void handleResendPortalLink(drawerTenant)}
+          onManageLinks={() => {
+            setDrawerTenantId("");
+            setActiveTab("portallinks");
+          }}
+        />
+      )}
 
       <ReceiptModal
         open={Boolean(receiptPayment)}
@@ -4620,7 +4598,7 @@ export function AmbuaDashboard({
       {/* Toast Stack */}
       <div
         aria-live="polite"
-        className="no-print fixed right-4 bottom-20 z-50 flex flex-col gap-2 lg:bottom-5"
+        className="no-print fixed right-4 bottom-36 z-[60] flex flex-col gap-2 lg:bottom-5"
       >
         {toasts.map((toast) => (
           <div

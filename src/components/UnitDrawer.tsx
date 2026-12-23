@@ -1,0 +1,489 @@
+"use client";
+
+/** Everything about one unit, over the ledger so its scroll position is kept. */
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { formatKES, formatPeriodLabel, formatPhoneDisplay, formatShortDate, getCurrentPeriod } from "@/lib/format";
+import { sendNow } from "@/lib/offline-queue";
+import { chargeLabel } from "@/lib/payment-allocation";
+import type { HouseInspectionItem, PaymentItem, TenantLedgerItem } from "@/lib/types";
+import type { MeterUnit } from "@/lib/water-readings";
+import { PhotoForm, ReadingRow, type Save } from "./FieldWork";
+import { PayableCard } from "./PayableCard";
+import { PhotoCompare } from "./PhotoCompare";
+import { Field, MoneyRow, Pill, api, card, errorText, field, primaryButton, quietButton } from "./ui-kit";
+
+const TABS = [
+  { id: "profile", label: "Profile" },
+  { id: "payments", label: "Payments" },
+  { id: "water", label: "Water" },
+  { id: "photos", label: "Photos" },
+  { id: "portal", label: "Portal link" },
+] as const;
+type Tab = (typeof TABS)[number]["id"];
+
+const LINK_STATUS: Record<string, { tone: "good" | "warn" | "bad" | "neutral"; label: string }> = {
+  sent: { tone: "good", label: "Sent on WhatsApp" },
+  sending: { tone: "warn", label: "Sending" },
+  failed: { tone: "bad", label: "Not delivered" },
+  skipped_no_phone: { tone: "bad", label: "No valid phone number" },
+  "": { tone: "neutral", label: "Not sent yet" },
+};
+
+export interface UnitDrawerProps {
+  tenant: TenantLedgerItem;
+  payments: PaymentItem[];
+  voidedPayments: PaymentItem[];
+  inspection: HouseInspectionItem | null;
+  period: string;
+  /** Owner and office manager: split, void, move-out, payment plans. */
+  canManage: boolean;
+  sendingLink: boolean;
+  onClose: () => void;
+  onChanged: () => Promise<void>;
+  onRecordPayment: () => void;
+  onEdit: () => void;
+  onMessage: () => void;
+  onMoveOut: () => void;
+  onLockout: () => void;
+  onReceipt: (payment: PaymentItem) => void;
+  onSplit: (payment: PaymentItem) => void;
+  onVoid: (payment: PaymentItem) => void;
+  onSendLink: () => void;
+  onManageLinks: () => void;
+}
+
+export function thermalReceiptHref(paymentId: string): string {
+  return `/print/thermal/${encodeURIComponent(paymentId)}`;
+}
+
+export function UnitDrawer(props: UnitDrawerProps) {
+  const { tenant, onClose } = props;
+  const [tab, setTab] = useState<Tab>("profile");
+  const panel = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    panel.current?.focus({ preventScroll: true });
+    return () => {
+      document.body.style.overflow = overflow;
+      opener?.focus({ preventScroll: true });
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      // A receipt or edit dialog on top handles its own Escape.
+      if (event.key !== "Escape" || document.querySelectorAll("[role=dialog]").length > 1) return;
+      onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const occupied = tenant.status === "active" || tenant.status === "notice";
+  return (
+    <div className="no-print fixed inset-0 z-40 flex justify-end bg-slate-950/40" onClick={onClose}>
+      <div
+        ref={panel}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Unit ${tenant.unitNumber}, ${tenant.fullName}`}
+        onClick={(event) => event.stopPropagation()}
+        className="flex h-full w-full max-w-xl flex-col bg-canvas shadow-2xl outline-none"
+      >
+        <header className="bg-forest px-4 pt-4 text-white sm:px-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-xl font-bold break-words">
+                Unit {tenant.unitNumber}
+                {occupied ? `, ${tenant.fullName}` : ""}
+              </h2>
+              <p className="text-sm text-emerald-100">{tenant.plotName}</p>
+            </div>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={onClose}
+              className="tap-target inline-flex shrink-0 items-center justify-center rounded-lg hover:bg-white/10"
+            >
+              <X className="h-5 w-5" aria-hidden />
+            </button>
+          </div>
+          <div role="tablist" aria-label="Unit details" className="no-scrollbar mt-2 flex gap-1 overflow-x-auto">
+            {TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                onClick={() => setTab(item.id)}
+                className={`min-h-11 shrink-0 border-b-[3px] px-2.5 text-sm font-semibold ${
+                  tab === item.id ? "border-white text-white" : "border-transparent text-emerald-100 hover:text-white"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </header>
+        <div role="tabpanel" className="flex-1 space-y-3 overflow-y-auto overscroll-contain p-4 sm:p-5">
+          {tab === "profile" ? <Profile {...props} occupied={occupied} /> : null}
+          {tab === "payments" ? <Payments {...props} occupied={occupied} /> : null}
+          {tab === "water" ? <Water {...props} occupied={occupied} /> : null}
+          {tab === "photos" ? <Photos {...props} occupied={occupied} /> : null}
+          {tab === "portal" ? <Portal {...props} occupied={occupied} /> : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type SectionProps = UnitDrawerProps & { occupied: boolean };
+
+function Profile({
+  tenant,
+  period,
+  occupied,
+  canManage,
+  onRecordPayment,
+  onEdit,
+  onMessage,
+  onMoveOut,
+  onLockout,
+  onChanged,
+}: SectionProps) {
+  if (!occupied) {
+    return (
+      <div className={card}>
+        <p className="font-semibold text-slate-900">This unit is vacant.</p>
+        <p className="mt-1 text-sm text-slate-600">
+          Rent is set at {formatKES(tenant.monthlyRent)} a month. Edit the unit to add its next tenant.
+        </p>
+        <button type="button" className={`${primaryButton} mt-3`} onClick={onEdit}>
+          Add tenant
+        </button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <PayableCard payable={tenant.payable} period={period} />
+      <div className="grid grid-cols-2 gap-2">
+        <button type="button" className={primaryButton} onClick={onRecordPayment}>
+          Record payment
+        </button>
+        <button type="button" className={quietButton} onClick={onMessage}>
+          Send message
+        </button>
+        <button type="button" className={quietButton} onClick={onEdit}>
+          Edit details
+        </button>
+        {tenant.lockoutActive || tenant.balanceForPeriod > 0 ? (
+          <button type="button" className={quietButton} onClick={onLockout}>
+            {tenant.lockoutActive ? "Remove lockout" : "Lock out"}
+          </button>
+        ) : null}
+      </div>
+      <div className={card}>
+        <div className="divide-y divide-hairline">
+          <MoneyRow
+            label="Phone"
+            value={tenant.phone ? formatPhoneDisplay(tenant.phone) : "Not on file"}
+          />
+          <MoneyRow label="ID number" value={tenant.idNumber || "Not on file"} />
+          <MoneyRow label="Moved in" value={tenant.moveInDate ? formatShortDate(tenant.moveInDate) : "Not on file"} />
+          <MoneyRow label="Deposit held in trust" value={formatKES(tenant.depositOnFile)} />
+          {tenant.lockoutActive ? (
+            <MoneyRow label="Lockout penalty" value={formatKES(tenant.lockoutPenaltyDue)} />
+          ) : null}
+          {tenant.createdByName ? <MoneyRow label="Added by" value={tenant.createdByName} /> : null}
+        </div>
+        {tenant.notes ? <p className="mt-2 text-sm whitespace-pre-line text-slate-600">{tenant.notes}</p> : null}
+      </div>
+      {canManage ? (
+        <>
+          <PaymentPlan tenant={tenant} onChanged={onChanged} />
+          <div className={card}>
+            <h3 className="font-semibold text-slate-900">Move-out</h3>
+            <p className="mt-1 text-sm text-slate-600">
+              Take the photos, settle the deposit, sign, and hand the unit back.
+            </p>
+            <button type="button" className={`${quietButton} mt-3`} onClick={onMoveOut}>
+              Initiate Move-Out / Vacate
+            </button>
+          </div>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function PaymentPlan({ tenant, onChanged }: { tenant: TenantLedgerItem; onChanged: () => Promise<void> }) {
+  const [active, setActive] = useState(tenant.paymentPlanActive);
+  const [note, setNote] = useState(tenant.paymentPlanNote);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const changed = active !== tenant.paymentPlanActive || note.trim() !== tenant.paymentPlanNote;
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/api/tenants/${encodeURIComponent(tenant.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ paymentPlanActive: active, paymentPlanNote: note.trim() }),
+      });
+      await onChanged();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={save} className={card}>
+      <label className="flex min-h-11 items-center gap-3 font-semibold text-slate-900">
+        <input
+          type="checkbox"
+          className="h-5 w-5 shrink-0 accent-emerald-800"
+          checked={active}
+          onChange={(event) => setActive(event.target.checked)}
+        />
+        Payment Plan / Pause Lockout Penalty
+      </label>
+      <p className="text-sm text-slate-600">
+        While this is on, the automatic lockout penalty is never added to this tenant.
+      </p>
+      {active ? (
+        <div className="mt-3">
+          <Field label="What was agreed">
+            <input
+              className={field}
+              maxLength={300}
+              value={note}
+              placeholder="For example, KES 2,000 every Friday"
+              onChange={(event) => setNote(event.target.value)}
+            />
+          </Field>
+        </div>
+      ) : null}
+      {error ? (
+        <p role="alert" className="mt-2 text-sm font-medium text-rose-700">
+          {error}
+        </p>
+      ) : null}
+      {changed ? (
+        <button className={`${primaryButton} mt-3`} disabled={busy}>
+          {busy ? "Saving…" : "Save payment plan"}
+        </button>
+      ) : null}
+    </form>
+  );
+}
+
+function Payments({
+  payments,
+  voidedPayments,
+  occupied,
+  canManage,
+  onRecordPayment,
+  onReceipt,
+  onSplit,
+  onVoid,
+}: SectionProps) {
+  const small = "inline-flex min-h-11 items-center px-1 text-sm font-semibold underline-offset-2 hover:underline";
+  return (
+    <>
+      {occupied ? (
+        <button type="button" className={`${primaryButton} w-full`} onClick={onRecordPayment}>
+          Record payment
+        </button>
+      ) : null}
+      {payments.length === 0 ? <p className={`${card} text-sm text-slate-600`}>No payments recorded yet.</p> : null}
+      {payments.map((payment) => (
+        <article key={payment.id} className={card}>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="font-semibold text-slate-900">
+                {chargeLabel(payment)}, {formatPeriodLabel(payment.billingPeriod)}
+              </p>
+              <p className="num text-sm break-words text-slate-600">
+                {[formatShortDate(payment.paymentDate), payment.mpesaCode || payment.paymentMethod]
+                  .filter(Boolean)
+                  .join(", ")}
+              </p>
+              {payment.createdByName ? (
+                <p className="text-sm text-slate-500">Recorded by {payment.createdByName}</p>
+              ) : null}
+            </div>
+            <p className="num shrink-0 font-bold text-collected">{formatKES(payment.amount)}</p>
+          </div>
+          <div className="mt-1 flex flex-wrap gap-x-4 text-forest">
+            <a className={small} href={thermalReceiptHref(payment.id)} target="_blank" rel="noopener">
+              80mm Thermal Receipt
+            </a>
+            <button type="button" className={small} onClick={() => onReceipt(payment)}>
+              A4 Receipt
+            </button>
+            {canManage ? (
+              <>
+                <button type="button" className={small} onClick={() => onSplit(payment)}>
+                  Split
+                </button>
+                <button type="button" className={`${small} text-rose-700`} onClick={() => onVoid(payment)}>
+                  Void
+                </button>
+              </>
+            ) : null}
+          </div>
+        </article>
+      ))}
+      {voidedPayments.length > 0 ? (
+        <details className={card}>
+          <summary className="cursor-pointer text-sm font-semibold text-slate-700">
+            Voided payments ({voidedPayments.length})
+          </summary>
+          <div className="mt-2 divide-y divide-hairline">
+            {voidedPayments.map((payment) => (
+              <MoneyRow
+                key={payment.id}
+                label={payment.mpesaCode || payment.paymentMethod}
+                note={[formatShortDate(payment.paymentDate), payment.voidReason].filter(Boolean).join(", ")}
+                value={formatKES(payment.amount)}
+              />
+            ))}
+          </div>
+        </details>
+      ) : null}
+    </>
+  );
+}
+
+/** Saves straight to the server; the Field work screen is the offline route. */
+async function saveNow(entry: Parameters<Save>[0]): Promise<void> {
+  const result = await sendNow("/api", entry.path, entry.body);
+  if (result.state === "refused") throw new Error(result.error);
+  if (result.state === "offline") {
+    throw new Error("No connection. Use Field work under Water Bills to save this offline.");
+  }
+}
+
+function Water({ tenant, occupied, onChanged }: SectionProps) {
+  const [period, setPeriod] = useState(getCurrentPeriod);
+  const [unit, setUnit] = useState<MeterUnit | null | undefined>();
+  const [message, setMessage] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api<{ units: MeterUnit[] }>(`/api/water-readings?period=${period}`);
+      setUnit(data.units.find((item) => item.tenantId === tenant.id) ?? null);
+      setMessage("");
+    } catch (error) {
+      setUnit(null);
+      setMessage(errorText(error));
+    }
+  }, [period, tenant.id]);
+  useEffect(() => {
+    queueMicrotask(() => void load());
+  }, [load]);
+
+  if (!occupied) return <p className={`${card} text-sm text-slate-600`}>Readings start when a tenant moves in.</p>;
+  return (
+    <>
+      <div className={card}>
+        <MoneyRow
+          label="This month's water"
+          note={tenant.waterBillingMonth ? formatPeriodLabel(tenant.waterBillingMonth) : undefined}
+          value={formatKES(tenant.currentWaterBill)}
+        />
+        <MoneyRow label="Earlier water unpaid" value={formatKES(tenant.waterArrears)} />
+        <Field label="Reading for">
+          <input
+            type="month"
+            className={field}
+            max={getCurrentPeriod()}
+            value={period}
+            onChange={(event) => event.target.value && setPeriod(event.target.value)}
+          />
+        </Field>
+      </div>
+      {unit === undefined ? <p className="text-sm text-slate-600">Loading…</p> : null}
+      {unit?.shared ? (
+        <p className={`${card} text-sm text-slate-600`}>
+          This plot is billed from one shared meter, so units have no readings of their own.
+        </p>
+      ) : unit ? (
+        <ReadingRow
+          key={`${period}-${unit.currentReading}`}
+          unit={unit}
+          period={period}
+          canCorrectPrevious
+          onSave={async (entry) => {
+            await saveNow(entry);
+            await Promise.all([load(), onChanged()]);
+          }}
+        />
+      ) : null}
+      {unit === null ? (
+        <p className={`${card} text-sm text-slate-600`}>{message || "This unit has no water meter reading to take."}</p>
+      ) : null}
+    </>
+  );
+}
+
+function Photos({ tenant, inspection, occupied, onChanged }: SectionProps) {
+  return (
+    <>
+      <PhotoCompare photos={(inspection?.photos ?? []).map((photo) => ({ ...photo, url: photo.photoUrl }))} />
+      {occupied ? (
+        <PhotoForm
+          units={[
+            {
+              tenantId: tenant.id,
+              unitNumber: tenant.unitNumber,
+              plotName: tenant.plotName,
+              tenantName: tenant.fullName,
+            },
+          ]}
+          onSave={async (entry) => {
+            await saveNow(entry);
+            await onChanged();
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function Portal({ tenant, occupied, canManage, sendingLink, onSendLink, onManageLinks }: SectionProps) {
+  if (!occupied) return <p className={`${card} text-sm text-slate-600`}>Only current tenants have a portal link.</p>;
+  const status = LINK_STATUS[tenant.portalLinkStatus] ?? LINK_STATUS[""];
+  return (
+    <div className={card}>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="font-semibold text-slate-900">Private portal link</h3>
+        <Pill tone={status.tone}>{status.label}</Pill>
+      </div>
+      {tenant.portalLinkSentAt && tenant.portalLinkStatus === "sent" ? (
+        <p className="mt-1 text-sm text-slate-600">Sent {formatShortDate(tenant.portalLinkSentAt)}</p>
+      ) : null}
+      {tenant.portalLinkError ? <p className="mt-1 text-sm text-rose-700">{tenant.portalLinkError}</p> : null}
+      {canManage ? (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" className={primaryButton} disabled={sendingLink} onClick={onSendLink}>
+            {sendingLink ? "Sending…" : tenant.portalLinkStatus === "sent" ? "Send it again" : "Send link on WhatsApp"}
+          </button>
+          <button type="button" className={quietButton} onClick={onManageLinks}>
+            Manage links
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}

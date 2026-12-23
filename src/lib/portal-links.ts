@@ -181,26 +181,6 @@ export function portalWhatsAppMessage(input: {
   );
 }
 
-/** First message a tenant gets: who, where, how much, and their private link. */
-export function tenantWelcomeMessage(input: {
-  tenantName: string;
-  agencyName: string;
-  plotName: string;
-  unitNumber: string;
-  monthlyRent: string;
-  url: string;
-}): string {
-  return (
-    `Hello ${input.tenantName}, welcome to ${input.plotName}` +
-    `${input.agencyName ? ` (managed by ${input.agencyName})` : ""}.\n\n` +
-    `Unit: ${input.unitNumber}\n` +
-    `Monthly rent: ${input.monthlyRent}\n\n` +
-    `Your private tenant portal:\n${input.url}\n\n` +
-    `Open it in your browser right away, or download the Android app (APK) from the same page.\n\n` +
-    `Please do not share or forward this link. It opens your personal account.`
-  );
-}
-
 export interface PortalLinkRecord {
   id: string;
   agencyId: string;

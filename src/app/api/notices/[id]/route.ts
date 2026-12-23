@@ -1,13 +1,18 @@
+import { releaseUnit } from "@/lib/move-out";
+import { revokeTenantLinks } from "@/lib/portal-link-delivery";
+import { isLiveUnitStatus } from "@/lib/unit-key";
+import { lockPlotUnits } from "@/lib/unit-registry";
 import { NextRequest } from "next/server";
 import { db } from "@/db";
 import {
+  moveOutSettlements,
   plots,
   systemNotifications,
   tenants,
   vacateNotices,
 } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { getTodayISO } from "@/lib/format";
@@ -126,7 +131,7 @@ export async function PATCH(
         await db
           .update(tenants)
           .set({ status: "notice", updatedAt: now })
-          .where(eq(tenants.id, existing.tenantId));
+          .where(and(eq(tenants.id, existing.tenantId), eq(tenants.status, "active")));
       } else if (parsed.data.action === "upload_signed") {
         patch.status = "signed";
         patch.tenantSignedAt = today;
@@ -138,13 +143,32 @@ export async function PATCH(
         await db
           .update(tenants)
           .set({ status: "notice", updatedAt: now })
-          .where(eq(tenants.id, existing.tenantId));
+          .where(and(eq(tenants.id, existing.tenantId), eq(tenants.status, "active")));
       } else if (parsed.data.action === "complete") {
         patch.status = "completed";
-        await db
-          .update(tenants)
-          .set({ status: "vacated", updatedAt: now })
-          .where(eq(tenants.id, existing.tenantId));
+        if (tenant && isLiveUnitStatus(tenant.status)) {
+          const [openMoveOut] = await db
+            .select({ id: moveOutSettlements.id })
+            .from(moveOutSettlements)
+            .where(
+              and(
+                eq(moveOutSettlements.tenantId, tenant.id),
+                eq(moveOutSettlements.status, "open")
+              )
+            )
+            .limit(1);
+          if (openMoveOut) {
+            return {
+              error: "This tenant's deposit settlement is still open. Complete the move-out instead.",
+              status: 409 as const,
+            };
+          }
+          await db.transaction(async (tx) => {
+            await lockPlotUnits(tx, tenant.plotId);
+            await releaseUnit(tx, tenant, actor.actorName || "Agency Admin");
+          });
+          await revokeTenantLinks(plot.agencyId, tenant.id);
+        }
       } else if (parsed.data.action === "cancel") {
         patch.status = "cancelled";
       } else {

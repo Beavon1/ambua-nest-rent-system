@@ -347,7 +347,7 @@ export async function POST(request: NextRequest) {
             plotId: plot.id,
             tenantId: tenant.id,
             submittedByRole: "admin",
-            submittedByName: parsedInput.data.submittedByName || "Admin / Agent",
+            submittedByName: actor.actorName || "Agency Admin",
             rawMessage: parsedInput.data.rawMessage,
             messageHash: extracted.messageHash,
             mpesaCode,
@@ -369,7 +369,7 @@ export async function POST(request: NextRequest) {
           paymentId,
           tenantId: tenant.id,
           plotId: plot.id,
-          reviewedBy: parsedInput.data.submittedByName || "Admin M-Pesa Paste",
+          reviewedBy: actor.actorName || "Agency Admin",
           note: "Direct-posted from pasted M-Pesa SMS",
         });
         await linkSubmissionToEvent(ingestion.event.id, submissionId, "matched");
@@ -389,7 +389,7 @@ export async function POST(request: NextRequest) {
           paymentId,
           mode: "auto",
           actorRole: "admin",
-          actorName: parsedInput.data.submittedByName || "Admin M-Pesa Paste",
+          actorName: actor.actorName || "Agency Admin",
         }).catch(() => null);
 
         const [finalPayment] = await db

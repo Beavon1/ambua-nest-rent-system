@@ -69,7 +69,6 @@ body {
 /* Every KES amount, percentage, unit count, phone number and M-Pesa code uses
    tabular figures so columns line up in the ledger and on receipts. */
 .font-numeric {
-  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
 }
 

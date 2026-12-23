@@ -25,6 +25,7 @@ import {
   formatPeriodLabel,
   formatShortDate,
 } from "@/lib/format";
+import { ReminderLadderCard } from "./ReminderLadderCard";
 import {
   getScheduledReminderDates,
   type ReminderSlot,
@@ -48,16 +49,29 @@ interface RemindersSectionProps {
   tenants: TenantLedgerItem[];
   schedule: ReminderScheduleItem;
   runs: ReminderRunItem[];
+  canEditLadder: boolean;
   onRefresh: () => Promise<void>;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
 export function RemindersSection(props: RemindersSectionProps) {
   return (
-    <RemindersSectionInner
-      key={`${props.schedule.id}-${props.schedule.lastRunAt}`}
-      {...props}
-    />
+    <div className="space-y-5">
+      <ReminderLadderCard
+        ladder={props.schedule.ladder}
+        plansActive={
+          props.tenants.filter(
+            (tenant) => tenant.paymentPlanActive && (tenant.status === "active" || tenant.status === "notice")
+          ).length
+        }
+        canEdit={props.canEditLadder}
+        onSaved={props.onRefresh}
+      />
+      <RemindersSectionInner
+        key={`${props.schedule.id}-${props.schedule.lastRunAt}`}
+        {...props}
+      />
+    </div>
   );
 }
 

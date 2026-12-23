@@ -14,5 +14,12 @@ export async function register() {
         error instanceof Error ? error.message : error
       );
     }
+    // Hourly check for due rent reminders. Each step is claimed in the database,
+    // so several instances or an extra cron call never send twice.
+    const { runAllLadders } = await import("./lib/rent-ladder");
+    const tick = () =>
+      void runAllLadders().catch((error) => console.error("[rent-ladder] Run failed:", error));
+    setTimeout(tick, 60_000).unref();
+    setInterval(tick, 60 * 60_000).unref();
   }
 }

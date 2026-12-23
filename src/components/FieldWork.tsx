@@ -294,9 +294,9 @@ export function FieldWork({ token, onChanged }: { token?: string; onChanged?: ()
   );
 }
 
-type Save = (entry: Pick<QueueItem, "path" | "body" | "label" | "replaceKey">) => Promise<void>;
+export type Save = (entry: Pick<QueueItem, "path" | "body" | "label" | "replaceKey">) => Promise<void>;
 
-function ReadingRow({
+export function ReadingRow({
   unit,
   period,
   queued,
@@ -427,9 +427,18 @@ function ReadingRow({
   );
 }
 
-function PhotoForm({ units, onSave }: { units: MeterUnit[]; onSave: Save }) {
-  const [tenantId, setTenantId] = useState("");
-  const [phase, setPhase] = useState<"move_in" | "move_out">("move_in");
+/** With `fixedPhase` the unit and the occasion are already decided. */
+export function PhotoForm({
+  units,
+  onSave,
+  fixedPhase,
+}: {
+  units: Array<Pick<MeterUnit, "tenantId" | "unitNumber" | "plotName" | "tenantName">>;
+  onSave: Save;
+  fixedPhase?: "move_in" | "move_out";
+}) {
+  const [tenantId, setTenantId] = useState(units.length === 1 ? units[0].tenantId : "");
+  const [phase, setPhase] = useState<"move_in" | "move_out">(fixedPhase ?? "move_in");
   const [area, setArea] = useState<string>(STANDARD_INSPECTION_AREAS[0]);
   const [condition, setCondition] = useState("good");
   const [notes, setNotes] = useState("");
@@ -487,6 +496,8 @@ function PhotoForm({ units, onSave }: { units: MeterUnit[]; onSave: Save }) {
   return (
     <form onSubmit={submit} className={`${card} space-y-3`}>
       <div className="grid gap-3 sm:grid-cols-2">
+        {fixedPhase ? null : (
+          <>
         <Field label="Unit">
           <select className={field} value={tenantId} onChange={(event) => setTenantId(event.target.value)}>
             <option value="">Choose unit</option>
@@ -507,6 +518,8 @@ function PhotoForm({ units, onSave }: { units: MeterUnit[]; onSave: Save }) {
             <option value="move_out">Moving out</option>
           </select>
         </Field>
+          </>
+        )}
         <Field label="Area">
           <select className={field} value={area} onChange={(event) => setArea(event.target.value)}>
             {STANDARD_INSPECTION_AREAS.map((entry) => (

@@ -182,7 +182,7 @@ export async function POST(request: NextRequest) {
       await logAuditEntry({
         agencyId: actor.agencyId,
         actorRole: "admin",
-        actorName: "Agency Admin",
+        actorName: actor.actorName || "Agency Admin",
         action: "plot_created",
         entityType: "plot",
         entityId: row.id,

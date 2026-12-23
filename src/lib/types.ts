@@ -538,6 +538,20 @@ export interface ReminderScheduleItem {
   templateDay10: string;
   lastRunAt: string;
   lastRunSlot: string;
+  ladder: ReminderLadder;
+}
+
+/** Automatic reminders and lockout protection. */
+export interface ReminderLadder {
+  ladderEnabled: boolean;
+  rentDueDay: number;
+  preDueEnabled: boolean;
+  preDueDays: number;
+  overdueEnabled: boolean;
+  overdueDays: number;
+  autoLockoutEnabled: boolean;
+  lockoutDays: number;
+  lockoutPenalty: number;
 }
 
 export interface ReminderRunItem {
@@ -719,6 +733,8 @@ export interface SessionInfo {
   tenantId: string;
   scopeLabel: string;
   expiresAt: string;
+  /** Staff signed in with the agency's shared code: no personal name on file. */
+  sharedCode: boolean;
 }
 
 export interface PortalAccessCodeItem {

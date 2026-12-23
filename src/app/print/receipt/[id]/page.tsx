@@ -11,6 +11,7 @@ import { PrintActions } from "@/components/PrintActions";
 import { DigitalStamp } from "@/components/DigitalStamp";
 import { parseStampJson, stampIsVisible } from "@/lib/signature-types";
 import { loadPortalContext } from "@/lib/portal-server";
+import { canOpenReceipt } from "@/lib/receipt-access";
 import { formatKES, formatPeriodLabel } from "@/lib/format";
 import { formatEAT } from "@/lib/time-eat";
 import {
@@ -64,7 +65,7 @@ export default async function A4ReceiptPage({
 }) {
   const { id } = await params;
   const { thermal } = await searchParams;
-  const isThermal = thermal === "1";
+  if (thermal === "1") redirect(`/print/thermal/${encodeURIComponent(id)}`);
   const context = await loadPortalContext().catch(() => null);
   if (!context) redirect("/login");
 
@@ -90,24 +91,8 @@ export default async function A4ReceiptPage({
     );
   }
 
-  // Landlord/caretaker sessions may only print their own plot's receipts.
-  const role = context.info.role;
-  if (
-    role === "landlord" &&
-    row.plot?.landlordName &&
-    context.session.landlordName &&
-    row.plot.landlordName.toLowerCase() !== context.session.landlordName.toLowerCase()
-  ) {
-    redirect("/portal");
-  }
-  if (
-    role === "caretaker" &&
-    row.plot?.caretakerName &&
-    context.session.caretakerName &&
-    row.plot.caretakerName.toLowerCase() !== context.session.caretakerName.toLowerCase()
-  ) {
-    redirect("/portal");
-  }
+  // Portal and restricted staff sessions only open receipts they may see.
+  if (!canOpenReceipt(context.session, row.payment, row.plot)) redirect("/portal");
 
   const history = await db
     .select()
@@ -183,176 +168,12 @@ export default async function A4ReceiptPage({
   const totalPaid = history.reduce((sum, item) => sum + rentCredit(item), 0);
   const arrears = Number(row.tenant?.arrearsBroughtForward) || 0;
 
-
-  if (isThermal) {
-    const dashed = "my-1.5 border-t border-dashed border-slate-400";
-    return (
-      <main className="thermal-receipt mx-auto max-w-[80mm] bg-white px-2 py-3 text-slate-900">
-        <div className="no-print mb-2 flex justify-between text-[9px] font-bold">
-          <Link href={`/print/receipt/${id}`} className="underline">
-            A4 view
-          </Link>
-          <PrintActions compact />
-        </div>
-
-        <header className="text-center">
-          <p className="thermal-strong text-[13px] font-black tracking-[0.08em]">
-            {(agency?.name || "Rent receipt").toUpperCase()}
-          </p>
-          <p className="text-[8px] uppercase tracking-[0.12em]">Official rent receipt</p>
-          {(agency?.businessRegNo || agency?.kraPin) && (
-            <p className="text-[8px]">
-              {agency?.businessRegNo ? `BRS ${agency.businessRegNo}` : ""}
-              {agency?.businessRegNo && agency?.kraPin ? " · " : ""}
-              {agency?.kraPin ? `PIN ${agency.kraPin}` : ""}
-            </p>
-          )}
-        </header>
-
-        <div className={dashed} />
-        <p className="text-center thermal-strong text-[10px] font-black">{verificationCode}</p>
-        <p className="text-center text-[8px]">{definition.stamp}</p>
-        <div className={dashed} />
-
-        {[
-          ["Tenant", row.tenant?.fullName || "—"],
-          ["Phone", row.tenant?.phone || "—"],
-          ["Unit", row.tenant?.unitNumber || "—"],
-          ["Property", row.plot?.name || "—"],
-          ["Period", row.payment.billingPeriod ? formatPeriodLabel(row.payment.billingPeriod) : "—"],
-          ["Channel", row.payment.paymentMethod || "M-Pesa"],
-          ["M-Pesa code", row.payment.mpesaCode || "—"],
-          ["Paid at", formatEAT(row.payment.paymentDate)],
-          ["Entered", formatEAT(row.payment.createdAt)],
-        ].map(([key, value]) => (
-          <div key={key} className="flex justify-between gap-1 text-[9px] leading-[1.35]">
-            <span>{key}</span>
-            <span className="thermal-strong text-right font-bold">{value}</span>
-          </div>
-        ))}
-
-        <div className={dashed} />
-        <div className="flex items-baseline justify-between text-[10px]">
-          <span className="font-bold">AMOUNT PAID</span>
-          <span className="thermal-strong font-numeric text-[15px] font-black">
-            {formatKES(amount)}
-          </span>
-        </div>
-        <div className="flex justify-between text-[9px]">
-          <span>Expected rent</span>
-          <span>{formatKES(expectedRent)}</span>
-        </div>
-        <div className="flex justify-between text-[9px]">
-          <span>Rent paid to date</span>
-          <span>{formatKES(totalPaid)}</span>
-        </div>
-        <div className="flex justify-between text-[9px]">
-          <span>Credit c/f</span>
-          <span>{formatKES(credit)}</span>
-        </div>
-        <div className="flex justify-between text-[9px]">
-          <span>Arrears</span>
-          <span>{formatKES(arrears)}</span>
-        </div>
-
-        {(watermarks.includes("VOIDED") || stage === "voided") && (
-          <p className="thermal-strong mt-1 text-center text-[11px] font-black">*** VOIDED ***</p>
-        )}
-        {watermarks.includes("CREDIT APPLIED") && (
-          <p className="thermal-strong mt-1 text-center text-[11px] font-black">*** CREDIT APPLIED ***</p>
-        )}
-
-        <div className={dashed} />
-        <p className="text-[8px] font-bold uppercase tracking-wide">Approval trail</p>
-        {trail.length === 0 ? (
-          <p className="text-[8px]">Final receipt issued at entry.</p>
-        ) : (
-          trail.map((entry) => (
-            <p key={entry.label} className="text-[8px] leading-[1.35]">
-              {entry.label} — {entry.by} · {entry.at}
-            </p>
-          ))
-        )}
-
-        <div className={dashed} />
-        {!isApproved ? (
-          <p className="thermal-strong text-center text-[9px] font-black">
-            *** PROVISIONAL — PENDING APPROVAL ***
-          </p>
-        ) : (
-          <div className="text-center">
-            {signatureSnapshot.startsWith("data:image/") ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={signatureSnapshot}
-                alt={`${signerName || "Managing Agent"} signature`}
-                className="mx-auto max-h-12 object-contain mix-blend-multiply"
-              />
-            ) : signatureSnapshot ? (
-              <p
-                className="text-[15px] italic text-forest"
-                style={{
-                  fontFamily:
-                    '"Brush Script MT", "Segoe Script", "Snell Roundhand", Georgia, serif',
-                }}
-              >
-                {signatureSnapshot}
-              </p>
-            ) : null}
-            <p className="thermal-strong text-[8.5px] font-bold uppercase">
-              {signerName || reviewerName || "Authorized Managing Agent"}
-            </p>
-            <p className="text-[7.5px]">{signerTitle}</p>
-            {approvedAtText && <p className="text-[7.5px]">Approved {approvedAtText}</p>}
-            {landlordSigned && (
-              <p className="mt-0.5 text-[7.5px] font-bold">
-                Landlord: {row.payment.landlordSignedByName || "signed"}
-              </p>
-            )}
-          </div>
-        )}
-
-        {showApprovalStamp && reviewerName && (
-          <>
-            <div className={dashed} />
-            <p className="thermal-strong text-center text-[9px] font-bold">
-              Approved by {reviewerName}
-            </p>
-          </>
-        )}
-
-        <div className={dashed} />
-        <p className="text-center text-[8px] leading-[1.4]">
-          Verify this receipt at /verify with code {verificationCode}.
-          <br />
-          Any other code is not valid.
-        </p>
-        {(agency?.phone || agency?.email || agency?.address) && (
-          <p className="mt-1 text-center text-[7.5px] leading-[1.4]">
-            {[agency?.phone, agency?.email].filter(Boolean).join(" · ")}
-            {agency?.address ? (
-              <>
-                <br />
-                {agency.address}
-              </>
-            ) : null}
-          </p>
-        )}
-        <p className="mt-1 text-center text-[7.5px]">Thank you for paying on time.</p>
-        {/* Locked platform credit — very bottom of the 80mm slip, no contacts. */}
-        <p className="powered-by mt-2 border-t border-dashed border-slate-400 pt-1 text-center text-[7.5px] font-semibold text-slate-500">
-          {PLATFORM_CREDIT.label}
-        </p>
-      </main>
-    );
-  }
-
   return (
     <main className="mx-auto max-w-[210mm] bg-white px-4 py-6 text-slate-900 print:px-0 print:py-0">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <PrintActions />
         <div className="no-print flex flex-wrap gap-2 text-[11px] font-bold">
-          <Link href={`/print/receipt/${id}?thermal=1`} className="rounded-lg border border-slate-300 px-2 py-1 text-slate-600">
+          <Link href={`/print/thermal/${encodeURIComponent(id)}`} className="rounded-lg border border-slate-300 px-2 py-1 text-slate-600">
             80mm thermal view
           </Link>
           <Link href="/dashboard" className="rounded-lg border border-slate-300 px-2 py-1 text-slate-600">

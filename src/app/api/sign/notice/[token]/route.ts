@@ -8,7 +8,7 @@ import {
   vacateNotices,
 } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { getTodayISO } from "@/lib/format";
@@ -194,7 +194,7 @@ export async function POST(
         await db
           .update(tenants)
           .set({ status: "notice", updatedAt: now })
-          .where(eq(tenants.id, existing.tenantId));
+          .where(and(eq(tenants.id, existing.tenantId), eq(tenants.status, "active")));
       }
 
       if (plot) {

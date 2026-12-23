@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import {
   describeScope,
   getServerSession,
+  isSharedCodeSession,
   type ResolvedSession,
 } from "./session";
 import type { SessionInfo } from "./types";
@@ -39,6 +40,7 @@ export async function loadPortalContext(): Promise<PortalContext | null> {
     tenantId: session.tenantId,
     scopeLabel: describeScope(session),
     expiresAt: session.expiresAt.toISOString(),
+    sharedCode: isSharedCodeSession(session),
   };
 
   return { session, info };

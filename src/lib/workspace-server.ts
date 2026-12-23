@@ -982,6 +982,17 @@ export async function getWorkspacePayload(
     });
 
     const schedRow = scheduleRows[0];
+    const ladder = {
+      ladderEnabled: schedRow?.ladderEnabled ?? false,
+      rentDueDay: schedRow?.rentDueDay ?? 5,
+      preDueEnabled: schedRow?.preDueEnabled ?? true,
+      preDueDays: schedRow?.preDueDays ?? 3,
+      overdueEnabled: schedRow?.overdueEnabled ?? true,
+      overdueDays: schedRow?.overdueDays ?? 3,
+      autoLockoutEnabled: schedRow?.autoLockoutEnabled ?? false,
+      lockoutDays: schedRow?.lockoutDays ?? 10,
+      lockoutPenalty: schedRow?.lockoutPenalty ?? 1000,
+    };
     const reminderSchedule: ReminderScheduleItem = schedRow
       ? {
           id: schedRow.id,
@@ -1001,6 +1012,7 @@ export async function getWorkspacePayload(
           templateDay10: schedRow.templateDay10,
           lastRunAt: schedRow.lastRunAt,
           lastRunSlot: schedRow.lastRunSlot,
+          ladder,
         }
       : {
           id: `rem-sched-${activeAgencyId}`,
@@ -1019,6 +1031,7 @@ export async function getWorkspacePayload(
             "Hello {{tenantName}}, final 10th-of-the-month rent reminder from {{agencyName}}: {{amountDue}} remains unpaid for {{period}} ({{plotName}}, Unit {{unit}}). Please settle urgently via Paybill {{paybill}} (Account {{account}}).",
           lastRunAt: "",
           lastRunSlot: "",
+          ladder,
         };
 
     const enrichedRuns: ReminderRunItem[] = runRows.map((r) => ({

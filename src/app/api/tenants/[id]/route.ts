@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import { db } from "@/db";
-import { plots, tenants } from "@/db/schema";
+import { moveOutSettlements, plots, tenants } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { logAuditEntry } from "@/lib/whatsapp-receipt";
 import { writeAuditLog } from "@/lib/audit";
@@ -50,6 +50,8 @@ const updateTenantSchema = z.object({
   lockoutActive: z.boolean().optional(),
   lockoutPenaltyDue: z.coerce.number().min(0).optional(),
   agreementFeePaid: z.boolean().optional(),
+  paymentPlanActive: z.boolean().optional(),
+  paymentPlanNote: z.string().trim().max(300).optional(),
   moveInDate: z.string().trim().max(30).optional(),
   notes: z.string().trim().max(1000).optional(),
 });
@@ -114,6 +116,8 @@ export async function PATCH(
           parsed.data.depositAmount !== undefined ||
           parsed.data.arrearsBroughtForward !== undefined ||
           parsed.data.lockoutPenaltyDue !== undefined ||
+          parsed.data.paymentPlanActive !== undefined ||
+          parsed.data.paymentPlanNote !== undefined ||
           parsed.data.agreementFeePaid !== undefined
         ) {
           return {
@@ -199,6 +203,26 @@ export async function PATCH(
         normalizedPatch.phone = phoneForStorage(normalizedPatch.phone);
       }
 
+      if (parsed.data.paymentPlanActive !== undefined && actor.role === "admin") {
+        normalizedPatch.paymentPlanSetBy = actor.actorName;
+        normalizedPatch.paymentPlanSetAt = new Date().toISOString();
+      }
+
+      // An open move-out hands the unit back itself, once both parties signed.
+      if (parsed.data.status === "vacated" || parsed.data.status === "vacant") {
+        const [open] = await db
+          .select({ id: moveOutSettlements.id })
+          .from(moveOutSettlements)
+          .where(and(eq(moveOutSettlements.tenantId, id), eq(moveOutSettlements.status, "open")))
+          .limit(1);
+        if (open) {
+          return {
+            error: "A move-out is open for this tenant. Complete or cancel it under Move-Outs first.",
+            status: 409 as const,
+          };
+        }
+      }
+
       const next = { ...before, ...patch };
       const identityChanged =
         next.plotId !== before.plotId ||
@@ -277,13 +301,30 @@ export async function PATCH(
         await logAuditEntry({
           agencyId: plot.agencyId,
           actorRole: "admin",
-          actorName: "Admin / Agent",
+          actorName: actor.actorName || "Agency Admin",
           action: row.lockoutActive ? "unit_lockout_applied" : "unit_unlocked",
           entityType: "tenant",
           entityId: row.id,
           summary: row.lockoutActive
             ? `Lockout applied on ${plot.name} Unit ${row.unitNumber} (${row.fullName}) — KES ${row.lockoutPenaltyDue || 1000} lockout/unlock penalty added to balance.`
             : `Unit unlocked for ${plot.name} Unit ${row.unitNumber} (${row.fullName}) — lockout penalty cleared.`,
+        });
+      }
+
+      if (
+        row &&
+        parsed.data.paymentPlanActive !== undefined &&
+        row.paymentPlanActive !== before.paymentPlanActive
+      ) {
+        await writeAuditLog({
+          agencyId: plot.agencyId,
+          actor,
+          action: row.paymentPlanActive ? "payment_plan.started" : "payment_plan.ended",
+          entityType: "tenant",
+          entityId: row.id,
+          summary: `${row.paymentPlanActive ? "Payment plan set for" : "Payment plan ended for"} ${row.fullName} (${plot.name} Unit ${row.unitNumber})${row.paymentPlanNote ? `: ${row.paymentPlanNote}` : ""}.`,
+          before: { paymentPlanActive: before.paymentPlanActive },
+          after: { paymentPlanActive: row.paymentPlanActive, note: row.paymentPlanNote },
         });
       }
 

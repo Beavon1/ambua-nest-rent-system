@@ -59,7 +59,7 @@ function anonymousActor(): ActorContext {
   };
 }
 
-function actorFromSession(session: ResolvedSession): ActorContext {
+export function actorFromSession(session: ResolvedSession): ActorContext {
   return {
     authenticated: true,
     role: normalizeRole(session.role),

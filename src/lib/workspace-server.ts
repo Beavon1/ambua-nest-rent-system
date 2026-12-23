@@ -1,3 +1,7 @@
+import { buildTotalPayable } from "./total-payable";
+import { waterBillDetails } from "./water-readings";
+import { effectivePowerMode, isPrepaidPowerMode } from "./utility-billing";
+import { withNetWater } from "./water-balance";
 import { db } from "@/db";
 import {
   agencies,
@@ -21,7 +25,8 @@ import {
   whatsappAiLogs,
 } from "@/db/schema";
 import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
-import { agencyUsers, pendingApprovals, portalAccessLinks } from "@/db/schema";
+import { normaliseCommissionRate } from "./commissions";
+import { agencyUsers, mpesaIngestionEvents, pendingApprovals, portalAccessLinks } from "@/db/schema";
 import {
   STAFF_ROLE_LABELS,
   normalizeStaffRole,
@@ -35,7 +40,7 @@ import {
 } from "./payment-allocation";
 import { APPROVAL_KIND_LABELS, buildPendingApprovalItem } from "./approvals";
 import { describeRails, loadAgencyRails } from "./payment-rails";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   compareUnitsNatural,
   getCurrentPeriod,
@@ -366,7 +371,7 @@ export async function getWorkspacePayload(
       stampTitle: "AMBUA NEST REALTY",
       stampSubtitle: "ELDORET • OFFICIAL",
       stampFooter: "PAID & VERIFIED",
-      stampColor: "#064E3B",
+      stampColor: "#0F3D2E",
       stampBorderStyle: "double-circle",
       stampRotation: -8,
       stampOpacity: 0.88,
@@ -465,9 +470,17 @@ export async function getWorkspacePayload(
     }
 
     // Build enriched tenants and apply natural room ordering grouped by plot name
-    const enrichedTenants: TenantLedgerItem[] = tenantRows
+    const netTenants = await withNetWater(activeAgencyId, tenantRows);
+    const waterDetails = await waterBillDetails(activeAgencyId, netTenants);
+    const enrichedTenants: TenantLedgerItem[] = netTenants
       .map((t) => {
         const plot = plotMap.get(t.plotId);
+        const tenantPaysWater = (plot?.waterResponsibility || "tenant") === "tenant";
+        const powerDue =
+          (plot?.powerResponsibility || "tenant") === "tenant" &&
+          !isPrepaidPowerMode(effectivePowerMode(plot?.powerMode, t.powerModeOverride))
+            ? (Number(t.currentPowerBill) || 0) + (Number(t.powerArrears) || 0)
+            : 0;
         const payStats = periodPaymentsByTenant.get(t.id);
         const isActive = t.status === "active" || t.status === "notice";
         const lockoutActive = Boolean(t.lockoutActive);
@@ -534,6 +547,21 @@ export async function getWorkspacePayload(
           waterArrears: Number(t.waterArrears) || 0,
           waterTotalDue:
             (Number(t.currentWaterBill) || 0) + (Number(t.waterArrears) || 0),
+          payable: isActive
+            ? buildTotalPayable({
+                monthlyRent: Number(t.monthlyRent) || 0,
+                arrearsBroughtForward: Math.max(0, Number(t.arrearsBroughtForward) || 0),
+                lockoutPenalty: lockoutPenaltyDue,
+                rentPaid: paidForPeriod,
+                waterCurrent: tenantPaysWater ? t.currentWaterBill : 0,
+                waterArrears: tenantPaysWater ? t.waterArrears : 0,
+                waterCredit: tenantPaysWater ? t.waterCredit : 0,
+                waterBill: waterDetails.get(t.id),
+                powerDue,
+              })
+            : { lines: [], total: 0 },
+          paymentPlanActive: t.paymentPlanActive,
+          paymentPlanNote: t.paymentPlanNote,
           waterBillingMonth: t.waterBillingMonth,
           waterAccountNo: t.waterAccountNo,
           plotWaterPaybillBusinessNo: plot?.waterPaybillBusinessNo ?? "",
@@ -572,7 +600,7 @@ export async function getWorkspacePayload(
         0
       );
       const balanceArrears = Math.max(0, expectedRent - collectedRent);
-      const commissionRate = Number(plot.commissionRate) || 5;
+      const commissionRate = normaliseCommissionRate(plot.commissionRate);
       const commissionAmount = Number(
         ((collectedRent * commissionRate) / 100).toFixed(2)
       );
@@ -597,6 +625,11 @@ export async function getWorkspacePayload(
         caretakerName: plot.caretakerName || "",
         caretakerPhone: plot.caretakerPhone || "",
         commissionRate,
+        payoutDay: plot.payoutDay,
+        remitUtilities: plot.remitUtilities,
+        waterRatePerUnit: Number(plot.waterRatePerUnit) || 0,
+        serviceFeeAmount: Number(plot.serviceFeeAmount) || 0,
+        serviceFeeLabel: plot.serviceFeeLabel,
         totalUnits: Math.max(plot.totalUnits, activeTenantsList.length),
         notes: plot.notes,
         houseRules: plot.houseRules || "",
@@ -949,6 +982,17 @@ export async function getWorkspacePayload(
     });
 
     const schedRow = scheduleRows[0];
+    const ladder = {
+      ladderEnabled: schedRow?.ladderEnabled ?? false,
+      rentDueDay: schedRow?.rentDueDay ?? 5,
+      preDueEnabled: schedRow?.preDueEnabled ?? true,
+      preDueDays: schedRow?.preDueDays ?? 3,
+      overdueEnabled: schedRow?.overdueEnabled ?? true,
+      overdueDays: schedRow?.overdueDays ?? 3,
+      autoLockoutEnabled: schedRow?.autoLockoutEnabled ?? false,
+      lockoutDays: schedRow?.lockoutDays ?? 10,
+      lockoutPenalty: schedRow?.lockoutPenalty ?? 1000,
+    };
     const reminderSchedule: ReminderScheduleItem = schedRow
       ? {
           id: schedRow.id,
@@ -968,6 +1012,7 @@ export async function getWorkspacePayload(
           templateDay10: schedRow.templateDay10,
           lastRunAt: schedRow.lastRunAt,
           lastRunSlot: schedRow.lastRunSlot,
+          ladder,
         }
       : {
           id: `rem-sched-${activeAgencyId}`,
@@ -986,6 +1031,7 @@ export async function getWorkspacePayload(
             "Hello {{tenantName}}, final 10th-of-the-month rent reminder from {{agencyName}}: {{amountDue}} remains unpaid for {{period}} ({{plotName}}, Unit {{unit}}). Please settle urgently via Paybill {{paybill}} (Account {{account}}).",
           lastRunAt: "",
           lastRunSlot: "",
+          ladder,
         };
 
     const enrichedRuns: ReminderRunItem[] = runRows.map((r) => ({
@@ -1587,6 +1633,20 @@ export async function getWorkspacePayload(
       (item) => item.status === "pending_approval"
     ).length;
 
+    let suspenseCount = 0;
+    if (scope?.role === "admin") {
+      const [row] = await db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(mpesaIngestionEvents)
+        .where(
+          and(
+            eq(mpesaIngestionEvents.agencyId, activeAgencyId),
+            inArray(mpesaIngestionEvents.status, ["needs_review", "refund_flagged"])
+          )
+        );
+      suspenseCount = row?.total ?? 0;
+    }
+
     // Receiving rails feed receipts, statements and prompts. A rails read is
     // never allowed to take the whole workspace down: fall back to the legacy
     // Paybill line from `paybillNotes` when the table read fails.
@@ -1623,6 +1683,7 @@ export async function getWorkspacePayload(
       staffUsers,
       pendingApprovals: approvalItems,
       pendingApprovalCount,
+      suspenseCount,
       billingPeriod,
       agency: {
         id: resolvedAgency.id,
@@ -1654,7 +1715,7 @@ export async function getWorkspacePayload(
         stampTitle: resolvedAgency.stampTitle || "AMBUA NEST REALTY",
         stampSubtitle: resolvedAgency.stampSubtitle || "ELDORET • OFFICIAL",
         stampFooter: resolvedAgency.stampFooter || "PAID & VERIFIED",
-        stampColor: resolvedAgency.stampColor || "#064E3B",
+        stampColor: resolvedAgency.stampColor || "#0F3D2E",
         stampBorderStyle: normalizeBorderStyle(resolvedAgency.stampBorderStyle),
         stampRotation:
           typeof resolvedAgency.stampRotation === "number"

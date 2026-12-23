@@ -37,7 +37,7 @@ function InvalidLink({ message }: { message: string }) {
         </p>
         <Link
           href="/login"
-          className="mt-4 inline-block rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white"
+          className="mt-4 inline-block rounded-xl bg-forest px-4 py-2 text-xs font-bold text-white"
         >
           Portal sign-in
         </Link>
@@ -123,7 +123,7 @@ export default async function TenantAppAccessPage({
   return (
     <main className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4 py-10">
       <div className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-xl">
-        <div className="bg-[#064E3B] px-6 pt-6 pb-5 text-center text-white">
+        <div className="bg-forest px-6 pt-6 pb-5 text-center text-white">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/brand/ambua-nest-realty-logo.png"
@@ -144,7 +144,7 @@ export default async function TenantAppAccessPage({
         <div className="space-y-3 p-5">
           <a
             href={portalHref}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#064E3B] px-4 py-3.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-[#047857]"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-forest px-4 py-3.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-collected"
           >
             <ExternalLink className="h-4 w-4" aria-hidden="true" />
             Open My Web Portal
@@ -160,11 +160,11 @@ export default async function TenantAppAccessPage({
             Download Android App (.apk)
           </a>
 
-          <PwaInstallButton className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-extrabold text-[#064E3B] shadow-sm transition hover:bg-emerald-50" />
+          <PwaInstallButton className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-extrabold text-forest shadow-sm transition hover:bg-emerald-50" />
 
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
             <p className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide text-slate-700">
-              <Smartphone className="h-3.5 w-3.5 text-[#064E3B]" aria-hidden="true" />
+              <Smartphone className="h-3.5 w-3.5 text-forest" aria-hidden="true" />
               Install as an app (PWA)
             </p>
             <ul className="mt-2 space-y-1.5 text-[11px] leading-relaxed text-slate-600">

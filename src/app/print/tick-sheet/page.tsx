@@ -1,3 +1,4 @@
+import { formatShortDate } from "@/lib/format";
 import React from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -108,9 +109,9 @@ export default async function TickSheetPage({
       </div>
 
       <article className="printable-sheet rounded-2xl border border-slate-300 p-6">
-        <header className="flex items-start justify-between gap-4 border-b-2 border-[#064E3B] pb-3">
+        <header className="flex items-start justify-between gap-4 border-b-2 border-forest pb-3">
           <div>
-            <p className="text-[18px] font-black tracking-tight text-[#064E3B]">
+            <p className="text-[18px] font-black tracking-tight text-forest">
               {(agency?.name || "Tick sheet").toUpperCase()}
             </p>
             <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-600">
@@ -171,7 +172,7 @@ export default async function TickSheetPage({
                 <td className="border border-slate-300 px-1.5 py-1 text-right font-bold">
                   {formatKES(Number(row.payment.amount) || 0)}
                 </td>
-                <td className="border border-slate-300 px-1.5 py-1">{formatEAT(row.payment.paymentDate)}</td>
+                <td className="border border-slate-300 px-1.5 py-1">{formatShortDate(row.payment.paymentDate)}</td>
                 <td className="border border-slate-300 px-1.5 py-1">{formatEAT(row.payment.createdAt)}</td>
                 <td className="border border-slate-300 px-1.5 py-1">
                   {row.payment.approvalStage.replace("_", " ")}

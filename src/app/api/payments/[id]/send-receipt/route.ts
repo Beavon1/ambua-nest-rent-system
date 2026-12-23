@@ -17,7 +17,6 @@ export const dynamic = "force-dynamic";
 const sendReceiptSchema = z.object({
   mode: z.enum(["cloud", "manual_sent", "auto"]).optional().default("cloud"),
   actorRole: z.string().trim().max(40).optional().default("admin"),
-  actorName: z.string().trim().max(120).optional().default("Admin / Agent"),
 });
 
 export async function POST(
@@ -60,7 +59,7 @@ export async function POST(
         paymentId: id,
         mode,
         actorRole: "admin",
-        actorName: parsed.success ? parsed.data.actorName : "Admin / Agent",
+        actorName: actor.actorName || "Agency Admin",
       });
       return { delivery, status: 200 as const };
     });

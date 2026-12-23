@@ -246,7 +246,7 @@ export function LandlordBulkImportCard({
       >
         <span className="flex flex-wrap items-center gap-2">
           <span className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-            <ClipboardList className="h-4 w-4 text-[#064E3B]" aria-hidden="true" />
+            <ClipboardList className="h-4 w-4 text-forest" aria-hidden="true" />
             Paste Bulk Bank / M-Pesa SMS
           </span>
           <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-700">
@@ -276,7 +276,7 @@ export function LandlordBulkImportCard({
             placeholder={
               "TD49K8M2PQ Confirmed. Ksh15,000.00 received from GRACE WANJIKU 0712345678 on 3/12/26 Account HFCB-04\nEquity Bank: Confirmed. KES 8,500.00 credited to A/C 0140... Ref EQB904821 from NJOKU STORES on 03/12/2026"
             }
-            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-[11px] text-slate-800 outline-none focus:border-[#064E3B] focus:ring-2 focus:ring-emerald-100"
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-[11px] text-slate-800 outline-none focus:border-forest focus:ring-2 focus:ring-emerald-100"
           />
 
           <div className="flex flex-wrap items-center gap-2">
@@ -284,7 +284,7 @@ export function LandlordBulkImportCard({
               type="button"
               onClick={() => void parse()}
               disabled={busy === "parse"}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3.5 py-2 text-[11px] font-bold text-white hover:bg-[#047857] disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3.5 py-2 text-[11px] font-bold text-white hover:bg-collected disabled:opacity-60"
             >
               {busy === "parse" ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -376,7 +376,7 @@ export function LandlordBulkImportCard({
                             onChange={(event) =>
                               setRowState(row.key, { checked: event.target.checked })
                             }
-                            className="h-4 w-4 rounded border-slate-300 text-[#064E3B] focus:ring-[#064E3B] disabled:cursor-not-allowed"
+                            className="h-4 w-4 rounded border-slate-300 text-forest focus:ring-forest disabled:cursor-not-allowed"
                           />
                         </td>
                         <td className="px-2 py-2.5">
@@ -430,7 +430,7 @@ export function LandlordBulkImportCard({
                                   tenantId: stillValid ? row.tenantId : "",
                                 });
                               }}
-                              className="w-full max-w-[11rem] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[10.5px] font-semibold text-slate-800 outline-none focus:border-[#064E3B]"
+                              className="w-full max-w-[11rem] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[10.5px] font-semibold text-slate-800 outline-none focus:border-forest"
                             >
                               <option value="">Choose property…</option>
                               {plots.map((plot) => (
@@ -452,7 +452,7 @@ export function LandlordBulkImportCard({
                               onChange={(event) =>
                                 setRowState(row.key, { tenantId: event.target.value })
                               }
-                              className="w-full max-w-[13rem] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[10.5px] font-semibold text-slate-800 outline-none focus:border-[#064E3B] disabled:bg-slate-50 disabled:text-slate-400"
+                              className="w-full max-w-[13rem] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[10.5px] font-semibold text-slate-800 outline-none focus:border-forest disabled:bg-slate-50 disabled:text-slate-400"
                             >
                               <option value="">
                                 {row.plotId ? "Choose unit…" : "Choose property first"}

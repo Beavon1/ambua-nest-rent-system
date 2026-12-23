@@ -41,11 +41,6 @@ const uploadInspectionPhotoSchema = z.object({
     .optional()
     .default("good"),
   notes: z.string().trim().max(1500).optional().default(""),
-  uploadedByRole: z
-    .enum(["admin", "caretaker", "landlord", "tenant"])
-    .optional()
-    .default("admin"),
-  uploadedByName: z.string().trim().max(160).optional().default(""),
   capturedAt: z.string().trim().optional().default(""),
 });
 
@@ -273,14 +268,15 @@ export async function POST(request: NextRequest) {
           fileName: parsed.data.fileName,
           conditionStatus: parsed.data.conditionStatus,
           notes: parsed.data.notes,
-          uploadedByRole: parsed.data.uploadedByRole,
+          // The person signed in, never a name sent by the browser.
+          uploadedByRole: actor.role,
           uploadedByName:
-            parsed.data.uploadedByName ||
-            (parsed.data.uploadedByRole === "caretaker"
+            actor.actorName ||
+            (actor.role === "caretaker"
               ? plot.caretakerName || "Caretaker"
-              : parsed.data.uploadedByRole === "tenant"
+              : actor.role === "tenant"
               ? tenant.fullName
-              : "Admin / Agent"),
+              : "Agency Admin"),
           isLocked: false,
           capturedAt: parsed.data.capturedAt || getTodayISO(),
           createdAt: now,

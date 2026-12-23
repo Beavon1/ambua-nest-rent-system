@@ -47,7 +47,7 @@ export function AgentSignature({
             <span
               className={`${
                 compact ? "text-lg" : "text-2xl"
-              } leading-none font-semibold tracking-wide text-[#064E3B] italic`}
+              } leading-none font-semibold tracking-wide text-forest italic`}
               style={{
                 fontFamily:
                   '"Brush Script MT", "Segoe Script", "Snell Roundhand", "Apple Chancery", Georgia, serif',

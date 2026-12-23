@@ -10,6 +10,7 @@
  *   • when it overpays, how much becomes tenant credit?
  *   • is this the second half of a split payment?
  */
+import { withNetWater } from "./water-balance";
 import { and, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { payments, tenants } from "@/db/schema";
@@ -135,12 +136,13 @@ export async function tenantBillSnapshot(
   agencyId: string,
   tenantId: string
 ): Promise<{ monthlyRent: number; waterDue: number; arrears: number; unitNumber: string } | null> {
-  const [tenant] = await db
+  const [stored] = await db
     .select()
     .from(tenants)
     .where(and(eq(tenants.id, tenantId), eq(tenants.agencyId, agencyId)))
     .limit(1);
-  if (!tenant) return null;
+  if (!stored) return null;
+  const [tenant] = await withNetWater(agencyId, [stored]);
   return {
     monthlyRent: Number(tenant.monthlyRent) || 0,
     waterDue:

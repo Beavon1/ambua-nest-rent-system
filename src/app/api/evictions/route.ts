@@ -14,6 +14,7 @@ import {
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { writeAuditLog } from "@/lib/audit";
+import { withNetWater } from "@/lib/water-balance";
 import { getTodayISO } from "@/lib/format";
 import {
   BREACH_CATEGORIES,
@@ -205,7 +206,7 @@ export async function POST(request: NextRequest) {
         computeRentArrears(tenant),
         loadAgencyLetterhead(actor.agencyId),
       ]);
-      const waterArrears = Math.max(0, Number(tenant.waterArrears) || 0);
+      const waterArrears = (await withNetWater(actor.agencyId, [tenant]))[0].waterArrears;
 
       const noticeBodyInput = input.noticeBody.trim();
 

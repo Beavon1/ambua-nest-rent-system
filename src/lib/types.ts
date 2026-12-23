@@ -1,3 +1,4 @@
+import type { TotalPayable } from "./total-payable";
 export type StampMode = "generated" | "image";
 export type StampBorderStyle =
   | "double-circle"
@@ -167,6 +168,11 @@ export interface PlotSummary {
   caretakerName: string;
   caretakerPhone: string;
   commissionRate: number;
+  payoutDay: number;
+  remitUtilities: boolean;
+  waterRatePerUnit: number;
+  serviceFeeAmount: number;
+  serviceFeeLabel: string;
   totalUnits: number;
   notes: string;
   /** Tenant-facing house rules for the Tenant Portal lease summary. */
@@ -241,6 +247,11 @@ export interface TenantLedgerItem {
   waterArrears: number;
   /** currentWaterBill + waterArrears — what the tenant must pay for water. */
   waterTotalDue: number;
+  /** Rent, water, fees and earlier balances in one itemised total. */
+  payable: TotalPayable;
+  /** An agreed payment plan stops automatic lockout penalties. */
+  paymentPlanActive: boolean;
+  paymentPlanNote: string;
   /** `YYYY-MM` of the bill held in currentWaterBill. */
   waterBillingMonth: string;
   /** Unit-level water account override; blank = use the plot default. */
@@ -527,6 +538,20 @@ export interface ReminderScheduleItem {
   templateDay10: string;
   lastRunAt: string;
   lastRunSlot: string;
+  ladder: ReminderLadder;
+}
+
+/** Automatic reminders and lockout protection. */
+export interface ReminderLadder {
+  ladderEnabled: boolean;
+  rentDueDay: number;
+  preDueEnabled: boolean;
+  preDueDays: number;
+  overdueEnabled: boolean;
+  overdueDays: number;
+  autoLockoutEnabled: boolean;
+  lockoutDays: number;
+  lockoutPenalty: number;
 }
 
 export interface ReminderRunItem {
@@ -708,6 +733,8 @@ export interface SessionInfo {
   tenantId: string;
   scopeLabel: string;
   expiresAt: string;
+  /** Staff signed in with the agency's shared code: no personal name on file. */
+  sharedCode: boolean;
 }
 
 export interface PortalAccessCodeItem {
@@ -768,6 +795,8 @@ export interface WorkspacePayload {
   /** Maker-Checker queue, newest first. */
   pendingApprovals: PendingApprovalItem[];
   pendingApprovalCount: number;
+  /** Payments held in suspense: unmatched or waiting for a refund. */
+  suspenseCount: number;
   syncedAt: string;
 }
 

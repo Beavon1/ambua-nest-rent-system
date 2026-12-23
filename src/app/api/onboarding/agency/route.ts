@@ -340,6 +340,7 @@ export async function POST(request: NextRequest) {
         role: "admin",
         agencyId,
         actorName: input.ownerName,
+        staffRole: "agency_owner",
       },
       { ip, userAgent }
     );

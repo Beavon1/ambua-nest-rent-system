@@ -95,10 +95,6 @@ export function MpesaPasteCard({
           tenantId,
           rawMessage: rawMessage.trim(),
           submittedByRole: role,
-          submittedByName:
-            role === "caretaker"
-              ? selectedTen?.caretakerName || "Caretaker"
-              : "Admin / Agent",
           overrideAmount: overrideAmount ? Number(overrideAmount) : undefined,
           overrideCode: overrideCode.trim() || undefined,
           billingPeriod,
@@ -148,7 +144,7 @@ export function MpesaPasteCard({
       const res = await fetch(`/api/mpesa/${encodeURIComponent(subId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, reviewedBy: "Admin / Agent" }),
+        body: JSON.stringify({ action }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -187,7 +183,7 @@ export function MpesaPasteCard({
       <div className="rounded-2xl border border-emerald-200/90 bg-white p-5 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#064E3B] text-white">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-forest text-white">
               <Smartphone className="h-5 w-5" />
             </div>
             <div>
@@ -306,7 +302,7 @@ export function MpesaPasteCard({
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#064E3B] px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#047857] disabled:opacity-60"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-forest px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-collected disabled:opacity-60"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 {submitting

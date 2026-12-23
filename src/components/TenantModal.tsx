@@ -405,7 +405,7 @@ function TenantModalInner({
                 type="checkbox"
                 checked={agreementFeePaid}
                 onChange={(e) => setAgreementFeePaid(e.target.checked)}
-                className="h-4 w-4 accent-[#064E3B]"
+                className="h-4 w-4 accent-forest"
               />
               KES 1,000 Agreement Fee Paid
             </label>
@@ -475,7 +475,7 @@ function TenantModalInner({
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#047857] disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-collected disabled:opacity-60"
             >
               <Save className="h-4 w-4" />
               {saving

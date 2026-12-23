@@ -216,7 +216,7 @@ export function NoticesSection({
           <button
             type="button"
             onClick={() => setShowCreate((v) => !v)}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#047857]"
+            className="inline-flex items-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-collected"
           >
             <Plus className="h-4 w-4" />
             {activeRole === "tenant"
@@ -347,7 +347,7 @@ export function NoticesSection({
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-5 py-2 text-xs font-bold text-white hover:bg-[#047857] disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-5 py-2 text-xs font-bold text-white hover:bg-collected disabled:opacity-60"
             >
               <Send className="h-3.5 w-3.5" />
               {submitting
@@ -479,7 +479,7 @@ export function NoticesSection({
                           href={`/sign/notice/${notice.signToken}`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#064E3B] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#047857]"
+                          className="inline-flex items-center gap-1 rounded-xl bg-forest px-3 py-1.5 text-xs font-bold text-white hover:bg-collected"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
                           {activeRole === "tenant" ? "Sign Online" : "Open Link"}
@@ -534,7 +534,7 @@ export function NoticesSection({
                 <button
                   type="button"
                   onClick={handlePrintNotice}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white hover:bg-[#047857]"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-4 py-2 text-xs font-bold text-white hover:bg-collected"
                 >
                   <Printer className="h-4 w-4" />
                   Print / Save PDF
@@ -550,11 +550,11 @@ export function NoticesSection({
             </div>
 
             <div className="printable-sheet space-y-5 p-6 sm:p-9">
-              <div className="flex flex-col justify-between gap-4 border-b-2 border-[#064E3B] pb-4 sm:flex-row">
+              <div className="flex flex-col justify-between gap-4 border-b-2 border-forest pb-4 sm:flex-row">
                 <div className="flex items-center gap-3">
                   <BrandLogo agency={agency} baseSizePx={50} />
                   <div>
-                    <h4 className="text-lg font-extrabold text-[#064E3B]">
+                    <h4 className="text-lg font-extrabold text-forest">
                       {agency.name}
                     </h4>
                     <p className="text-xs font-bold text-amber-700">
@@ -569,7 +569,7 @@ export function NoticesSection({
                   </div>
                 </div>
                 <div className="text-left sm:text-right">
-                  <span className="inline-block rounded-full bg-[#064E3B] px-3 py-1 text-[10px] font-bold text-white uppercase">
+                  <span className="inline-block rounded-full bg-forest px-3 py-1 text-[10px] font-bold text-white uppercase">
                     30-DAY NOTICE TO VACATE
                   </span>
                   <p className="mt-1 text-xs font-bold text-slate-800">

@@ -23,11 +23,13 @@
 import crypto from "crypto";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/db";
-import { paymentIntakeRows, payments, plots, tenants } from "@/db/schema";
+import { mpesaIngestionEvents, paymentIntakeRows, payments, plots, tenants } from "@/db/schema";
 import { formatKES, getCurrentPeriod, normalizeMpesaCode } from "./format";
 import { parseMpesaMessage } from "./mpesa";
 import { normalizeKenyanPhone, phoneVariants, samePhone } from "./phone";
 import { writeAuditLog } from "./audit";
+import { ingestMpesaConfirmation } from "./mpesa-reconcile";
+import { aliasMap, payerAliasKey, recordAliasUse } from "./payer-aliases";
 import type { PaymentMode } from "./payment-rails";
 import { stampApprovedPayment } from "./receipt-signing";
 
@@ -187,7 +189,7 @@ export function referenceMatchesUnit(reference: string, unitNumber: string): boo
 
 export interface IntakeMatch {
   candidate: TenantCandidate | null;
-  strategy: "account_reference" | "phone" | "repeat_phone" | "repeat_name" | "name" | "none";
+  strategy: "account_reference" | "payer_alias" | "phone" | "repeat_phone" | "repeat_name" | "name" | "none";
   confidence: "high" | "low" | "none";
 }
 
@@ -201,12 +203,30 @@ export function matchIntakeLine(input: {
   line: ParsedIntakeLine;
   candidates: TenantCandidate[];
   history: Array<{ senderPhone: string; senderName: string; matchedTenantId: string }>;
+  /** Tenancies an admin verified this sender pays for. */
+  aliasTenantIds?: string[];
 }): IntakeMatch {
   const { line, candidates, history } = input;
+  const remembered = candidates.filter((c) => input.aliasTenantIds?.includes(c.tenantId));
 
   if (line.accountReference) {
     const byRef = candidates.find((c) => referenceMatchesUnit(line.accountReference, c.unitNumber));
-    if (byRef) return { candidate: byRef, strategy: "account_reference", confidence: "high" };
+    if (byRef) {
+      const verified =
+        remembered.find((c) => c.tenantId === byRef.tenantId) ??
+        remembered.find((c) => referenceMatchesUnit(line.accountReference, c.unitNumber));
+      return verified
+        ? { candidate: verified, strategy: "payer_alias", confidence: "high" }
+        : { candidate: byRef, strategy: "account_reference", confidence: "high" };
+    }
+  }
+  if (
+    remembered.length === 1 &&
+    !candidates.some(
+      (c) => c.tenantId !== remembered[0].tenantId && samePhone(c.phone, line.senderPhone)
+    )
+  ) {
+    return { candidate: remembered[0], strategy: "payer_alias", confidence: "high" };
   }
 
   if (line.senderPhone) {
@@ -291,7 +311,8 @@ export function classifyIntakeRow(input: {
         `Amount ${formatKES(parsed.amount)} is more than 3× the unit rent (${formatKES(rent)})`
       );
     }
-    if (parsed.amount < rent * 0.2) {
+    // A payer staff have verified may pay in small parts.
+    if (parsed.amount < rent * 0.2 && match.strategy !== "payer_alias") {
       reasons.push(
         `Amount ${formatKES(parsed.amount)} is far below the unit rent (${formatKES(rent)}) — confirm it is a part-payment`
       );
@@ -313,7 +334,8 @@ export function classifyIntakeRow(input: {
     parsed.senderPhone &&
     match.candidate.phone &&
     !samePhone(parsed.senderPhone, match.candidate.phone) &&
-    match.strategy !== "phone"
+    match.strategy !== "phone" &&
+    match.strategy !== "payer_alias"
   ) {
     reasons.push(
       `Payer phone ${parsed.senderPhone} differs from the tenant's number ${match.candidate.phone}`
@@ -322,6 +344,32 @@ export function classifyIntakeRow(input: {
 
   if (reasons.length) return { status: "mismatch_suspected", reasons };
   return { status: "verified", reasons: [] };
+}
+
+async function holdInSuspense(
+  input: { agencyId: string; submittedByName: string; billingPeriod?: string },
+  parsed: ParsedIntakeLine,
+  reasons: string[]
+): Promise<void> {
+  const { duplicate, event } = await ingestMpesaConfirmation({
+    agencyId: input.agencyId,
+    source: "paste",
+    rawMessage: parsed.rawLine,
+    mpesaReceiptNumber: parsed.mpesaCode,
+    amount: parsed.amount,
+    senderPhone: parsed.senderPhone,
+    senderName: parsed.senderName,
+    accountReference: parsed.accountReference,
+    paymentDate: parsed.paymentDate,
+    billingPeriod: input.billingPeriod,
+    autoPost: false,
+    actorName: input.submittedByName,
+  });
+  if (duplicate) return;
+  await db
+    .update(mpesaIngestionEvents)
+    .set({ status: "needs_review", reviewReasons: JSON.stringify(reasons) })
+    .where(eq(mpesaIngestionEvents.id, event.id));
 }
 
 export interface IntakeBatchResult {
@@ -393,6 +441,7 @@ export async function createIntakeBatch(input: {
       .filter(Boolean)
   );
   const batchCodes = new Set<string>();
+  const aliases = await aliasMap(input.agencyId);
   const summary: Record<IntakeStatus, number> = {
     verified: 0,
     duplicate: 0,
@@ -404,7 +453,12 @@ export async function createIntakeBatch(input: {
 
   for (const line of lines) {
     const parsed = parseIntakeLine(line);
-    const match = matchIntakeLine({ line: parsed, candidates, history });
+    const match = matchIntakeLine({
+      line: parsed,
+      candidates,
+      history,
+      aliasTenantIds: aliases.get(payerAliasKey(parsed)?.key ?? ""),
+    });
     const classified = classifyIntakeRow({
       parsed,
       match,
@@ -444,6 +498,16 @@ export async function createIntakeBatch(input: {
 
     if (inserted) {
       rows.push(inserted);
+      // Money without a certain unit also waits in the suspense queue, where
+      // the office can assign, split or refund it.
+      if (
+        parsed.mpesaCode &&
+        (classified.status === "unmatched" || classified.status === "mismatch_suspected")
+      ) {
+        await holdInSuspense(input, parsed, classified.reasons).catch((error) =>
+          console.error("[intake] Could not add the line to suspense:", error)
+        );
+      }
     } else {
       // The exact `(agency, code, line)` already exists (a re-paste). Return the
       // stored row so the UI shows it as a duplicate instead of silently hiding
@@ -564,6 +628,8 @@ export async function postIntakeRows(input: {
       rentAmount: Number(row.amount) || 0,
       intakeRowId: row.id,
       approvalStatus: "approved",
+      createdByName: input.actorName,
+      approvedByName: input.actorName,
       createdAt: now,
       updatedAt: now,
     });
@@ -576,6 +642,29 @@ export async function postIntakeRows(input: {
     }).catch(() => null);
 
     paymentIds.push(paymentId);
+    if (row.matchStrategy === "payer_alias") {
+      await recordAliasUse(input.agencyId, row, row.matchedTenantId);
+    }
+    // The same confirmation may also be waiting in the suspense queue.
+    if (row.mpesaCode) {
+      await db
+        .update(mpesaIngestionEvents)
+        .set({
+          status: "matched",
+          paymentId,
+          tenantId: row.matchedTenantId,
+          plotId: row.matchedPlotId,
+          reviewedBy: input.actorName,
+          reviewedAt: now.toISOString(),
+        })
+        .where(
+          and(
+            eq(mpesaIngestionEvents.agencyId, input.agencyId),
+            eq(mpesaIngestionEvents.mpesaReceiptNumber, row.mpesaCode),
+            eq(mpesaIngestionEvents.status, "needs_review")
+          )
+        );
+    }
     await db
       .update(paymentIntakeRows)
       .set({ paymentId, ledgerAmount: Number(row.amount) || 0, reviewedByName: input.actorName, updatedAt: now })

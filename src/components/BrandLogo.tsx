@@ -37,7 +37,7 @@ export function BrandLogo({
       ) : (
         <span
           aria-hidden="true"
-          className="font-numeric flex h-full w-full items-center justify-center rounded-xl bg-[#064E3B] text-[0.9em] font-black tracking-tight text-white"
+          className="font-numeric flex h-full w-full items-center justify-center rounded-xl bg-forest text-[0.9em] font-black tracking-tight text-white"
         >
           {brandInitials(agency.name)}
         </span>

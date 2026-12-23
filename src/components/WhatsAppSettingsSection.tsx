@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import type { StaffRole } from "@/lib/types";
+import { TemplateCopyCard } from "./TemplateCopyCard";
 
 /* ------------------------------------------------------------------ types */
 
@@ -1112,6 +1113,7 @@ export function WhatsAppSettingsSection({
           </ul>
         )}
       </div>
+      <TemplateCopyCard />
     </section>
   );
 }

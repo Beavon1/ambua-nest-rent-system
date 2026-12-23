@@ -74,6 +74,9 @@ auto-submit the code.
 | `WHATSAPP_API_VERSION` | optional | Graph API version, default `v21.0`. |
 | `WHATSAPP_TEMPLATE_BREACH_NOTICE` | optional | Utility template name for eviction notices, default `tenancy_breach_notice`. |
 | `WHATSAPP_TEMPLATE_TENANT_PORTAL` | for automatic tenant links | Approved utility template for the tenant welcome link, default `tenant_portal_welcome` (language `en`). Five body variables in this order: tenant name, plot, unit, monthly rent, portal link. Without it, links reach only tenants who wrote to you in the last 24 hours. |
+| `WHATSAPP_TEMPLATE_RENT_DUE` | optional | Utility template sent before the due date, default `rent_due_reminder` (language `en`). |
+| `WHATSAPP_TEMPLATE_RENT_ARREARS` | optional | Utility template sent after the due date, default `rent_arrears_notice` (language `en`). |
+| `CRON_SECRET` | recommended on Render | Lets an external scheduler run the rent reminders: `POST /api/cron/rent-ladder` with `Authorization: Bearer <CRON_SECRET>`. Without it the endpoint answers 503. |
 | `WHATSAPP_TEMPLATE_WATER_REMINDER` | optional | Utility template name for water reminders, default `water_bill_reminder`. |
 | `WHATSAPP_TEMPLATE_UTILITY_BILL` | optional | Utility template used when dispatching itemized water/power bill messages outside the 24-hour window, default `water_bill_reminder` (same five variables: tenant, unit+property, period, total due, due date). |
 | `MPESA_CALLBACK_TOKEN` | recommended | Shared secret for the Daraja callback (`?token=` or `x-ambua-callback-token`). Unset = callbacks accepted unsigned (Safaricom does not sign C2B). |
@@ -118,9 +121,10 @@ payload, then the existing `LandlordPortalView` / `CaretakerPortalView` /
 One personal link (portal token **or** tenant access code) opens a landing
 header with the web portal, an **Android APK download**
 (`NEXT_PUBLIC_ANDROID_APK_URL`, falling back to `/download`) and a **PWA
-install prompt**. The Agency Console has **Send App Link** per tenant and
-**Broadcast App Link to All Active Tenants**
-(`POST /api/tenants/[id]/app-link`, `POST /api/tenants/app-link-all`).
+install prompt**. The Agency Console has **App Link** per tenant
+(`POST /api/tenants/[id]/app-link`) and **Send Links to All Unnotified Active
+Tenants** (`POST /api/tenants/portal-links-send`), which skips everyone who
+already received a link.
 
 The tokenized tenant portal (`TenantTokenPortal`) is fully self-service and
 derives tenant/plot/agency **only** from the validated token (32-byte
@@ -504,6 +508,12 @@ gross_collected = rent + water + power + penalty collected this period
 commission      = rent_collected × commission_rate%
 net_landlord_payable = gross_collected − commission − approved_expenses
 ```
+
+The rate and the payout day (default the 15th of the following month) are set per
+plot. Deposits are shown as money held in trust and never enter the payout.
+**Landlord Payouts** has the A4 PDF and the WhatsApp summary; landlords see the
+same statement read-only in their portal. Expenses reported by caretakers count
+only after approval, and an approved month keeps its figures.
 
 `GET/POST /api/payouts` builds one batch per `(agency, plot, period)`
 (`build` / `build_all`), then `approve` → `mark_paid` with a required
@@ -913,18 +923,7 @@ The Digital Asset Links endpoint returns `503` until both signing values are con
 
 ## Ledger corrections and tenant links
 
-**Tenant portal link template.** Submit this in Meta Business Manager as a *Utility* template named `tenant_portal_welcome`:
-
-```text
-Hello {{1}}, welcome to {{2}}.
-
-Unit: {{3}}
-Monthly rent: {{4}}
-
-Your private tenant portal: {{5}}
-
-Open it in your browser right away, or download the Android app (APK) from the same page. Please do not share or forward this link. It opens your personal account.
-```
+The template text for the portal link is under [WhatsApp templates](#whatsapp-templates).
 
 Creating an active tenant sends the link automatically. Its status (`sent`, `failed`, `skipped_no_phone`) shows under the phone number in **Tenants**, next to **Resend Link**.
 
@@ -937,3 +936,111 @@ Creating an active tenant sends the link automatically. Its status (`sent`, `fai
 **Units.** One live record is allowed per plot and unit number; `A3`, `a 3` and `Unit A-3` are the same unit. If the database already holds duplicates, the unique index is skipped at boot and created after the last one is cleaned up in **Tenants → Duplicate units**.
 
 **Move-in photos after signing** are added as new, locked rows marked with the uploader and time. The signed agreement and earlier photos are never changed.
+
+## WhatsApp templates
+
+In WhatsApp Manager create each template as category **Utility**, language **English**
+(`en`), and paste the text as it is. The same text, with a copy button, is under
+**Settings → WhatsApp**. It lives in `src/lib/whatsapp-template-copy.ts`; if you edit
+an approved template, change that file too.
+
+**`tenant_portal_welcome`**. Sent once when a tenancy is active, with the private portal link.
+
+```text
+Hello {{1}}, your tenant account at {{2}} is ready.
+
+Unit: {{3}}
+Monthly rent: {{4}}
+Your account page: {{5}}
+
+The page shows your balance, receipts and water readings. The link is personal to your tenancy, so please keep it private.
+```
+
+| Variable | Meaning | Sample |
+| --- | --- | --- |
+| `{{1}}` | Tenant name | Mary Wanjiku |
+| `{{2}}` | Plot | Langas Plot A |
+| `{{3}}` | Unit | A4 |
+| `{{4}}` | Monthly rent | KES 6,500 |
+| `{{5}}` | Portal link | https://rent.example.co.ke/portal/tenant/k3JxT9vQ2mLw8RzB5nYp |
+
+**`rent_due_reminder`**. Sent before the due date to tenants with a balance.
+
+```text
+Hello {{1}}, this is your rent reminder for {{2}}.
+
+Plot: {{3}}
+Unit: {{4}}
+Amount due: {{5}}
+Due date: {{6}}
+Pay to: {{7}}
+Unit code: {{8}}
+
+Your receipt is sent here once the payment is confirmed.
+```
+
+| Variable | Meaning | Sample |
+| --- | --- | --- |
+| `{{1}}` | Tenant name | Mary Wanjiku |
+| `{{2}}` | Billing month | January 2027 |
+| `{{3}}` | Plot | Langas Plot A |
+| `{{4}}` | Unit | A4 |
+| `{{5}}` | Amount due | KES 6,940 |
+| `{{6}}` | Due date | 5 Jan 2027 |
+| `{{7}}` | Till or Paybill | Till 9597373 |
+| `{{8}}` | Unit code | A4 |
+
+**`rent_arrears_notice`**. Sent after the due date to tenants who still have a balance.
+
+```text
+Hello {{1}}, here is the account summary for {{2}}, Unit {{3}}.
+
+Billing month: {{4}}
+Due date: {{5}}
+Outstanding balance: {{6}}
+Pay to: {{7}}
+Unit code: {{8}}
+
+If you have already paid, reply with the M-Pesa code so that we can update your account.
+```
+
+| Variable | Meaning | Sample |
+| --- | --- | --- |
+| `{{1}}` | Tenant name | Mary Wanjiku |
+| `{{2}}` | Plot | Langas Plot A |
+| `{{3}}` | Unit | A4 |
+| `{{4}}` | Billing month | January 2027 |
+| `{{5}}` | Due date | 5 Jan 2027 |
+| `{{6}}` | Outstanding balance | KES 3,440 |
+| `{{7}}` | Till or Paybill | Till 9597373 |
+| `{{8}}` | Unit code | A4 |
+
+## Rent reminders and lockout protection
+
+Set under **Rent Reminders** and off until you turn it on: the due day, a reminder some
+days before it, an arrears notice some days after it, and an optional automatic lockout
+penalty. Each step runs once per tenant and month. Tenants with nothing to pay are
+skipped, and *Payment Plan / Pause Lockout Penalty* on a tenant stops the automatic
+penalty for that tenant.
+
+The server checks hourly, between 08:00 and 19:00 Kenyan time. A free Render service
+sleeps when nobody uses it, so schedule the cron endpoint above once a day as well.
+
+## Move-out and deposit settlement
+
+*Initiate Move-Out / Vacate* opens a settlement: move-in and move-out photos side by
+side, deposit less rent arrears, unpaid water, cleaning and damage. Rent and water come
+from the ledger. Any change of figures clears both signatures. Completing it needs the
+tenant's and a staff member's signature, plus the M-Pesa code when money is refunded. It
+closes the tenant's portal link and leaves the unit vacant.
+
+## Field work without a signal
+
+Caretakers open their portal link once while online. After that the unit list, water
+readings and unit photos work at `/field` or at the same link without a signal, and
+saved entries upload when the phone is back online.
+
+## 80mm receipts
+
+`/print/thermal/<paymentId>` prints on an 80 mm roll. In the print dialog choose the
+receipt printer, margins *Default* and scale *100%*. The QR code opens `/verify/<token>`.

@@ -196,7 +196,7 @@ export function TrialStatusBanner({
             <button
               type="button"
               onClick={openPlans}
-              className="inline-flex items-center gap-1 rounded-lg bg-[#064E3B] px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-[#053c2e]"
+              className="inline-flex items-center gap-1 rounded-lg bg-forest px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-forest-deep"
             >
               <Sparkles className="h-3 w-3" />
               {isExpired ? "Renew plan" : "View plans"}
@@ -258,13 +258,13 @@ export function TrialStatusBanner({
                   <div
                     key={plan.tier}
                     className={`rounded-xl border p-3 ${
-                      current ? "border-[#064E3B] bg-emerald-50/60" : "border-slate-200"
+                      current ? "border-forest bg-emerald-50/60" : "border-slate-200"
                     }`}
                   >
                     <div className="flex items-center justify-between">
                       <p className="text-xs font-extrabold text-slate-900">{plan.name}</p>
                       {current && (
-                        <BadgeCheck className="h-3.5 w-3.5 text-[#064E3B]" />
+                        <BadgeCheck className="h-3.5 w-3.5 text-forest" />
                       )}
                     </div>
                     <p className="mt-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-700">
@@ -280,7 +280,7 @@ export function TrialStatusBanner({
 
             <div className="mx-5 mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
               <p className="flex items-center gap-1.5 text-[11px] font-extrabold text-slate-800">
-                <Phone className="h-3 w-3 text-[#064E3B]" /> Activate with platform billing
+                <Phone className="h-3 w-3 text-forest" /> Activate with platform billing
               </p>
               <p className="mt-1 text-[11px] text-slate-600">
                 Platform billing support · {subscription.contactPhone}
@@ -288,7 +288,7 @@ export function TrialStatusBanner({
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <a
                   href={`tel:${subscription.contactPhone.replace(/\s+/g, "")}`}
-                  className="rounded-lg bg-[#064E3B] px-2.5 py-1.5 text-[11px] font-bold text-white"
+                  className="rounded-lg bg-forest px-2.5 py-1.5 text-[11px] font-bold text-white"
                 >
                   Call now
                 </a>

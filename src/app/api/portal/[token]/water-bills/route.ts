@@ -6,6 +6,7 @@ import crypto from "crypto";
 import { tenants, waterReminders } from "@/db/schema";
 import { resolvePortalLinkWithRateLimit, currentBillingMonth } from "@/lib/portal-link-server";
 import { writeAuditLog } from "@/lib/audit";
+import { withNetWater } from "@/lib/water-balance";
 import {
   encodeMeta,
   toAmount,
@@ -93,7 +94,7 @@ export async function POST(
       );
     }
 
-    const [tenant] = await db
+    const [stored] = await db
       .select()
       .from(tenants)
       .where(
@@ -104,12 +105,13 @@ export async function POST(
       )
       .limit(1);
 
-    if (!tenant) {
+    if (!stored) {
       return Response.json(
         { error: "That unit was not found in this workspace.", code: "NOT_FOUND" },
         { status: 404, headers: { "Cache-Control": "no-store" } }
       );
     }
+    const [tenant] = await withNetWater(link.agencyId, [stored]);
     if (!plotIds.includes(tenant.plotId)) {
       return Response.json(
         {
@@ -127,6 +129,8 @@ export async function POST(
     let newMonth = previousMonth;
 
     if (parsed.data.billingMonth === currentMonth) {
+      // Whatever is unpaid from an older month moves to arrears first.
+      if (previousMonth && previousMonth < currentMonth) newArrears += previousBill;
       newCurrentBill = parsed.data.amount;
       newMonth = currentMonth;
     } else {
@@ -148,6 +152,7 @@ export async function POST(
         currentWaterBill: newCurrentBill,
         waterArrears: newArrears,
         waterBillingMonth: newMonth,
+        waterPaidApplied: tenant.waterPaidApplied,
         updatedAt: new Date(),
       })
       .where(and(eq(tenants.id, tenant.id), eq(tenants.agencyId, link.agencyId)))

@@ -124,7 +124,7 @@ export function AccessCodesPanel({
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       <header className="mb-3 flex items-center gap-2">
-        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 text-[#064E3B]">
+        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 text-forest">
           <KeyRound className="h-4 w-4" />
         </span>
         <div>
@@ -254,7 +254,7 @@ export function AccessCodesPanel({
         type="button"
         onClick={() => void mint()}
         disabled={minting}
-        className="mt-3 flex items-center justify-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white transition hover:bg-emerald-900 disabled:opacity-60"
+        className="mt-3 flex items-center justify-center gap-2 rounded-xl bg-forest px-4 py-2 text-xs font-bold text-white transition hover:bg-emerald-900 disabled:opacity-60"
       >
         {minting ? (
           <>

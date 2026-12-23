@@ -24,7 +24,7 @@ const stampSchema = z.object({
   tagline: z.string().trim().max(80).optional().default(""),
   registration: z.string().trim().max(60).optional().default(""),
   boxText: z.string().trim().max(60).optional().default(""),
-  color: z.string().trim().max(9).optional().default("#064E3B"),
+  color: z.string().trim().max(9).optional().default("#0F3D2E"),
   rotation: z.number().finite().optional().default(-6),
   opacity: z.number().finite().optional().default(0.9),
 });

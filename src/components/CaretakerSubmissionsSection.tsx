@@ -190,7 +190,7 @@ export function CaretakerSubmissionsSection({
               onClick={() => setFilter(item.id)}
               className={`rounded-lg px-2 py-1 text-[11px] font-bold ring-1 ${
                 filter === item.id
-                  ? "bg-[#064E3B] text-white ring-[#064E3B]"
+                  ? "bg-forest text-white ring-forest"
                   : "bg-white text-slate-600 ring-slate-200 hover:bg-slate-50"
               }`}
             >
@@ -375,7 +375,7 @@ export function CaretakerSubmissionsSection({
                       type="button"
                       disabled={busyId === row.id}
                       onClick={() => void act(row, "approve")}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#064E3B] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#053c2e] disabled:opacity-60"
+                      className="inline-flex items-center gap-1 rounded-lg bg-forest px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-forest-deep disabled:opacity-60"
                     >
                       <CheckCircle2 className="h-3 w-3" /> Approve
                     </button>

@@ -255,7 +255,7 @@ export function EditPaymentModal({
           <button
             type="submit"
             disabled={saving || Boolean(invalid)}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#047857] disabled:opacity-50"
+            className="inline-flex items-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-sm font-semibold text-white hover:bg-collected disabled:opacity-50"
           >
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
             {lines.length > 1 ? "Save split" : "Save changes"}
@@ -484,7 +484,7 @@ export function DuplicatePaymentsCheck({
                           onChange={() =>
                             setKeep((prev) => ({ ...prev, [group.key]: entry.paymentId }))
                           }
-                          className="mt-0.5 h-4 w-4 accent-[#064E3B]"
+                          className="mt-0.5 h-4 w-4 accent-forest"
                         />
                         <span className="min-w-0 flex-1">
                           <span className="block font-semibold text-slate-900">

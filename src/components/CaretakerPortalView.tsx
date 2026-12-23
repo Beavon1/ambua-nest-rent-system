@@ -33,10 +33,15 @@ import { buildApiHeaders } from "@/lib/role-headers";
 import { BulkPasteCard } from "./BulkPasteCard";
 import { MpesaPasteCard } from "./MpesaPasteCard";
 import { NoticesSection } from "./NoticesSection";
+import { ExpenseForm } from "./ExpenseForm";
+import { FieldWork } from "./FieldWork";
+import { card } from "./ui-kit";
 import { InspectionSection } from "./InspectionSection";
 import { WhatsAppAiSection } from "./WhatsAppAiSection";
 
 type CaretakerTab =
+  | "field"
+  | "expenses"
   | "rooms"
   | "mpesa"
   | "notices"
@@ -210,7 +215,7 @@ export function CaretakerPortalView({
   return (
     <div className="space-y-6">
       {/* Caretaker Context Banner — Zero plot editing, zero commission or landlord payout exposure */}
-      <div className="rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-[#064E3B] via-[#065F46] to-[#047857] p-5 text-white shadow-sm">
+      <div className="rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-forest via-accent to-collected p-5 text-white shadow-sm">
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold uppercase">
@@ -372,6 +377,8 @@ export function CaretakerPortalView({
                   icon: Building2,
                   count: assignedTenants.length,
                 },
+                { id: "field" as const, label: "Readings & photos", icon: Camera, count: 0 },
+                { id: "expenses" as const, label: "Repair costs", icon: Wrench, count: 0 },
                 {
                   id: "mpesa" as const,
                   label: "Paste M-Pesa (To Admin)",
@@ -451,6 +458,18 @@ export function CaretakerPortalView({
               );
             })}
           </div>
+
+          {tab === "field" && <FieldWork onChanged={() => void onRefresh()} />}
+          {tab === "expenses" && (
+            <div className={card}>
+            <ExpenseForm
+              plots={caretakerPlots.map(({ id, name }) => ({ id, name }))}
+              endpoint="/api/expenses"
+              period={billingPeriod}
+              onSaved={() => onToast("success", "Expense saved. The office will review it.")}
+            />
+            </div>
+          )}
 
           {/* TAB 1: Rooms Grouped Per Assigned Plot in Natural Order */}
           {tab === "rooms" && (
@@ -777,7 +796,7 @@ export function CaretakerPortalView({
                       <button
                         type="button"
                         onClick={() => onOpenAgreement(agr)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#047857]"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3.5 py-2 text-xs font-bold text-white hover:bg-collected"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         {needsApproval ? "Review & Approve" : "View / Print"}

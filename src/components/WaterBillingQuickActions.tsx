@@ -714,7 +714,7 @@ export function WaterBillingModal({
                       type="button"
                       onClick={() => void persistPaybillEdits()}
                       disabled={savingPaybill || !paybillDirty}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#064E3B] px-2.5 py-1 text-[10px] font-bold text-white hover:bg-[#047857] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-lg bg-forest px-2.5 py-1 text-[10px] font-bold text-white hover:bg-collected disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {savingPaybill ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
@@ -775,7 +775,7 @@ export function WaterBillingModal({
                 type="button"
                 onClick={() => void dispatchReminder("whatsapp")}
                 disabled={sending !== null || !tenant.phone}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#064E3B] px-3 py-2 text-xs font-bold text-white hover:bg-[#047857] disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-forest px-3 py-2 text-xs font-bold text-white hover:bg-collected disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {sending === "whatsapp" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -973,7 +973,7 @@ export function BulkWaterRemindersPanel({
             type="button"
             onClick={() => void sendBulk()}
             disabled={sending || candidates.length === 0}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white hover:bg-[#047857] disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex items-center gap-2 rounded-xl bg-forest px-4 py-2 text-xs font-bold text-white hover:bg-collected disabled:cursor-not-allowed disabled:opacity-60"
           >
             {sending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

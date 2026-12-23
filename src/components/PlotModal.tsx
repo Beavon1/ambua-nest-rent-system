@@ -26,6 +26,11 @@ interface PlotModalProps {
     caretakerName: string;
     caretakerPhone: string;
     commissionRate: number;
+    payoutDay: number;
+    remitUtilities: boolean;
+    waterRatePerUnit: number;
+    serviceFeeAmount: number;
+    serviceFeeLabel: string;
     totalUnits: number;
     notes: string;
     houseRules: string;
@@ -72,6 +77,11 @@ function PlotModalInner({
   const [commissionRate, setCommissionRate] = useState(
     String(editingPlot?.commissionRate ?? (defaultCommissionRate || 5))
   );
+  const [payoutDay, setPayoutDay] = useState(String(editingPlot?.payoutDay ?? 15));
+  const [remitUtilities, setRemitUtilities] = useState(editingPlot?.remitUtilities ?? true);
+  const [waterRate, setWaterRate] = useState(String(editingPlot?.waterRatePerUnit ?? 0));
+  const [feeAmount, setFeeAmount] = useState(String(editingPlot?.serviceFeeAmount ?? 0));
+  const [feeLabel, setFeeLabel] = useState(editingPlot?.serviceFeeLabel ?? "");
   const [totalUnits, setTotalUnits] = useState(
     String(editingPlot?.totalUnits ?? 10)
   );
@@ -103,7 +113,13 @@ function PlotModalInner({
         landlordPhone: landlordPhone.trim(),
         caretakerName: caretakerName.trim(),
         caretakerPhone: caretakerPhone.trim(),
-        commissionRate: Number(commissionRate) || 5,
+        // 0% is a real rate; only an empty field falls back to 5%.
+        commissionRate: commissionRate.trim() === "" ? 5 : Number(commissionRate),
+        payoutDay: Math.min(Math.max(Math.round(Number(payoutDay) || 15), 1), 28),
+        remitUtilities,
+        waterRatePerUnit: Math.max(Number(waterRate) || 0, 0),
+        serviceFeeAmount: Math.max(Number(feeAmount) || 0, 0),
+        serviceFeeLabel: feeLabel.trim(),
         totalUnits: Math.max(0, Math.round(Number(totalUnits) || 0)),
         notes: notes.trim(),
         houseRules: houseRules.trim(),
@@ -314,6 +330,70 @@ function PlotModalInner({
             </div>
           </div>
 
+          <div className="grid grid-cols-2 gap-4">
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">Landlord payout day</span>
+              <input
+                type="number"
+                step="1"
+                min="1"
+                max="28"
+                value={payoutDay}
+                onChange={(e) => setPayoutDay(e.target.value)}
+                className="num w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">Water rate (KES per unit)</span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max="100000"
+                value={waterRate}
+                onChange={(e) => setWaterRate(e.target.value)}
+                className="num w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">Flat monthly fee (KES)</span>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                max="100000"
+                value={feeAmount}
+                onChange={(e) => setFeeAmount(e.target.value)}
+                className="num w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">Flat fee name</span>
+              <input
+                type="text"
+                maxLength={60}
+                value={feeLabel}
+                onChange={(e) => setFeeLabel(e.target.value)}
+                placeholder="Garbage and security"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+              />
+            </label>
+            <p className="col-span-2 text-[11px] text-slate-500">
+              The landlord is paid on this day of the following month. The flat fee is added to
+              each water bill.
+            </p>
+            <label className="col-span-2 flex items-start gap-2 text-xs font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={remitUtilities}
+                onChange={(e) => setRemitUtilities(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-emerald-800"
+              />
+              Pay water and utility money to the landlord. Untick when the agency pays the utility
+              bills.
+            </label>
+          </div>
+
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-700">
               Notes
@@ -385,7 +465,7 @@ function PlotModalInner({
                         }
                         className={`rounded-lg border px-2 py-1 text-[10.5px] font-bold transition ${
                           checked
-                            ? "border-[#064E3B] bg-emerald-50 text-emerald-900"
+                            ? "border-forest bg-emerald-50 text-emerald-900"
                             : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
                         }`}
                         title={agent.email}
@@ -405,7 +485,7 @@ function PlotModalInner({
                 <button
                   type="button"
                   onClick={() => setRestrictedAgentIds([])}
-                  className="mt-2 text-[10px] font-bold text-[#064E3B] underline"
+                  className="mt-2 text-[10px] font-bold text-forest underline"
                 >
                   Clear restriction — allow every field agent
                 </button>
@@ -424,7 +504,7 @@ function PlotModalInner({
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#047857] disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-collected disabled:opacity-60"
             >
               <Save className="h-4 w-4" />
               {saving ? "Saving…" : editingPlot ? "Update Plot" : "Create Plot"}

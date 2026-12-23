@@ -101,7 +101,7 @@ export function OnboardingForm({ inviteToken = "", invite = null }: OnboardingFo
   return (
     <div className="mx-auto grid w-full max-w-5xl gap-4 lg:grid-cols-[1fr_1.05fr]">
       {/* Pitch */}
-      <aside className="rounded-3xl bg-[#064E3B] p-5 text-white shadow-xl sm:p-7">
+      <aside className="rounded-3xl bg-forest p-5 text-white shadow-xl sm:p-7">
         <p className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-200">
           <ShieldCheck className="h-3 w-3" /> {trialDays}-day free trial
         </p>
@@ -150,7 +150,7 @@ export function OnboardingForm({ inviteToken = "", invite = null }: OnboardingFo
         className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6"
       >
         <div className="flex items-center gap-2">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-[#064E3B]">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-forest">
             <Building2 className="h-4 w-4" />
           </span>
           <div>
@@ -304,7 +304,7 @@ export function OnboardingForm({ inviteToken = "", invite = null }: OnboardingFo
         <button
           type="submit"
           disabled={busy}
-          className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-sm font-extrabold text-white transition hover:bg-[#053c2e] disabled:opacity-60"
+          className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-sm font-extrabold text-white transition hover:bg-forest-deep disabled:opacity-60"
         >
           {busy ? (
             <Loader2 className="h-4 w-4 animate-spin" />

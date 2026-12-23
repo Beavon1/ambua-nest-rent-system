@@ -484,7 +484,7 @@ function InspectionSectionInner({
     <div className="space-y-5">
       {/* Header / Unit Selector */}
       {!embedded && (
-        <div className="no-print flex flex-col justify-between gap-4 rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-[#064E3B] via-[#065F46] to-[#047857] p-5 text-white shadow-sm md:flex-row md:items-center">
+        <div className="no-print flex flex-col justify-between gap-4 rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-forest via-accent to-collected p-5 text-white shadow-sm md:flex-row md:items-center">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold uppercase">
               <Camera className="h-3.5 w-3.5 text-amber-300" />
@@ -651,7 +651,7 @@ function InspectionSectionInner({
               onClick={() => setUploadPhase("move_in")}
               className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 transition ${
                 uploadPhase === "move_in"
-                  ? "bg-[#064E3B] text-white shadow-xs"
+                  ? "bg-forest text-white shadow-xs"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -663,7 +663,7 @@ function InspectionSectionInner({
               onClick={() => setUploadPhase("move_out")}
               className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 transition ${
                 uploadPhase === "move_out"
-                  ? "bg-[#064E3B] text-white shadow-xs"
+                  ? "bg-forest text-white shadow-xs"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -728,7 +728,7 @@ function InspectionSectionInner({
                     onClick={() => setAreaLabel(area)}
                     className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                       areaLabel === area
-                        ? "bg-[#064E3B] text-white"
+                        ? "bg-forest text-white"
                         : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                     }`}
                   >
@@ -840,7 +840,7 @@ function InspectionSectionInner({
                   type="button"
                   disabled={!canUpload || uploading}
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#047857] disabled:opacity-60"
+                  className="inline-flex items-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-collected disabled:opacity-60"
                 >
                   <Upload className="h-4 w-4" />
                   {uploading ? "Uploading Photos…" : "Upload Condition Photo(s)"}
@@ -942,7 +942,7 @@ function InspectionSectionInner({
             <div className="flex items-center gap-3">
               <BrandLogo agency={agency} baseSizePx={42} />
               <div>
-                <p className="text-base font-extrabold text-[#064E3B]">
+                <p className="text-base font-extrabold text-forest">
                   {agency.name}
                 </p>
                 <p className="text-xs font-bold text-amber-700">
@@ -1212,73 +1212,9 @@ function InspectionSectionInner({
               </div>
             </div>
 
-            {/* Move-Out Deposit & Repair Settlement Calculator */}
-            {(() => {
-              const depositHeld =
-                currentTenant.depositAmount || currentTenant.monthlyRent || 0;
-              const arrearsDue = Math.max(0, currentTenant.balanceForPeriod);
-              const repairEstimate = Math.max(
-                0,
-                Number(damageDeductionDraft) || 0
-              );
-              const netSettlement = depositHeld - arrearsDue - repairEstimate;
-              return (
-                <div className="rounded-2xl border border-emerald-200 bg-white p-4">
-                  <p className="text-[11px] font-extrabold tracking-wider text-emerald-900 uppercase">
-                    Move-Out Deposit & Repair Settlement Calculator
-                  </p>
-                  <div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-                    <div className="rounded-xl bg-slate-50 p-2.5">
-                      <span className="text-[10px] font-bold text-slate-500 uppercase">
-                        Deposit Held
-                      </span>
-                      <p className="font-numeric mt-0.5 text-sm font-extrabold text-slate-900">
-                        {formatKES(depositHeld, agency.currency)}
-                      </p>
-                    </div>
-                    <div className="rounded-xl bg-red-50/70 p-2.5">
-                      <span className="text-[10px] font-bold text-red-700 uppercase">
-                        Less Rent Arrears
-                      </span>
-                      <p className="font-numeric mt-0.5 text-sm font-extrabold text-red-700">
-                        - {formatKES(arrearsDue, agency.currency)}
-                      </p>
-                    </div>
-                    <div className="rounded-xl bg-amber-50/70 p-2.5">
-                      <label className="block text-[10px] font-bold text-amber-900 uppercase">
-                        Less Repairs ({agency.currency})
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={damageDeductionDraft}
-                        onChange={(e) =>
-                          setDamageDeductionDraft(e.target.value)
-                        }
-                        disabled={moveOutLocked}
-                        className="font-numeric mt-0.5 w-full rounded-lg border border-amber-300 bg-white px-2 py-1 text-xs font-extrabold text-amber-950 disabled:bg-slate-100"
-                      />
-                    </div>
-                    <div
-                      className={`rounded-xl p-2.5 ${
-                        netSettlement >= 0
-                          ? "bg-emerald-900 text-white"
-                          : "bg-red-700 text-white"
-                      }`}
-                    >
-                      <span className="text-[10px] font-bold uppercase opacity-85">
-                        {netSettlement >= 0
-                          ? "Net Refund to Tenant"
-                          : "Balance Due from Tenant"}
-                      </span>
-                      <p className="font-numeric mt-0.5 text-sm font-extrabold">
-                        {formatKES(Math.abs(netSettlement), agency.currency)}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
+            <p className="no-print rounded-xl bg-group px-4 py-3 text-sm text-slate-700">
+              The deposit settlement, with rent and water arrears from the ledger, is under Move-Outs.
+            </p>
 
             <div className="no-print flex flex-wrap items-center justify-end gap-2">
               {!isReadOnlyLandlord && (!moveInLocked || !moveOutLocked) && (
@@ -1289,7 +1225,7 @@ function InspectionSectionInner({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-60"
                 >
                   <Save className="h-3.5 w-3.5" />
-                  {savingNotes ? "Saving…" : "Save Inspection & Settlement"}
+                  {savingNotes ? "Saving…" : "Save Inspection"}
                 </button>
               )}
             </div>

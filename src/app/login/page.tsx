@@ -38,11 +38,11 @@ export default async function LoginPage({
       <div className="fixed inset-x-0 bottom-3 z-10 text-center text-[11px] text-slate-500">
         <p>
           Agency owner?{" "}
-          <Link href="/agency-login" className="font-bold text-[#064E3B] underline">
+          <Link href="/agency-login" className="font-bold text-forest underline">
             Sign in with email
           </Link>{" "}
           ·{" "}
-          <Link href="/onboarding" className="font-bold text-[#064E3B] underline">
+          <Link href="/onboarding" className="font-bold text-forest underline">
             Start a 30-day free trial
           </Link>
         </p>

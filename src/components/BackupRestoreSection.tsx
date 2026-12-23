@@ -383,7 +383,7 @@ export function BackupRestoreSection({
       {/* Top Banner + Export Card */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
         {/* Export Snapshot Card */}
-        <div className="flex flex-col justify-between rounded-2xl border border-emerald-900/15 bg-gradient-to-br from-[#064E3B] via-[#065F46] to-[#047857] p-6 text-white shadow-sm lg:col-span-2">
+        <div className="flex flex-col justify-between rounded-2xl border border-emerald-900/15 bg-gradient-to-br from-forest via-accent to-collected p-6 text-white shadow-sm lg:col-span-2">
           <div>
             <div className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-emerald-50">
               <FileJson className="h-3.5 w-3.5" />
@@ -688,7 +688,7 @@ export function BackupRestoreSection({
                   type="button"
                   onClick={() => void runChunkedRestore()}
                   disabled={restoring}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#047857] disabled:opacity-60"
+                  className="inline-flex items-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-collected disabled:opacity-60"
                 >
                   {restoring ? (
                     <RefreshCw className="h-4 w-4 animate-spin" />

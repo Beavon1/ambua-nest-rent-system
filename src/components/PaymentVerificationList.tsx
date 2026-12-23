@@ -219,7 +219,7 @@ export function PaymentVerificationList({ token, payments, onChanged }: Props) {
                         type="button"
                         disabled={busy}
                         onClick={() => void act(raw, "confirmed")}
-                        className="inline-flex items-center gap-1 rounded-md bg-[#064E3B] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#053c2e] disabled:opacity-60"
+                        className="inline-flex items-center gap-1 rounded-md bg-forest px-2.5 py-1 text-[11px] font-bold text-white hover:bg-forest-deep disabled:opacity-60"
                       >
                         {busy ? (
                           <Loader2 className="h-3 w-3 animate-spin" />

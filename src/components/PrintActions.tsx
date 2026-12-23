@@ -29,8 +29,8 @@ export function PrintActions({
         onClick={() => window.print()}
         className={
           compact
-            ? "inline-flex items-center gap-1 rounded-md bg-[#064E3B] px-2 py-1 text-[9px] font-bold text-white"
-            : "inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3 py-2 text-[12px] font-bold text-white shadow-sm hover:bg-[#053c2e]"
+            ? "inline-flex items-center gap-1 rounded-md bg-forest px-2 py-1 text-[9px] font-bold text-white"
+            : "inline-flex items-center gap-1.5 rounded-xl bg-forest px-3 py-2 text-[12px] font-bold text-white shadow-sm hover:bg-forest-deep"
         }
       >
         <Printer className={compact ? "h-3 w-3" : "h-4 w-4"} /> Print / Save as A4 PDF

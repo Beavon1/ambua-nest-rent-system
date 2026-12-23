@@ -89,7 +89,7 @@ const label = "text-[10px] font-bold uppercase tracking-wide text-slate-500";
 const field =
   "w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-[12px] text-slate-900 focus:border-emerald-600 focus:outline-none";
 const primary =
-  "inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#064E3B] px-3 py-2 text-[12px] font-bold text-white shadow-sm hover:bg-[#053c2e] disabled:opacity-60";
+  "inline-flex items-center justify-center gap-1.5 rounded-xl bg-forest px-3 py-2 text-[12px] font-bold text-white shadow-sm hover:bg-forest-deep disabled:opacity-60";
 
 /**
  * Phase-2 operations console: health banner, commission ledger with proof
@@ -494,7 +494,7 @@ export function Phase2OpsSection({
               <BadgeCheck className="h-4 w-4 text-emerald-700" /> Commission ledger &amp; proof paste
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              5%–6% commission, settlement on the 11th of the following month, PENDING / PAID / OVERDUE.
+              Each plot uses its own commission rate and payout day.
             </p>
           </div>
           <div className="flex items-end gap-1.5">
@@ -763,7 +763,7 @@ export function Phase2OpsSection({
                 onClick={() => setWaFilter(option)}
                 className={`rounded-lg px-2 py-1 text-[10.5px] font-bold ring-1 ${
                   waFilter === option
-                    ? "bg-[#064E3B] text-white ring-[#064E3B]"
+                    ? "bg-forest text-white ring-forest"
                     : "bg-white text-slate-600 ring-slate-200"
                 }`}
               >

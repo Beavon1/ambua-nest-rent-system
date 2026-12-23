@@ -64,7 +64,7 @@ const fieldClass =
   "w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-[12px] text-slate-900 shadow-sm focus:border-emerald-600 focus:outline-none";
 const labelClass = "text-[10px] font-bold uppercase tracking-wide text-slate-500";
 const primaryButton =
-  "inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#064E3B] px-3 py-2 text-[12px] font-bold text-white shadow-sm transition hover:bg-[#053c2e] disabled:opacity-60";
+  "inline-flex items-center justify-center gap-1.5 rounded-xl bg-forest px-3 py-2 text-[12px] font-bold text-white shadow-sm transition hover:bg-forest-deep disabled:opacity-60";
 
 function Badge({ stage }: { stage: WorkflowStage }) {
   const meta = WORKFLOW_LABELS[stage] ?? WORKFLOW_LABELS.caretaker_submitted;
@@ -428,7 +428,7 @@ export function CaretakerSubmissionsPanel({
             onClick={() => setTab(item.id)}
             className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold ring-1 transition ${
               tab === item.id
-                ? "bg-[#064E3B] text-white ring-[#064E3B]"
+                ? "bg-forest text-white ring-forest"
                 : "bg-white text-slate-600 ring-slate-200 hover:bg-slate-50"
             }`}
           >

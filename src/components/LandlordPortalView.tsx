@@ -35,6 +35,7 @@ import {
   formatShortDate,
 } from "@/lib/format";
 import { OfficialStamp } from "./OfficialStamp";
+import { PayoutStatements } from "./PayoutStatements";
 import { BankMessagesSection } from "./BankMessagesSection";
 import { BulkPasteCard } from "./BulkPasteCard";
 import { NoticesSection } from "./NoticesSection";
@@ -54,7 +55,6 @@ type LandlordSubTab =
 interface LandlordPortalViewProps {
   workspace: WorkspacePayload;
   billingPeriod: string;
-  onOpenStatement: (plot: PlotSummary) => void;
   onOpenAgreement: (agreement: AgreementItem) => void;
   onOpenReceipt?: (payment: PaymentItem) => void;
   onRefresh: () => Promise<void>;
@@ -64,7 +64,6 @@ interface LandlordPortalViewProps {
 export function LandlordPortalView({
   workspace,
   billingPeriod,
-  onOpenStatement,
   onOpenAgreement,
   onOpenReceipt,
   onRefresh,
@@ -132,21 +131,17 @@ export function LandlordPortalView({
     const expected = visiblePlots.reduce((s, p) => s + p.expectedRent, 0);
     const collected = visiblePlots.reduce((s, p) => s + p.collectedRent, 0);
     const arrears = Math.max(0, expected - collected);
-    const commission = Number(
-      visiblePlots.reduce((s, p) => s + p.commissionAmount, 0).toFixed(2)
-    );
-    const netPayout = Number(Math.max(0, collected - commission).toFixed(2));
     const rate =
       expected > 0
         ? Math.min(100, Math.round((collected / expected) * 100))
         : 0;
-    return { expected, collected, arrears, commission, netPayout, rate };
+    return { expected, collected, arrears, rate };
   }, [visiblePlots]);
 
   return (
     <div className="space-y-6">
       {/* Landlord Context Selector Banner */}
-      <div className="rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-[#064E3B] via-[#065F46] to-[#047857] p-5 text-white shadow-sm">
+      <div className="rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-forest via-accent to-collected p-5 text-white shadow-sm">
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold tracking-wider text-emerald-100 uppercase">
@@ -157,8 +152,7 @@ export function LandlordPortalView({
               {selectedLandlord} — Portfolio Summary
             </h2>
             <p className="text-xs text-emerald-100/90">
-              Rent collections, 5% management commission, bank message
-              cross-checking & stamped statements for{" "}
+              Rent collections, bank messages and payout statement for{" "}
               <strong>{formatPeriodLabel(billingPeriod)}</strong>
             </p>
           </div>
@@ -291,7 +285,7 @@ export function LandlordPortalView({
       {/* SUB-TAB 1: PORTFOLIO & STATEMENTS */}
       {subTab === "portfolio" && (
         <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 ">
             <div className="rounded-2xl border border-hairline border-t-4 border-t-forest bg-card p-5 shadow-card">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-bold text-slate-500 uppercase">
@@ -330,81 +324,14 @@ export function LandlordPortalView({
               </p>
             </div>
 
-            <div className="rounded-2xl border border-hairline border-t-4 border-t-gold bg-card p-5 shadow-card">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-bold text-gold uppercase">
-                  Management Commission
-                </p>
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gold-soft text-gold">
-                  <Percent className="h-4 w-4" />
-                </span>
-              </div>
-              <p className="num mt-2 text-2xl font-extrabold text-gold">
-                {formatKESDecimal(
-                  summary.commission,
-                  workspace.agency.currency
-                )}
-              </p>
-              <p className="mt-2 text-xs text-slate-500">
-                {(selectedLandlord || "Portfolio") +
-                  " · " +
-                  (workspace.agency.defaultCommissionRate ?? 5)}
-                % fee · managed by {workspace.agency.name}
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-forest border-t-4 border-t-gold bg-forest p-5 text-white shadow-card">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-bold text-emerald-200 uppercase">
-                  Net Remittance to Landlord
-                </p>
-                <ArrowUpRight className="h-4 w-4 text-gold" />
-              </div>
-              <p className="num mt-2 text-2xl font-extrabold">
-                {formatKESDecimal(summary.netPayout, workspace.agency.currency)}
-              </p>
-              <p className="mt-2 text-xs text-emerald-200">
-                Payable for {formatPeriodLabel(billingPeriod)}
-              </p>
-            </div>
           </div>
 
-          {/* Commission vs net payout — the owner's bottom line, in one bar */}
-          <div className="rounded-2xl border border-hairline bg-card p-4 shadow-card">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <p className="font-bold text-slate-700">
-                Collected {formatKES(summary.collected, workspace.agency.currency)}
-              </p>
-              <div className="flex items-center gap-3 text-[11px] font-semibold">
-                <span className="inline-flex items-center gap-1 text-gold">
-                  <span className="h-2 w-2 rounded-full bg-gold" />
-                  Commission{" "}
-                  {formatKESDecimal(summary.commission, workspace.agency.currency)}
-                </span>
-                <span className="inline-flex items-center gap-1 text-forest">
-                  <span className="h-2 w-2 rounded-full bg-forest" />
-                  Net{" "}
-                  {formatKESDecimal(summary.netPayout, workspace.agency.currency)}
-                </span>
-              </div>
-            </div>
-            <div className="mt-2 flex h-2.5 w-full overflow-hidden rounded-full bg-hairline">
-              <span
-                className="h-full bg-gold"
-                style={{
-                  width: `${
-                    summary.collected > 0
-                      ? Math.min(
-                          100,
-                          (summary.commission / summary.collected) * 100
-                        )
-                      : 0
-                  }%`,
-                }}
-              />
-              <span className="h-full flex-1 bg-forest" />
-            </div>
-          </div>
+          <PayoutStatements
+            key={`${visiblePlots.map((plot) => plot.id).join()}-${billingPeriod}`}
+            plots={visiblePlots}
+            period={billingPeriod}
+            readOnly
+          />
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {visiblePlots.map((plot) => {
@@ -453,33 +380,11 @@ export function LandlordPortalView({
                       </div>
                       <div>
                         <p className="text-[10px] font-semibold text-slate-500 uppercase">
-                          Fee ({plot.commissionRate}%)
-                        </p>
-                        <p className="font-numeric font-bold text-amber-800">
-                          {formatKESDecimal(
-                            plot.commissionAmount,
-                            workspace.agency.currency
-                          )}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] font-semibold text-slate-500 uppercase">
                           Arrears
                         </p>
                         <p className="font-numeric font-bold text-red-600">
                           {formatKES(
                             plot.balanceArrears,
-                            workspace.agency.currency
-                          )}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] font-semibold text-slate-500 uppercase">
-                          Net Payout
-                        </p>
-                        <p className="font-numeric font-extrabold text-slate-900">
-                          {formatKESDecimal(
-                            plot.netLandlordPayable,
                             workspace.agency.currency
                           )}
                         </p>
@@ -539,14 +444,6 @@ export function LandlordPortalView({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onOpenStatement(plot)}
-                    className="tap-target mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-xs font-bold text-white transition hover:bg-accent"
-                  >
-                    <Printer className="h-3.5 w-3.5" />
-                    Print / Save Statement
-                  </button>
                 </div>
               );
             })}

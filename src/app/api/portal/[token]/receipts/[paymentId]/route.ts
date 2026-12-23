@@ -114,14 +114,14 @@ export async function GET(
     const signatureHtml = signature.startsWith("data:image/")
       ? `<img src="${escapeHtml(signature)}" alt="Signature" style="max-height:72px;border:1px solid #e2e8f0;border-radius:8px;padding:4px;background:#fff" />`
       : signature
-        ? `<span style="font-family:cursive;font-size:20px;color:#064e3b">${escapeHtml(signature)}</span>`
+        ? `<span style="font-family:cursive;font-size:20px;color:#0F3D2E">${escapeHtml(signature)}</span>`
         : "";
 
     const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Rent Receipt ${escapeHtml(payment.mpesaCode || payment.id)}</title>
-<style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f8fafc;margin:0;padding:24px;color:#0f172a}.sheet{max-width:640px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px}h1{font-size:20px;margin:0}.sub{color:#64748b;font-size:12px;margin-top:4px}.amount{font-size:28px;font-weight:800;color:#064e3b;margin:16px 0 4px}table{border-collapse:collapse;width:100%}.stamp{display:inline-block;border:2px solid #064e3b;color:#064e3b;border-radius:8px;padding:6px 12px;font-weight:800;letter-spacing:.08em;font-size:12px;transform:rotate(-3deg);margin-top:16px}.foot{margin-top:24px;border-top:1px dashed #cbd5e1;padding-top:12px;color:#94a3b8;font-size:11px}button{background:#064e3b;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer}@media print{body{background:#fff;padding:0}.no-print{display:none}.sheet{border:0}}</style>
+<style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f8fafc;margin:0;padding:24px;color:#0f172a}.sheet{max-width:640px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px}h1{font-size:20px;margin:0}.sub{color:#64748b;font-size:12px;margin-top:4px}.amount{font-size:28px;font-weight:800;color:#0F3D2E;margin:16px 0 4px}table{border-collapse:collapse;width:100%}.stamp{display:inline-block;border:2px solid #0F3D2E;color:#0F3D2E;border-radius:8px;padding:6px 12px;font-weight:800;letter-spacing:.08em;font-size:12px;transform:rotate(-3deg);margin-top:16px}.foot{margin-top:24px;border-top:1px dashed #cbd5e1;padding-top:12px;color:#94a3b8;font-size:11px}button{background:#0F3D2E;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer}@media print{body{background:#fff;padding:0}.no-print{display:none}.sheet{border:0}}</style>
 </head><body><main class="sheet">
 <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:.12em;color:#047857">OFFICIAL RENT RECEIPT — STAGE 3 FINAL</p>
 <h1>${escapeHtml(agencyName)}</h1>

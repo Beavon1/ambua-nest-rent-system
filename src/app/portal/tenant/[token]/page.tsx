@@ -81,7 +81,7 @@ export default async function TenantTokenPortalPage({
           </p>
           <Link
             href="/login"
-            className="mt-4 inline-block rounded-xl bg-[#064E3B] px-3 py-2 text-xs font-bold text-white"
+            className="mt-4 inline-block rounded-xl bg-forest px-3 py-2 text-xs font-bold text-white"
           >
             Portal sign-in
           </Link>
@@ -105,7 +105,7 @@ export default async function TenantTokenPortalPage({
           </p>
           <Link
             href={`${correctBase}/${encodeURIComponent(token)}`}
-            className="mt-4 inline-block rounded-xl bg-[#064E3B] px-3 py-2 text-xs font-bold text-white"
+            className="mt-4 inline-block rounded-xl bg-forest px-3 py-2 text-xs font-bold text-white"
           >
             Open {label}
           </Link>

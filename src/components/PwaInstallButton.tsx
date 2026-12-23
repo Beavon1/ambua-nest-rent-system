@@ -34,7 +34,7 @@ export function PwaInstallButton({ className }: { className?: string }) {
       type="button"
       className={
         className ??
-        "inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-[#064E3B] transition hover:bg-emerald-50"
+        "inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-forest transition hover:bg-emerald-50"
       }
       onClick={async () => {
         await deferred.prompt().catch(() => null);

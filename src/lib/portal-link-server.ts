@@ -5,6 +5,10 @@
  * row, the plots come from the link, and the payload is built with those ids
  * only. A token can never widen its own scope.
  */
+import { buildTotalPayable, type TotalPayable } from "./total-payable";
+import { waterBillDetails } from "./water-readings";
+import { effectivePowerMode, isPrepaidPowerMode } from "./utility-billing";
+import { withNetWater } from "./water-balance";
 import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
@@ -229,6 +233,8 @@ export interface PortalRosterEntry {
   currentWaterBill: number;
   waterArrears: number;
   waterDue: number;
+  /** Itemised total, on the tenant's own link only. */
+  payable?: TotalPayable;
   /** Only present for landlord links. */
   monthlyRent?: number;
   arrearsBroughtForward?: number;
@@ -597,8 +603,11 @@ export async function buildPortalPayload(
   const tenantNameById = new Map(tenantRows.map((row) => [row.id, row.fullName]));
   const tenantUnitById = new Map(tenantRows.map((row) => [row.id, row.unitNumber]));
 
-  const tenantByPlot = new Map<string, typeof tenantRows>();
-  for (const tenant of tenantRows) {
+  const tenantByPlot = new Map<string, Awaited<ReturnType<typeof withNetWater>>>();
+  const netTenants = await withNetWater(link.agencyId, tenantRows);
+  const waterDetails =
+    role === "tenant" ? await waterBillDetails(link.agencyId, netTenants) : new Map();
+  for (const tenant of netTenants) {
     const bucket = tenantByPlot.get(tenant.plotId) ?? [];
     bucket.push(tenant);
     tenantByPlot.set(tenant.plotId, bucket);
@@ -613,9 +622,14 @@ export async function buildPortalPayload(
   }
 
   const portalPlots: PortalPlotSummary[] = plotRows.map((plot) => {
-    const plotTenants = tenantByPlot.get(plot.id) ?? [];
-    const activeTenants = plotTenants.filter((tenant) => tenant.status === "active");
     const isTenantView = role === "tenant";
+    // Former tenants stay on the agency's books, not on staff and landlord lists.
+    const plotTenants = (tenantByPlot.get(plot.id) ?? []).filter(
+      (tenant) => isTenantView || tenant.status !== "vacated"
+    );
+    const activeTenants = plotTenants.filter(
+      (tenant) => tenant.status === "active" || tenant.status === "notice"
+    );
     const totalUnits = isTenantView
       ? plotTenants.length
       : Math.max(toNumber(plot.totalUnits), activeTenants.length);
@@ -643,6 +657,29 @@ export async function buildPortalPayload(
           tenant.depositAmount,
           depositByTenant.get(tenant.id) ?? 0
         );
+      }
+      if (isTenantView) {
+        const paysWater = (plot.waterResponsibility || "tenant") === "tenant";
+        const billedPower =
+          (plot.powerResponsibility || "tenant") === "tenant" &&
+          !isPrepaidPowerMode(effectivePowerMode(plot.powerMode, tenant.powerModeOverride));
+        entry.payable = buildTotalPayable({
+          monthlyRent: toNumber(tenant.monthlyRent),
+          arrearsBroughtForward: Math.max(0, toNumber(tenant.arrearsBroughtForward)),
+          lockoutPenalty: tenant.lockoutActive
+            ? Math.max(0, toNumber(tenant.lockoutPenaltyDue) || 1000)
+            : 0,
+          rentPaid: (paymentsByPlot.get(plot.id) ?? [])
+            .filter((payment) => payment.tenantId === tenant.id && payment.billingPeriod === month)
+            .reduce((sum, payment) => sum + rentCredit(payment), 0),
+          waterCurrent: paysWater ? currentBill : 0,
+          waterArrears: paysWater ? arrears : 0,
+          waterCredit: paysWater ? tenant.waterCredit : 0,
+          waterBill: waterDetails.get(tenant.id),
+          powerDue: billedPower
+            ? toNumber(tenant.currentPowerBill) + toNumber(tenant.powerArrears)
+            : 0,
+        });
       }
       return entry;
     });

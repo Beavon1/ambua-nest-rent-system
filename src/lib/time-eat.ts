@@ -83,17 +83,18 @@ export function nextQuietHoursEndIso(at: Date | string | number = new Date()): s
 }
 
 /**
- * The 11th of the month AFTER `period` (YYYY-MM) — the commission settlement
- * date — as `YYYY-MM-DD` in EAT.
+ * The plot's payout day in the month AFTER `period` (YYYY-MM), as `YYYY-MM-DD` in EAT.
  */
-export function commissionDueDate(period: string): string {
+export function commissionDueDate(period: string, payoutDay = 15): string {
   const match = /^(\d{4})-(\d{2})$/.exec(period.trim());
   if (!match) return "";
   const year = Number(match[1]);
   const month = Number(match[2]);
   const nextMonth = month === 12 ? 1 : month + 1;
   const nextYear = month === 12 ? year + 1 : year;
-  return `${nextYear}-${String(nextMonth).padStart(2, "0")}-11`;
+  const lastDay = new Date(Date.UTC(nextYear, nextMonth, 0)).getUTCDate();
+  const day = Math.min(Math.max(1, Math.round(payoutDay) || 15), lastDay);
+  return `${nextYear}-${String(nextMonth).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 /** Days from today (EAT) until `isoDate`; negative when overdue. */

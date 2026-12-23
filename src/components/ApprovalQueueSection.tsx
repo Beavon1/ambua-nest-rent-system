@@ -200,7 +200,7 @@ export function ApprovalQueueSection({
             onClick={() => setStatus(tab.id)}
             className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition ${
               status === tab.id
-                ? "bg-[#064E3B] text-white"
+                ? "bg-forest text-white"
                 : "bg-slate-100 text-slate-600 hover:bg-slate-200"
             }`}
           >
@@ -318,7 +318,7 @@ export function ApprovalQueueSection({
                             type="button"
                             disabled={isBusy}
                             onClick={() => void decide(item, "approve")}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#064E3B] px-3 py-2 text-[11px] font-bold text-white hover:bg-[#047857] disabled:opacity-60"
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-forest px-3 py-2 text-[11px] font-bold text-white hover:bg-collected disabled:opacity-60"
                           >
                             {isBusy ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />

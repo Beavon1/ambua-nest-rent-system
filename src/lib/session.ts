@@ -49,6 +49,11 @@ export interface ResolvedSession {
   expiresAt: Date;
 }
 
+/** The agency's shared admin code: no login of their own, so no name to print. */
+export function isSharedCodeSession(session: ResolvedSession): boolean {
+  return session.role === "admin" && !session.userId && !session.staffRole;
+}
+
 export function normalizeRole(raw: string | null | undefined): ViewRole {
   const val = (raw ?? "").trim().toLowerCase();
   if (val === "caretaker" || val === "landlord" || val === "tenant") {

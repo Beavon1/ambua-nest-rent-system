@@ -79,7 +79,7 @@ const FEATURES = [
   {
     icon: Banknote,
     title: "5%–6% commission statements",
-    body: "Commission, arrears and deductions computed per plot, settled on the 11th of the following month, with PENDING / PAID / OVERDUE on every landlord statement.",
+    body: "Commission, arrears and deductions computed per plot, settled on each plot's payout day, with PENDING / PAID / OVERDUE on every landlord statement.",
   },
   {
     icon: Users,
@@ -117,7 +117,7 @@ const STEPS = [
   {
     step: "03",
     title: "Collect, stamp and settle",
-    body: "Log or reconcile rent, print or WhatsApp the stamped receipt, review the 3-stage approval, then settle the landlord commission on the 11th.",
+    body: "Log or reconcile rent, print or WhatsApp the stamped receipt, review the 3-stage approval, then pay the landlord on the plot's payout day.",
   },
 ] as const;
 
@@ -132,7 +132,7 @@ const FAQS = [
   },
   {
     q: "How is the management commission calculated?",
-    a: "Commission is a configurable 5%–6% of rent collected per plot, with arrears and agreed deductions shown separately. The net payout is due on the 11th of the following month, and every amount is visible on the landlord statement.",
+    a: "Commission is a configurable 5%–6% of rent collected per plot, with arrears and agreed deductions shown separately. The net payout is due on the payout day you set for each plot, and every amount is visible on the landlord statement.",
   },
   {
     q: "Can tenants and caretakers use it without email?",
@@ -363,7 +363,7 @@ export default async function LandingPage() {
                 </div>
 
                 <div className="mt-2 flex items-center justify-between rounded-lg border border-hairline px-2 py-1.5">
-                  <p className="text-[9px] font-bold text-slate-600">Commission · 5% · net payout 11 Jan</p>
+                  <p className="text-[9px] font-bold text-slate-600">Commission · 5% · net payout 15 Jan</p>
                   <span className="rounded-full bg-collected-soft px-1.5 py-0.5 text-[8px] font-black text-collected">
                     PAID
                   </span>
@@ -391,7 +391,7 @@ export default async function LandingPage() {
               Built for the Kenyan rent cycle
             </p>
             <h2 className="mt-1.5 max-w-2xl text-[24px] font-black tracking-tight text-forest sm:text-[30px]">
-              Everything an agency does between the 1st and the 11th
+              Everything an agency does between the 1st and payout day
             </h2>
             <p className="mt-2 max-w-2xl text-[13px] leading-relaxed text-slate-600">
               Rent arrives by M-Pesa, rarely with a tidy reference. Ambua Nest turns those

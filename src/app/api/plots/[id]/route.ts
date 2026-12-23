@@ -29,6 +29,14 @@ const updatePlotSchema = z.object({
   caretakerName: z.string().trim().max(160).optional(),
   caretakerPhone: z.string().trim().max(40).optional(),
   commissionRate: z.coerce.number().min(0).max(100).optional(),
+  /** Day of the next month the landlord is paid (1-28). */
+  payoutDay: z.coerce.number().int().min(1).max(28).optional(),
+  remitUtilities: z.boolean().optional(),
+  /** KES per water unit; 0 = the rate is entered with each reading. */
+  waterRatePerUnit: z.coerce.number().min(0).max(100_000).optional(),
+  /** Flat monthly fee (garbage, security) added to each water bill. */
+  serviceFeeAmount: z.coerce.number().min(0).max(100_000).optional(),
+  serviceFeeLabel: z.string().trim().max(60).optional(),
   totalUnits: z.coerce.number().int().min(0).max(5000).optional(),
   notes: z.string().trim().max(1000).optional(),
   /** Tenant-facing house rules shown in the Tenant Portal lease summary. */

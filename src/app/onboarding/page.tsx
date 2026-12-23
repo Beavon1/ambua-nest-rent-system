@@ -14,7 +14,7 @@ export default function OnboardingPage() {
   return (
     <main className="min-h-screen bg-slate-50 px-3 py-6 sm:px-6 sm:py-10">
       <div className="mx-auto mb-4 flex w-full max-w-5xl items-center justify-between">
-        <Link href="/" className="text-xs font-extrabold text-[#064E3B]">
+        <Link href="/" className="text-xs font-extrabold text-forest">
           ← Ambua Nest Realty
         </Link>
         <p className="text-[11px] text-slate-500">

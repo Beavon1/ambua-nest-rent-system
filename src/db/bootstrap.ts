@@ -18,7 +18,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-24.1";
+export const BOOTSTRAP_VERSION = "2026-12-24.3";
 
 export interface BootstrapStatus {
   version: string;
@@ -419,7 +419,7 @@ async function runSchemaMigrations(): Promise<void> {
         stamp_title TEXT NOT NULL DEFAULT 'AMBUA NEST REALTY',
         stamp_subtitle TEXT NOT NULL DEFAULT 'ELDORET • OFFICIAL',
         stamp_footer TEXT NOT NULL DEFAULT 'PAID & VERIFIED',
-        stamp_color TEXT NOT NULL DEFAULT '#064E3B',
+        stamp_color TEXT NOT NULL DEFAULT '#0F3D2E',
         stamp_border_style TEXT NOT NULL DEFAULT 'double-circle',
         stamp_rotation INTEGER NOT NULL DEFAULT -8,
         stamp_opacity DOUBLE PRECISION NOT NULL DEFAULT 0.88,
@@ -1601,7 +1601,7 @@ CREATE INDEX IF NOT EXISTS "idx_receipt_stage_agency" ON "receipt_stage_events"(
         stamp_tagline TEXT NOT NULL DEFAULT '',
         stamp_registration TEXT NOT NULL DEFAULT '',
         stamp_box_text TEXT NOT NULL DEFAULT '',
-        stamp_color TEXT NOT NULL DEFAULT '#064E3B',
+        stamp_color TEXT NOT NULL DEFAULT '#0F3D2E',
         stamp_rotation INTEGER NOT NULL DEFAULT -6,
         stamp_opacity DOUBLE PRECISION NOT NULL DEFAULT 0.9,
         saved_at TEXT NOT NULL DEFAULT '',
@@ -1831,7 +1831,7 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_title TEXT NOT NULL DEFAULT 'AMBUA NEST REALTY'`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_subtitle TEXT NOT NULL DEFAULT 'ELDORET • OFFICIAL'`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_footer TEXT NOT NULL DEFAULT 'PAID & VERIFIED'`,
-      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_color TEXT NOT NULL DEFAULT '#064E3B'`,
+      `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_color TEXT NOT NULL DEFAULT '#0F3D2E'`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_border_style TEXT NOT NULL DEFAULT 'double-circle'`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_rotation INTEGER NOT NULL DEFAULT -8`,
       `ALTER TABLE agencies ADD COLUMN IF NOT EXISTS stamp_opacity DOUBLE PRECISION NOT NULL DEFAULT 0.88`,
@@ -2408,7 +2408,7 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
           "AMBUA NEST REALTY",
           "ELDORET • OFFICIAL",
           "PAID & VERIFIED",
-          "#064E3B",
+          "#0F3D2E",
           "double-circle",
           "starter_1000",
           "active",
@@ -3207,6 +3207,140 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
       "unique live unit per plot",
       UNIT_UNIQUE_INDEX_SQL
     );
+
+    // ---------------------------------------------------------------------
+    // v2 (migration 0013) — payout days, itemised expenses, payer aliases,
+    // water flat fees, move-out settlements, payment plans, rent ladder.
+    // ---------------------------------------------------------------------
+    const v2Ddl: string[] = [
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS payout_day INTEGER NOT NULL DEFAULT 15`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS remit_utilities BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS water_rate_per_unit NUMERIC(12,4) NOT NULL DEFAULT 0`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS service_fee_amount NUMERIC(12,2) NOT NULL DEFAULT 0`,
+      `ALTER TABLE plots ADD COLUMN IF NOT EXISTS service_fee_label TEXT NOT NULL DEFAULT ''`,
+      // Balances shown before the upgrade stay as they are: every water
+      // payment so far counts as already taken off. Runs once, while NULL.
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS water_paid_applied DOUBLE PRECISION`,
+      `UPDATE tenants SET water_paid_applied = COALESCE((
+  SELECT SUM(p.water_amount) FROM payments p
+  WHERE p.tenant_id = tenants.id AND p.approval_stage <> 'voided'
+), 0) WHERE water_paid_applied IS NULL`,
+      `ALTER TABLE tenants ALTER COLUMN water_paid_applied SET DEFAULT 0`,
+      `ALTER TABLE tenants ALTER COLUMN water_paid_applied SET NOT NULL`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS payment_plan_active BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS payment_plan_note TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS payment_plan_set_by TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS payment_plan_set_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE utility_unit_bills ADD COLUMN IF NOT EXISTS flat_fee NUMERIC(12,2) NOT NULL DEFAULT 0`,
+      `ALTER TABLE utility_unit_bills ADD COLUMN IF NOT EXISTS flat_fee_label TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE landlord_payout_batches ADD COLUMN IF NOT EXISTS manual_expenses_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE landlord_payout_batches ADD COLUMN IF NOT EXISTS water_collected DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE landlord_payout_batches ADD COLUMN IF NOT EXISTS other_utilities_collected DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE landlord_payout_batches ADD COLUMN IF NOT EXISTS utilities_remitted BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE landlord_payout_batches ADD COLUMN IF NOT EXISTS deposits_held_snapshot DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE landlord_payout_batches ADD COLUMN IF NOT EXISTS payout_due_date TEXT NOT NULL DEFAULT ''`,
+      // Payouts built before 0013 kept one manual expense figure.
+      `UPDATE landlord_payout_batches
+        SET manual_expenses_amount = expenses_amount,
+            other_utilities_collected = GREATEST(gross_collected - rent_collected, 0)
+        WHERE payout_due_date = '' AND manual_expenses_amount = 0 AND other_utilities_collected = 0`,
+      `ALTER TABLE reminder_schedules ADD COLUMN IF NOT EXISTS ladder_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE reminder_schedules ADD COLUMN IF NOT EXISTS rent_due_day INTEGER NOT NULL DEFAULT 5`,
+      `ALTER TABLE reminder_schedules ADD COLUMN IF NOT EXISTS pre_due_enabled BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE reminder_schedules ADD COLUMN IF NOT EXISTS pre_due_days INTEGER NOT NULL DEFAULT 3`,
+      `ALTER TABLE reminder_schedules ADD COLUMN IF NOT EXISTS overdue_enabled BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE reminder_schedules ADD COLUMN IF NOT EXISTS overdue_days INTEGER NOT NULL DEFAULT 3`,
+      `ALTER TABLE reminder_schedules ADD COLUMN IF NOT EXISTS auto_lockout_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE reminder_schedules ADD COLUMN IF NOT EXISTS lockout_days INTEGER NOT NULL DEFAULT 10`,
+      `ALTER TABLE reminder_schedules ADD COLUMN IF NOT EXISTS lockout_penalty DOUBLE PRECISION NOT NULL DEFAULT 1000`,
+      `ALTER TABLE reminder_schedules ADD COLUMN IF NOT EXISTS ladder_last_run_date TEXT NOT NULL DEFAULT ''`,
+      `CREATE TABLE IF NOT EXISTS plot_expenses (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        plot_id TEXT NOT NULL REFERENCES plots(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL DEFAULT '',
+        unit_number TEXT NOT NULL DEFAULT '',
+        billing_period TEXT NOT NULL,
+        expense_date TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT 'repair',
+        description TEXT NOT NULL DEFAULT '',
+        amount NUMERIC(12,2) NOT NULL,
+        receipt_image TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        submitted_by_name TEXT NOT NULL DEFAULT '',
+        submitted_by_role TEXT NOT NULL DEFAULT '',
+        reviewed_by_name TEXT NOT NULL DEFAULT '',
+        reviewed_at TEXT NOT NULL DEFAULT '',
+        review_note TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_plot_expenses_plot_period ON plot_expenses(agency_id, plot_id, billing_period)`,
+      `CREATE INDEX IF NOT EXISTS idx_plot_expenses_status ON plot_expenses(agency_id, status)`,
+      `CREATE TABLE IF NOT EXISTS payer_aliases (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        payer_phone_or_name TEXT NOT NULL,
+        alias_type TEXT NOT NULL DEFAULT 'phone',
+        payer_label TEXT NOT NULL DEFAULT '',
+        unit_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        verified BOOLEAN NOT NULL DEFAULT TRUE,
+        verified_by_name TEXT NOT NULL DEFAULT '',
+        source_event_id TEXT NOT NULL DEFAULT '',
+        use_count INTEGER NOT NULL DEFAULT 0,
+        last_used_at TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_payer_alias_unit ON payer_aliases(agency_id, payer_phone_or_name, unit_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_payer_alias_unit ON payer_aliases(unit_id)`,
+      `CREATE TABLE IF NOT EXISTS move_out_settlements (
+        id TEXT PRIMARY KEY,
+        reference TEXT NOT NULL,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        plot_id TEXT NOT NULL REFERENCES plots(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        tenant_name TEXT NOT NULL DEFAULT '',
+        unit_number TEXT NOT NULL DEFAULT '',
+        move_out_date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        deposit_held NUMERIC(12,2) NOT NULL DEFAULT 0,
+        rent_arrears NUMERIC(12,2) NOT NULL DEFAULT 0,
+        unpaid_water NUMERIC(12,2) NOT NULL DEFAULT 0,
+        unpaid_power NUMERIC(12,2) NOT NULL DEFAULT 0,
+        cleaning_charge NUMERIC(12,2) NOT NULL DEFAULT 0,
+        damage_charge NUMERIC(12,2) NOT NULL DEFAULT 0,
+        charge_notes TEXT NOT NULL DEFAULT '',
+        net_refund NUMERIC(12,2) NOT NULL DEFAULT 0,
+        refund_mpesa_code TEXT NOT NULL DEFAULT '',
+        refund_date TEXT NOT NULL DEFAULT '',
+        tenant_signature_name TEXT NOT NULL DEFAULT '',
+        tenant_signature_data TEXT NOT NULL DEFAULT '',
+        tenant_signed_at TEXT NOT NULL DEFAULT '',
+        staff_signature_name TEXT NOT NULL DEFAULT '',
+        staff_signature_data TEXT NOT NULL DEFAULT '',
+        staff_signed_at TEXT NOT NULL DEFAULT '',
+        started_by_name TEXT NOT NULL DEFAULT '',
+        completed_by_name TEXT NOT NULL DEFAULT '',
+        completed_at TEXT NOT NULL DEFAULT '',
+        vacant_unit_id TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_move_out_live_tenant ON move_out_settlements(tenant_id) WHERE status <> 'cancelled'`,
+      `CREATE INDEX IF NOT EXISTS idx_move_out_agency_status ON move_out_settlements(agency_id, status)`,
+      `CREATE TABLE IF NOT EXISTS rent_ladder_events (
+        id TEXT PRIMARY KEY,
+        agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        billing_period TEXT NOT NULL,
+        step TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'sending',
+        detail TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_rent_ladder_step ON rent_ladder_events(agency_id, tenant_id, billing_period, step)`,
+    ];
+    for (const statement of v2Ddl) await client.query(statement);
 
     // Record which bootstrap build completed. Never fatal: the marker is a
     // diagnostic, not a functional dependency.

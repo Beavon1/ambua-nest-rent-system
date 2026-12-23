@@ -32,7 +32,6 @@ export const dynamic = "force-dynamic";
 
 const reviewSchema = z.object({
   action: z.enum(["approve", "reject"]),
-  reviewedBy: z.string().trim().max(120).optional().default("Admin / Agent"),
   rejectionReason: z.string().trim().max(500).optional().default(""),
 });
 
@@ -56,6 +55,7 @@ export async function PATCH(
       return forbiddenResponse("Forbidden: field agents cannot approve or reject M-Pesa submissions.");
     }
 
+    const reviewerName = actor.actorName || "Agency Admin";
     const writeDenied = await requireWriteAccess(actor);
     if (writeDenied) return writeDenied;
     const parsed = reviewSchema.safeParse(body);
@@ -104,7 +104,7 @@ export async function PATCH(
           .update(mpesaSubmissions)
           .set({
             status: "rejected",
-            reviewedBy: parsed.data.reviewedBy,
+            reviewedBy: reviewerName,
             reviewedAt: now.toISOString(),
             rejectionReason:
               sanitizeMultilineText(parsed.data.rejectionReason, 500) ||
@@ -116,7 +116,7 @@ export async function PATCH(
         await settleSubmissionEvent({
           submissionId: sub.id,
           status: "rejected",
-          reviewedBy: parsed.data.reviewedBy,
+          reviewedBy: reviewerName,
           note: updated.rejectionReason,
         });
 
@@ -211,7 +211,7 @@ export async function PATCH(
         .update(mpesaSubmissions)
         .set({
           status: "approved",
-          reviewedBy: parsed.data.reviewedBy,
+          reviewedBy: reviewerName,
           reviewedAt: now.toISOString(),
           paymentId,
         })
@@ -222,7 +222,7 @@ export async function PATCH(
         submissionId: sub.id,
         status: "matched",
         paymentId,
-        reviewedBy: parsed.data.reviewedBy,
+        reviewedBy: reviewerName,
         note: "Approved by admin",
       });
 
@@ -256,7 +256,7 @@ export async function PATCH(
         paymentId,
         mode: "auto",
         actorRole: "admin",
-        actorName: parsed.data.reviewedBy || "Admin Approval",
+        actorName: reviewerName,
       }).catch(() => null);
 
       const [finalPayment] = await db

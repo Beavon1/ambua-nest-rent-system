@@ -81,7 +81,7 @@ export function AgencyLoginForm() {
       <button
         type="submit"
         disabled={busy}
-        className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-sm font-extrabold text-white transition hover:bg-[#053c2e] disabled:opacity-60"
+        className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-sm font-extrabold text-white transition hover:bg-forest-deep disabled:opacity-60"
       >
         {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}
         Sign in
@@ -90,13 +90,13 @@ export function AgencyLoginForm() {
       <div className="mt-3 space-y-1 text-center text-[11px] text-slate-500">
         <p>
           New here?{" "}
-          <Link href="/onboarding" className="font-bold text-[#064E3B] underline">
+          <Link href="/onboarding" className="font-bold text-forest underline">
             Start a 30-day free trial
           </Link>
         </p>
         <p>
           Portal codes and links?{" "}
-          <Link href="/login" className="font-bold text-[#064E3B] underline">
+          <Link href="/login" className="font-bold text-forest underline">
             Use the portal sign-in
           </Link>
         </p>

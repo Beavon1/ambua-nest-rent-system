@@ -148,23 +148,23 @@ export async function POST(request: NextRequest) {
     const paymentMode =
       parsed.data.paymentMode ??
       (receivingMode ? paymentModeForRail(receivingMode) : "mpesa_send_money");
+    const { chargeType: sentType, amount: sentAmount } = parsed.data;
+    const anyPart =
+      parsed.data.waterAmount ||
+      parsed.data.powerAmount ||
+      parsed.data.penaltyAmount ||
+      parsed.data.depositAmount;
+    // One charge type and no breakdown: the whole amount is that charge.
+    const whole = (type: typeof sentType) =>
+      !anyPart && !parsed.data.rentAmount && sentType === type ? sentAmount : 0;
     const split = {
       rent:
         parsed.data.rentAmount ??
-        (!parsed.data.waterAmount &&
-        !parsed.data.powerAmount &&
-        !parsed.data.penaltyAmount &&
-        !parsed.data.depositAmount &&
-        parsed.data.chargeType !== "deposit" &&
-        parsed.data.chargeType !== "other"
-          ? parsed.data.amount
-          : 0),
-      water: parsed.data.waterAmount ?? 0,
-      power: parsed.data.powerAmount ?? 0,
-      penalty: parsed.data.penaltyAmount ?? 0,
-      deposit:
-        parsed.data.depositAmount ??
-        (parsed.data.chargeType === "deposit" ? parsed.data.amount : 0),
+        (!anyPart && (!sentType || sentType === "rent" || sentType === "mixed") ? sentAmount : 0),
+      water: parsed.data.waterAmount || whole("water"),
+      power: parsed.data.powerAmount || whole("power"),
+      penalty: parsed.data.penaltyAmount || whole("penalty"),
+      deposit: parsed.data.depositAmount || whole("deposit"),
     };
     const splitTotal =
       Math.round(

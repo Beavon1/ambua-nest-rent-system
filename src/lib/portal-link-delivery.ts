@@ -18,9 +18,9 @@ import {
   TENANT_PERMISSIONS,
   newPortalToken,
   portalLinkUrl,
-  tenantWelcomeMessage,
 } from "./portal-links";
 import { sendWindowedWhatsApp } from "./whatsapp-delivery";
+import { PORTAL_WELCOME_COPY, fillTemplate } from "./whatsapp-template-copy";
 
 export type PortalLinkRow = typeof portalAccessLinks.$inferSelect;
 type TenantRow = typeof tenants.$inferSelect;
@@ -120,7 +120,6 @@ export async function deliverTenantPortalLink(input: {
       link: portalAccessLinks,
       tenant: tenants,
       plotName: plots.name,
-      agencyName: agencies.name,
       currency: agencies.currency,
     })
     .from(portalAccessLinks)
@@ -200,14 +199,8 @@ export async function deliverTenantPortalLink(input: {
   }
 
   const rent = formatKES(Number(tenant.monthlyRent) || 0, row.currency || "KES");
-  const body = tenantWelcomeMessage({
-    tenantName: tenant.fullName,
-    agencyName: row.agencyName,
-    plotName: row.plotName,
-    unitNumber: tenant.unitNumber,
-    monthlyRent: rent,
-    url: result.url,
-  });
+  const parameters = [tenant.fullName, row.plotName, tenant.unitNumber, rent, result.url];
+  const body = fillTemplate(PORTAL_WELCOME_COPY, parameters);
   result.manualLink = `https://wa.me/${phone}?text=${encodeURIComponent(body)}`;
 
   let channel = "";
@@ -220,7 +213,7 @@ export async function deliverTenantPortalLink(input: {
       template: {
         name: tenantWelcomeTemplateName(),
         language: "en",
-        parameters: [tenant.fullName, row.plotName, tenant.unitNumber, rent, result.url],
+        parameters,
       },
       relatedType: "portal_link",
       relatedId: link.id,

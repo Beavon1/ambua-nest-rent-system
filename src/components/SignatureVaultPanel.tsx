@@ -375,7 +375,7 @@ export function SignatureVaultPanel({
                     <div className="flex items-center gap-2">
                       <input
                         type="color"
-                        value={/^#[0-9a-fA-F]{6}$/.test(stamp.color) ? stamp.color : "#064E3B"}
+                        value={/^#[0-9a-fA-F]{6}$/.test(stamp.color) ? stamp.color : "#0F3D2E"}
                         disabled={readOnly}
                         onChange={(event) => patchStamp({ color: event.target.value.toUpperCase() })}
                         className="h-8 w-12 cursor-pointer rounded border border-slate-300"
@@ -439,7 +439,7 @@ export function SignatureVaultPanel({
                 />
               ) : signature.typedSignature ? (
                 <span
-                  className="text-xl italic text-[#064E3B]"
+                  className="text-xl italic text-forest"
                   style={{
                     fontFamily:
                       '"Brush Script MT", "Segoe Script", "Snell Roundhand", "Apple Chancery", Georgia, serif',

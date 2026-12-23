@@ -210,7 +210,7 @@ function TenantMessagingModalInner({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#064E3B] text-white">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-forest text-white">
               <MessageSquare className="h-5 w-5" />
             </div>
             <div>

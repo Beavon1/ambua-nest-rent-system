@@ -58,7 +58,7 @@ export default async function WorkspacePortalPage({
     >
       <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="mb-3 flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 text-[#064E3B]">
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 text-forest">
             <Layers className="h-4 w-4" />
           </span>
           <div>
@@ -82,10 +82,10 @@ export default async function WorkspacePortalPage({
       <div className="grid gap-3 sm:grid-cols-2">
         <Link
           href="/portal/landlord"
-          className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-[#064E3B]"
+          className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-forest"
         >
           <p className="flex items-center gap-2 text-xs font-extrabold text-slate-900">
-            <Building2 className="h-4 w-4 text-[#064E3B]" /> Landlord portal
+            <Building2 className="h-4 w-4 text-forest" /> Landlord portal
           </p>
           <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
             Portfolio collections, commission, remitted statements and lease
@@ -94,10 +94,10 @@ export default async function WorkspacePortalPage({
         </Link>
         <Link
           href="/portal/caretaker"
-          className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-[#064E3B]"
+          className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-forest"
         >
           <p className="flex items-center gap-2 text-xs font-extrabold text-slate-900">
-            <ShieldCheck className="h-4 w-4 text-[#064E3B]" /> Caretaker portal
+            <ShieldCheck className="h-4 w-4 text-forest" /> Caretaker portal
           </p>
           <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
             Only the plots and rooms assigned to that caretaker — strict
@@ -106,10 +106,10 @@ export default async function WorkspacePortalPage({
         </Link>
         <Link
           href="/portal/tenant"
-          className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-[#064E3B]"
+          className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-forest"
         >
           <p className="flex items-center gap-2 text-xs font-extrabold text-slate-900">
-            <Building2 className="h-4 w-4 text-[#064E3B]" /> Tenant portal
+            <Building2 className="h-4 w-4 text-forest" /> Tenant portal
           </p>
           <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
             A single tenant&apos;s balance, stamped receipts, notices and lease
@@ -118,10 +118,10 @@ export default async function WorkspacePortalPage({
         </Link>
         <Link
           href="/portal"
-          className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-sm transition hover:border-[#064E3B]"
+          className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-sm transition hover:border-forest"
         >
           <p className="flex items-center gap-2 text-xs font-extrabold text-emerald-950">
-            <ShieldCheck className="h-4 w-4 text-[#064E3B]" /> Portals &amp;
+            <ShieldCheck className="h-4 w-4 text-forest" /> Portals &amp;
             access
           </p>
           <p className="mt-1 text-[11px] leading-relaxed text-emerald-800">

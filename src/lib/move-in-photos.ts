@@ -1,5 +1,6 @@
 /**
- * Move-in condition photos, including the ones added after signing.
+ * Move-in and move-out condition photos, including move-in photos added after
+ * signing.
  *
  * A signed agreement, its signature and the photos locked with it are never
  * touched: late photos are *appended* as new rows, stamped with who added them
@@ -14,6 +15,12 @@ import type { SubmissionPhoto } from "./submission-meta";
 
 export const PHOTO_CONDITIONS = ["good", "fair", "wear", "damage", "missing"] as const;
 export type PhotoCondition = (typeof PHOTO_CONDITIONS)[number];
+
+export class MoveOutLockedError extends Error {
+  constructor() {
+    super("The move-out inspection is signed and locked. No more photos can be added.");
+  }
+}
 
 export interface AppendedPhotos {
   inspectionId: string;
@@ -31,8 +38,12 @@ export async function appendMoveInPhotos(input: {
   notes: string;
   uploadedByRole: "admin" | "caretaker";
   uploadedByName: string;
+  /** Defaults to `move_in`. */
+  phase?: "move_in" | "move_out";
+  /** Set by offline uploads: sending the same photos again adds nothing. */
+  clientRef?: string;
 }): Promise<AppendedPhotos> {
-  const { tenant, plot } = input;
+  const { tenant, plot, phase = "move_in" } = input;
   return db.transaction(async (tx) => {
     // Serialises with a second upload, so one inspection record is created.
     await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenant.id)).for("update");
@@ -71,20 +82,31 @@ export async function appendMoveInPhotos(input: {
         .where(eq(houseInspections.id, inspection.id));
     }
 
-    const postSigning = Boolean(
-      inspection.moveInLocked ||
-        agreement?.isLocked ||
-        agreement?.workflowStage === "executed" ||
-        agreement?.signedAt
-    );
-    const rows = input.photos.map((photo) => ({
-      id: `iph-${crypto.randomUUID().slice(0, 12)}`,
+    if (phase === "move_out" && inspection.moveOutLocked) throw new MoveOutLockedError();
+    const postSigning =
+      phase === "move_in" &&
+      Boolean(
+        inspection.moveInLocked ||
+          agreement?.isLocked ||
+          agreement?.workflowStage === "executed" ||
+          agreement?.signedAt
+      );
+    const rows = input.photos.map((photo, index) => ({
+      id: `iph-${
+        input.clientRef
+          ? crypto
+              .createHash("sha256")
+              .update(`${tenant.id}|${input.clientRef}|${index}`)
+              .digest("hex")
+              .slice(0, 24)
+          : crypto.randomUUID().slice(0, 12)
+      }`,
       inspectionId: inspection.id,
       agencyId: plot.agencyId,
       plotId: plot.id,
       tenantId: tenant.id,
       agreementId: agreement?.id ?? inspection.agreementId,
-      phase: "move_in",
+      phase,
       areaLabel: input.areaLabel,
       photoUrl: photo.dataUrl,
       fileName: photo.name ?? "",
@@ -98,7 +120,7 @@ export async function appendMoveInPhotos(input: {
       capturedAt: getTodayISO(),
       createdAt: now,
     }));
-    await tx.insert(inspectionPhotos).values(rows);
+    await tx.insert(inspectionPhotos).values(rows).onConflictDoNothing();
     return {
       inspectionId: inspection.id,
       photoIds: rows.map((row) => row.id),

@@ -149,7 +149,7 @@ export function PortalConditionPhotos({
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
       <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-        <Camera className="h-4 w-4 text-[#064E3B]" /> Move-in condition photos
+        <Camera className="h-4 w-4 text-forest" /> Move-in condition photos
       </h2>
 
       {role === "caretaker" && (
@@ -183,7 +183,7 @@ export function PortalConditionPhotos({
             type="button"
             disabled={!target || busy}
             onClick={() => inputRef.current?.click()}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
           >
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
             Add photos
@@ -276,7 +276,7 @@ export function PortalConditionPhotos({
                       onClick={() =>
                         void post({ action: "acknowledge" }, "Thank you. Your confirmation is saved.", "")
                       }
-                      className="mt-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+                      className="mt-2 rounded-xl bg-forest px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
                     >
                       I have seen these photos
                     </button>

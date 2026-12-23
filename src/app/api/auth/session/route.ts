@@ -5,6 +5,7 @@ import { agencies } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import {
   describeScope,
+  isSharedCodeSession,
   readSessionTokenFromRequest,
   resolveSessionToken,
   revokeSessionByToken,
@@ -47,6 +48,7 @@ export async function GET(request: NextRequest) {
       tenantId: session.tenantId,
       scopeLabel: describeScope(session),
       expiresAt: session.expiresAt.toISOString(),
+      sharedCode: isSharedCodeSession(session),
     };
 
     return Response.json(

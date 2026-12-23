@@ -369,7 +369,7 @@ export function EvictionNoticesTab({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-              <Gavel className="h-4 w-4 text-[#064E3B]" />
+              <Gavel className="h-4 w-4 text-forest" />
               Notice to Vacate / Breach Notice
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
@@ -496,7 +496,7 @@ export function EvictionNoticesTab({
                     }}
                     className={`rounded-full border px-3 py-1.5 text-[11px] font-bold transition ${
                       noticeDays === preset.days
-                        ? "border-[#064E3B] bg-[#064E3B] text-white"
+                        ? "border-forest bg-forest text-white"
                         : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                     }`}
                   >
@@ -612,7 +612,7 @@ export function EvictionNoticesTab({
                 type="button"
                 onClick={() => void issueNotice("whatsapp")}
                 disabled={!tenant || working !== null || !tenant?.phone}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#064E3B] px-3 py-2 text-[11px] font-bold text-white hover:bg-[#047857] disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-forest px-3 py-2 text-[11px] font-bold text-white hover:bg-collected disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {working === "whatsapp" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />

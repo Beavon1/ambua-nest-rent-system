@@ -553,7 +553,15 @@ export function AmbuaDashboard({
     [workspace, selectedPlotId]
   );
   const ledgerUnits = useMemo(() => currentUnits(plotTenants), [plotTenants]);
-  const kpis = useMemo(() => ledgerKpis(ledgerUnits, plotTenants), [ledgerUnits, plotTenants]);
+  const kpis = useMemo(
+    () =>
+      ledgerKpis(
+        ledgerUnits,
+        plotTenants,
+        (workspace?.plots ?? []).filter((p) => selectedPlotId === "all" || p.id === selectedPlotId)
+      ),
+    [ledgerUnits, plotTenants, workspace, selectedPlotId]
+  );
 
   // Filtered tenant ledger rows (already naturally sorted per plot!)
   const filteredTenants = useMemo(() => {
@@ -2813,9 +2821,8 @@ export function AmbuaDashboard({
                                         : "text-emerald-700"
                                     }`}
                                   >
-                                    {formatKES(
-                                      Math.max(0, tenant.balanceForPeriod)
-                                    )}
+                                    {tenant.balanceForPeriod < 0 ? "CR " : ""}
+                                    {formatKES(Math.abs(tenant.balanceForPeriod))}
                                   </p>
                                 </div>
                               </div>
@@ -3594,7 +3601,36 @@ export function AmbuaDashboard({
                         </div>
                       </div>
 
-                      <div className="overflow-x-auto">
+                      <ul className="divide-y divide-hairline md:hidden">
+                        {workspace.tenants.map((t) => (
+                          <li key={t.id} className="flex items-center gap-2 pr-3">
+                            <button
+                              type="button"
+                              onClick={() => setDrawerTenantId(t.id)}
+                              className="flex min-h-16 min-w-0 flex-1 items-center gap-3 px-4 py-2.5 text-left"
+                            >
+                              <span className="num w-11 shrink-0 font-bold text-forest">{t.unitNumber}</span>
+                              <span className="min-w-0">
+                                <span className="block font-semibold text-slate-900">{t.fullName}</span>
+                                <span className="block text-sm text-slate-600">
+                                  {formatPlotName(t.plotName)}
+                                  {t.status === "active" ? "" : `, ${t.status}`}
+                                </span>
+                              </span>
+                            </button>
+                            {t.phone && (
+                              <a
+                                href={`tel:${t.phone.replace(/\s+/g, "")}`}
+                                aria-label={`Call ${t.fullName}`}
+                                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-hairline-strong text-forest"
+                              >
+                                <Phone className="h-4 w-4" />
+                              </a>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="hidden overflow-x-auto md:block">
                         <table className="w-full text-left text-xs">
                           <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold tracking-wide text-slate-500 uppercase">
                             <tr>
@@ -3679,7 +3715,7 @@ export function AmbuaDashboard({
                                     </span>
                                   </td>
                                   <td className="px-5 py-3 text-right">
-                                    <div className="inline-flex items-center gap-1.5">
+                                    <div className="flex flex-wrap items-center justify-end gap-1.5">
                                       <WaterBillButton
                                         tenant={{
                                           id: t.id,

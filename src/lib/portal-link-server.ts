@@ -622,9 +622,14 @@ export async function buildPortalPayload(
   }
 
   const portalPlots: PortalPlotSummary[] = plotRows.map((plot) => {
-    const plotTenants = tenantByPlot.get(plot.id) ?? [];
-    const activeTenants = plotTenants.filter((tenant) => tenant.status === "active");
     const isTenantView = role === "tenant";
+    // Former tenants stay on the agency's books, not on staff and landlord lists.
+    const plotTenants = (tenantByPlot.get(plot.id) ?? []).filter(
+      (tenant) => isTenantView || tenant.status !== "vacated"
+    );
+    const activeTenants = plotTenants.filter(
+      (tenant) => tenant.status === "active" || tenant.status === "notice"
+    );
     const totalUnits = isTenantView
       ? plotTenants.length
       : Math.max(toNumber(plot.totalUnits), activeTenants.length);

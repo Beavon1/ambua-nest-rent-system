@@ -17,7 +17,7 @@ export function ThermalPrintButton({ targetId }: { targetId: string }) {
       const slip = document.getElementById(targetId);
       if (!slip) return;
       const height = Math.ceil(slip.scrollHeight / PX_PER_MM) + 8;
-      style.current ??= document.head.appendChild(document.createElement("style"));
+      style.current ??= document.body.appendChild(document.createElement("style"));
       style.current.textContent = `@media print { @page { size: 80mm ${Math.max(80, height)}mm; margin: 2mm; } }`;
     };
     fit();

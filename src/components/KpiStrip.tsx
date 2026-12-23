@@ -37,13 +37,13 @@ export function KpiStrip({
   const collectedPct = percent(kpis.collected, kpis.expected);
   const units = kpis.occupied + kpis.vacant;
   const occupancy = percent(kpis.occupied, units);
-  const tile = "min-w-0 bg-card p-4 text-left sm:p-5";
+  const tile = "flex min-w-0 flex-col items-stretch bg-card p-3.5 text-left sm:p-5";
   const title = "text-sm font-medium text-slate-600";
-  const figure = "num mt-1 text-xl font-bold tracking-tight sm:text-2xl";
+  const figure = "num mt-1 text-lg font-bold tracking-tight sm:text-2xl";
   return (
     <section
       aria-label="Key figures"
-      className="grid grid-cols-1 gap-px overflow-hidden rounded-2xl border border-hairline bg-hairline shadow-card min-[480px]:grid-cols-2 xl:grid-cols-4"
+      className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-hairline bg-hairline shadow-card xl:grid-cols-4"
     >
       <div className={tile}>
         <p className={title}>Collected, {formatPeriodLabel(period)}</p>
@@ -73,6 +73,7 @@ export function KpiStrip({
         <Bar value={occupancy} label="Occupied units" />
         <p className="num mt-2 text-sm text-slate-600">
           {kpis.occupied} occupied, {kpis.vacant} vacant
+          {kpis.unlistedVacant > 0 ? ` (${kpis.unlistedVacant} not on the ledger yet)` : ""}
         </p>
       </button>
     </section>

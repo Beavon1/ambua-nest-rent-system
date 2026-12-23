@@ -44,6 +44,9 @@ dedup in `src/lib/mpesa-reconcile.ts` keeps working.
 `uq_tenants_plot_unit_live` (one live record per plot and unit) on the same
 terms: skipped while duplicates exist.
 
+`drizzle/0013` adds plot expenses, payer aliases, move-out settlements and the reminder
+ladder, plus payout day, water rate, service fee and payment plan columns. All additive.
+
 ## Sprint 3 schema mapping
 
 The sprint 3 specification is written in terms of `properties` and `units`. This

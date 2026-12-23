@@ -8,7 +8,8 @@ import QRCode from "qrcode";
 import { db } from "@/db";
 import { agencies, payments, plots, tenants } from "@/db/schema";
 import { ThermalPrintButton } from "@/components/ThermalPrintButton";
-import { formatKES, formatPeriodLabel, getCurrentPeriod } from "@/lib/format";
+import { formatKES, formatPeriodLabel, formatShortDate, getCurrentPeriod } from "@/lib/format";
+import { decodeTransactionMeta } from "@/lib/mpesa-parse";
 import { payToLabel } from "@/lib/pay-to";
 import { chargeLabel, isVoidedPayment, roundMoney } from "@/lib/payment-allocation";
 import { agencyPublicPhone } from "@/lib/platform-contact";
@@ -46,7 +47,7 @@ const SLIP_CSS = `
   #${SLIP_ID} .line > .amount { white-space: nowrap; overflow-wrap: normal; }
   #${SLIP_ID} svg { width: 34mm; height: 34mm; display: block; margin: 0 auto; }
   @media print {
-    @page { size: 80mm 200mm; size: 80mm auto; margin: 2mm; }
+    @page { size: 80mm auto; margin: 2mm; }
     html, body { background: #fff !important; }
     #${SLIP_ID} { padding: 0; }
   }
@@ -137,9 +138,11 @@ export default async function ThermalReceiptPage({
     : "";
 
   const phone = agency.isPlatformOwner ? "0722712935" : agencyPublicPhone(agency.phone, false);
+  // Only a time read from the M-Pesa message: a date alone has no time to print.
+  const paidTime = decodeTransactionMeta(payment.stageReceiptJson).transactionTime;
   const facts: Array<[string, string]> = [
     ["Receipt no.", payment.verificationCode || payment.id.toUpperCase()],
-    ["Paid on", formatEAT(payment.paymentDate)],
+    ["Paid on", [formatShortDate(payment.paymentDate), paidTime].filter(Boolean).join(", ")],
     ["Plot", plot?.name ?? "-"],
     ["Unit", tenant?.unitNumber ?? "-"],
     ["Tenant", tenant?.fullName ?? "-"],

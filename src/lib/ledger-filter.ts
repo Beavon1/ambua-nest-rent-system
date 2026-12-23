@@ -55,12 +55,23 @@ export interface LedgerKpis {
   unpaidUnits: number;
   depositsHeld: number;
   occupied: number;
+  /** Units on the plot record without a tenant, listed on the ledger or not. */
   vacant: number;
+  /** Vacant units that nobody has added to the ledger yet. */
+  unlistedVacant: number;
 }
 
 /** `rows` are the current units; `allRows` also counts money from former tenants. */
-export function ledgerKpis(rows: TenantLedgerItem[], allRows: TenantLedgerItem[]): LedgerKpis {
+export function ledgerKpis(
+  rows: TenantLedgerItem[],
+  allRows: TenantLedgerItem[],
+  plots: Array<{ id: string; totalUnits: number }>
+): LedgerKpis {
   const tenants = rows.filter(occupied);
+  const unlistedVacant = plots.reduce(
+    (total, plot) => total + Math.max(0, plot.totalUnits - rows.filter((row) => row.plotId === plot.id).length),
+    0
+  );
   const unpaid = tenants.filter((row) => row.balanceForPeriod > 0);
   const sum = (list: TenantLedgerItem[], value: (row: TenantLedgerItem) => number) =>
     list.reduce((total, row) => total + value(row), 0);
@@ -71,6 +82,7 @@ export function ledgerKpis(rows: TenantLedgerItem[], allRows: TenantLedgerItem[]
     unpaidUnits: unpaid.length,
     depositsHeld: sum(tenants, (row) => row.depositOnFile),
     occupied: tenants.length,
-    vacant: rows.length - tenants.length,
+    vacant: rows.length - tenants.length + unlistedVacant,
+    unlistedVacant,
   };
 }

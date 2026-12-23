@@ -95,10 +95,6 @@ export function MpesaPasteCard({
           tenantId,
           rawMessage: rawMessage.trim(),
           submittedByRole: role,
-          submittedByName:
-            role === "caretaker"
-              ? selectedTen?.caretakerName || "Caretaker"
-              : "Admin / Agent",
           overrideAmount: overrideAmount ? Number(overrideAmount) : undefined,
           overrideCode: overrideCode.trim() || undefined,
           billingPeriod,
@@ -148,7 +144,7 @@ export function MpesaPasteCard({
       const res = await fetch(`/api/mpesa/${encodeURIComponent(subId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, reviewedBy: "Admin / Agent" }),
+        body: JSON.stringify({ action }),
       });
       const json = await res.json();
       if (!res.ok) {

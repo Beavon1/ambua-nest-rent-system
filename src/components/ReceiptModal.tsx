@@ -123,12 +123,6 @@ function ReceiptModalInner({
   );
   const [sendingWa, setSendingWa] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
-  /**
-   * Print format. `a4` is the full branded receipt; `thermal` is the 80mm
-   * counter-roll layout (monochrome, no fills, dashed rules) for the receipt
-   * printer next to the till.
-   */
-  const [printFormat, setPrintFormat] = useState<"a4" | "thermal">("a4");
 
   useEffect(() => {
     const cleanup = () => document.body.classList.remove("printing-document");
@@ -252,8 +246,6 @@ ${agency.receiptThankYouNote}
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             mode: "cloud",
-            actorRole: "admin",
-            actorName: agency.agentSignatureName || "Managing Agent",
           }),
         }
       );
@@ -305,8 +297,6 @@ ${agency.receiptThankYouNote}
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             mode: "manual_sent",
-            actorRole: "admin",
-            actorName: agency.agentSignatureName || "Managing Agent",
           }),
         }
       );
@@ -480,34 +470,15 @@ ${agency.receiptThankYouNote}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Receipt format: full A4 document or 80mm thermal roll */}
-            <div
-              className="inline-flex items-center rounded-full border border-hairline bg-group p-0.5 text-[11px] font-bold"
-              role="tablist"
-              aria-label="Receipt print format"
+            <a
+              href={`/print/thermal/${encodeURIComponent(payment.id)}`}
+              target="_blank"
+              rel="noopener"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-hairline-strong px-3 text-xs font-semibold text-forest hover:bg-group"
             >
-              {(
-                [
-                  { id: "a4" as const, label: "A4" },
-                  { id: "thermal" as const, label: "80mm thermal" },
-                ] as const
-              ).map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={printFormat === option.id}
-                  onClick={() => setPrintFormat(option.id)}
-                  className={`rounded-full px-2.5 py-1 transition ${
-                    printFormat === option.id
-                      ? "bg-forest text-white shadow-xs"
-                      : "text-slate-600 hover:text-slate-900"
-                  }`}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
+              <Printer className="h-3.5 w-3.5" />
+              80mm Thermal Receipt
+            </a>
 
             {tenant && onOpenThankYou && (
               <button
@@ -533,7 +504,7 @@ ${agency.receiptThankYouNote}
               className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3.5 py-2 text-xs font-bold text-white transition hover:bg-collected"
             >
               <Printer className="h-3.5 w-3.5" />
-              {printFormat === "thermal" ? "Print 80mm" : "Print / PDF"}
+              Print / PDF
             </button>
             <button
               type="button"
@@ -607,14 +578,12 @@ ${agency.receiptThankYouNote}
 
         {/* Printable Receipt Body */}
         <div
-          className={`printable-sheet relative overflow-hidden bg-white p-6 sm:p-8 ${
-            printFormat === "thermal" ? "thermal-receipt" : ""
-          }`}
+          className="printable-sheet relative overflow-hidden bg-white p-6 sm:p-8"
         >
           {/* Centered Subtle Background Agency Logo Watermark (8% opacity, print-safe) */}
           <div
             aria-hidden="true"
-            className="thermal-hide pointer-events-none absolute inset-0 z-0 flex items-center justify-center select-none"
+            className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center select-none"
           >
             {logoSrc ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -631,7 +600,7 @@ ${agency.receiptThankYouNote}
           </div>
 
           {stampPos === "center-watermark" && (
-            <div className="thermal-hide pointer-events-none absolute inset-0 z-10 flex items-center justify-center opacity-35">
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center opacity-35">
               <OfficialStamp
                 config={agency}
                 dateText={formatShortDate(payment.paymentDate)}
@@ -642,7 +611,7 @@ ${agency.receiptThankYouNote}
           {/* Header */}
           <div className="relative z-20 flex flex-col justify-between gap-4 border-b-2 border-forest pb-5 sm:flex-row sm:items-start">
             <div className="flex items-center gap-3.5">
-              <span className="thermal-hide">
+              <span>
                 <BrandLogo agency={agency} baseSizePx={52} />
               </span>
               <div>

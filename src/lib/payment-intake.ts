@@ -29,7 +29,7 @@ import { parseMpesaMessage } from "./mpesa";
 import { normalizeKenyanPhone, phoneVariants, samePhone } from "./phone";
 import { writeAuditLog } from "./audit";
 import { ingestMpesaConfirmation } from "./mpesa-reconcile";
-import { aliasMap, payerAliasKey } from "./payer-aliases";
+import { aliasMap, payerAliasKey, recordAliasUse } from "./payer-aliases";
 import type { PaymentMode } from "./payment-rails";
 import { stampApprovedPayment } from "./receipt-signing";
 
@@ -311,7 +311,8 @@ export function classifyIntakeRow(input: {
         `Amount ${formatKES(parsed.amount)} is more than 3× the unit rent (${formatKES(rent)})`
       );
     }
-    if (parsed.amount < rent * 0.2) {
+    // A payer staff have verified may pay in small parts.
+    if (parsed.amount < rent * 0.2 && match.strategy !== "payer_alias") {
       reasons.push(
         `Amount ${formatKES(parsed.amount)} is far below the unit rent (${formatKES(rent)}) — confirm it is a part-payment`
       );
@@ -627,6 +628,8 @@ export async function postIntakeRows(input: {
       rentAmount: Number(row.amount) || 0,
       intakeRowId: row.id,
       approvalStatus: "approved",
+      createdByName: input.actorName,
+      approvedByName: input.actorName,
       createdAt: now,
       updatedAt: now,
     });
@@ -639,6 +642,29 @@ export async function postIntakeRows(input: {
     }).catch(() => null);
 
     paymentIds.push(paymentId);
+    if (row.matchStrategy === "payer_alias") {
+      await recordAliasUse(input.agencyId, row, row.matchedTenantId);
+    }
+    // The same confirmation may also be waiting in the suspense queue.
+    if (row.mpesaCode) {
+      await db
+        .update(mpesaIngestionEvents)
+        .set({
+          status: "matched",
+          paymentId,
+          tenantId: row.matchedTenantId,
+          plotId: row.matchedPlotId,
+          reviewedBy: input.actorName,
+          reviewedAt: now.toISOString(),
+        })
+        .where(
+          and(
+            eq(mpesaIngestionEvents.agencyId, input.agencyId),
+            eq(mpesaIngestionEvents.mpesaReceiptNumber, row.mpesaCode),
+            eq(mpesaIngestionEvents.status, "needs_review")
+          )
+        );
+    }
     await db
       .update(paymentIntakeRows)
       .set({ paymentId, ledgerAmount: Number(row.amount) || 0, reviewedByName: input.actorName, updatedAt: now })

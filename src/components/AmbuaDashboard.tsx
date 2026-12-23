@@ -1674,7 +1674,7 @@ export function AmbuaDashboard({
                   {viewRole === "caretaker"
                     ? "Natural room view, M-Pesa paste to Admin approval, 30-day notice dispatch & Step 1 lease approval (no payout exposure)."
                     : viewRole === "landlord"
-                    ? "Portfolio collections, 5% commission, bank message cross-checking, landlord lease stamping & remitted statements."
+                    ? "Portfolio collections, commission, bank message cross-checking, landlord lease stamping & remitted statements."
                     : "Tenant balance, watermarked stamped receipts, 30-day notice submission & online/offline lease signing."}
                 </p>
               </div>
@@ -2905,10 +2905,10 @@ export function AmbuaDashboard({
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <h2 className="text-xl font-extrabold tracking-tight text-slate-900">
-                          Managed Plots & Stamped Landlord Statements
+                          Plots and landlords
                         </h2>
                         <p className="text-xs text-slate-500">
-                          Monitor occupancy, 5% commission, caretakers, and
+                          Monitor occupancy, commission, caretakers, and
                           print stamped statements for{" "}
                           <strong>{formatPeriodLabel(billingPeriod)}</strong>
                         </p>

@@ -38,7 +38,6 @@ const submitMpesaSchema = z.object({
   tenantId: z.string().trim().min(1, "Please select the tenant for this M-Pesa message"),
   rawMessage: z.string().trim().min(8, "Please paste a valid M-Pesa confirmation message").max(3000),
   submittedByRole: z.enum(["admin", "caretaker"]).default("admin"),
-  submittedByName: z.string().trim().max(160).optional().default(""),
   overrideAmount: z.coerce.number().positive().optional(),
   overrideCode: z.string().trim().max(40).optional(),
   overrideDate: z.string().trim().optional(),
@@ -356,7 +355,7 @@ export async function POST(request: NextRequest) {
             parsedDate: paymentDate,
             billingPeriod,
             status: "approved",
-            reviewedBy: "Admin (Direct Post)",
+            reviewedBy: actor.actorName || "Agency Admin",
             reviewedAt: now.toISOString(),
             paymentId,
             createdAt: now,
@@ -417,7 +416,7 @@ export async function POST(request: NextRequest) {
           tenantId: tenant.id,
           submittedByRole: "caretaker",
           submittedByName:
-            parsedInput.data.submittedByName ||
+            actor.actorName ||
             plot.caretakerName ||
             "Caretaker",
           rawMessage: parsedInput.data.rawMessage,

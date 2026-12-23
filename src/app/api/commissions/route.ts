@@ -24,7 +24,7 @@ export const dynamic = "force-dynamic";
 /**
  * GET /api/commissions?period=YYYY-MM
  *
- * The landlord commission ledger: 5%–6% commission, 11th-of-next-month
+ * The landlord commission ledger: agency commission, payout-day
  * settlement, PENDING / PAID / OVERDUE. Agency admins see every plot; a
  * landlord session or landlord portal link only sees its own properties.
  */

@@ -1,5 +1,5 @@
 /**
- * Landlord commission ledger (5%–6%, 11th-of-next-month settlement).
+ * Landlord commission ledger (settled on each plot's payout day).
  *
  * One row per plot for the billing period:
  *
@@ -13,8 +13,8 @@
  *
  * Status rules
  *   PAID     — a remittance row for this plot+period has a verified proof
- *   OVERDUE  — today (EAT) is past the 11th and nothing is verified
- *   PENDING  — the 11th has not arrived yet
+ *   OVERDUE  — today (EAT) is past the payout day and nothing is verified
+ *   PENDING  — the payout day has not arrived yet
  *
  * The commission proof paste (`recordCommissionProof`) stores the landlord's
  * M-Pesa proof verbatim, stamps the remittance with
@@ -143,10 +143,10 @@ export async function buildCommissionLedger(
   ]);
 
   const defaultRate = normaliseCommissionRate(agencyRow[0]?.defaultCommissionRate, 5);
-  const dueDate = commissionDueDate(period);
   const today = eatDateISO();
 
   const rows: CommissionLedgerRow[] = scoped.map((plot) => {
+    const dueDate = commissionDueDate(period, plot.payoutDay);
     const grossCollected = paymentRows
       .filter(
         (payment) =>
@@ -300,7 +300,7 @@ export async function recordCommissionProof(
   const netRemitted = row?.netRemitted ?? 0;
 
   const now = new Date().toISOString();
-  const dueDate = commissionDueDate(period);
+  const dueDate = commissionDueDate(period, plot.payoutDay);
 
   let [remittance] = await db
     .select()
@@ -390,7 +390,7 @@ export async function recordCommissionProof(
       `Commission (${row?.commissionRate ?? 5}%): ${formatKES(commissionAmount)}`,
       `Net payout: ${formatKES(netRemitted)}`,
       `Proof: ${mpesaCode} · ${formatKES(amount)}`,
-      `Settlement date: ${dueDate || "11th of next month"}`,
+      `Settlement date: ${dueDate || "payout day of next month"}`,
       "",
       `${COMMISSION_STAMP_LABEL}`,
     ].join("\n"),

@@ -50,7 +50,6 @@ const updateAgreementSchema = z.object({
   status: z.enum(["active", "expired", "terminated"]).optional(),
   terms: z.string().trim().max(12000).optional(),
   signedAt: z.string().trim().optional(),
-  actorName: z.string().trim().max(160).optional(),
   notes: z.string().trim().max(1000).optional(),
   landlordStampLabel: z.string().trim().max(120).optional(),
   tenantSignatureName: z.string().trim().max(160).optional(),
@@ -230,6 +229,8 @@ export async function PATCH(
       }
 
       const action = parsed.data.action;
+      // Names come from the login, never from the request body.
+      const signedInName = actor.actorName || "Agency Admin";
       const updatePatch: Record<string, unknown> = {
         updatedAt: now,
       };
@@ -243,7 +244,7 @@ export async function PATCH(
 
       if (action === "caretaker_approve") {
         const approver =
-          parsed.data.actorName || plot?.caretakerName || "Assigned Caretaker";
+          (actor.role === "caretaker" && actor.actorName) || plot?.caretakerName || "Assigned Caretaker";
         updatePatch.caretakerApprovedAt = today;
         updatePatch.caretakerApprovedBy = approver;
         updatePatch.caretakerNotes =
@@ -252,7 +253,7 @@ export async function PATCH(
         history.push({
           version: nextVersion,
           updatedAt: nowIso,
-          updatedBy: approver,
+          updatedBy: signedInName,
           note: `Caretaker approved tenancy agreement${parsed.data.notes ? `: ${parsed.data.notes}` : "."}`,
           monthlyRent: existing.monthlyRent,
           depositAmount: existing.depositAmount,
@@ -269,14 +270,13 @@ export async function PATCH(
             status: 400 as const,
           };
         }
-        const actor = parsed.data.actorName || "Agency agent";
         updatePatch.agentStampedAt = today;
-        updatePatch.agentStampedBy = actor;
+        updatePatch.agentStampedBy = signedInName;
         updatePatch.workflowStage = "pending_landlord";
         history.push({
           version: nextVersion,
           updatedAt: nowIso,
-          updatedBy: actor,
+          updatedBy: signedInName,
           note: "Agent applied the official agency stamp.",
           monthlyRent: existing.monthlyRent,
           depositAmount: existing.depositAmount,
@@ -294,7 +294,7 @@ export async function PATCH(
           };
         }
         const landlord =
-          parsed.data.actorName || plot?.landlordName || "Landlord";
+          (actor.role === "landlord" && actor.actorName) || plot?.landlordName || "Landlord";
         const label =
           parsed.data.landlordStampLabel || "LANDLORD APPROVED & STAMPED";
         updatePatch.landlordStampedAt = today;
@@ -304,7 +304,7 @@ export async function PATCH(
         history.push({
           version: nextVersion,
           updatedAt: nowIso,
-          updatedBy: landlord,
+          updatedBy: signedInName,
           note: `Landlord applied approved stamp (${label}). Ready for Tenant online/offline signing.`,
           monthlyRent: existing.monthlyRent,
           depositAmount: existing.depositAmount,
@@ -410,7 +410,7 @@ export async function PATCH(
         history.push({
           version: nextVersion,
           updatedAt: nowIso,
-          updatedBy: parsed.data.actorName || "Admin / Agent",
+          updatedBy: signedInName,
           note: "Updated draft tenancy agreement terms & figures.",
           monthlyRent: parsed.data.monthlyRent ?? existing.monthlyRent,
           depositAmount: parsed.data.depositAmount ?? existing.depositAmount,

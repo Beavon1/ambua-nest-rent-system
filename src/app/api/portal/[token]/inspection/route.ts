@@ -182,6 +182,17 @@ export async function POST(
       .limit(1);
 
     const isMoveIn = parsed.data.phase === "move_in";
+    if (existing && (isMoveIn ? existing.moveInLocked : existing.moveOutLocked)) {
+      return Response.json(
+        {
+          error: isMoveIn
+            ? "The move-in inspection is signed and locked. Add photos instead."
+            : "The move-out inspection is signed and locked.",
+          code: "INSPECTION_LOCKED",
+        },
+        { status: 409, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     const values = isMoveIn
       ? { moveInNotes: encoded, moveInSignedAt: now.toISOString(), moveInSignedBy: actorName, updatedAt: now }
       : { moveOutNotes: encoded, moveOutSignedAt: now.toISOString(), moveOutSignedBy: actorName, updatedAt: now };

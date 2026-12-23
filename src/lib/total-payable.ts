@@ -71,7 +71,7 @@ export function buildTotalPayable(input: {
     lines.push({ key: "credit", label: "Water credit", amount: -input.waterCredit });
   }
   if (input.rentPaid > 0) {
-    lines.push({ key: "paid", label: "Rent paid this month", amount: -input.rentPaid });
+    lines.push({ key: "paid", label: "Rent paid for this month", amount: -input.rentPaid });
   }
   return { lines, total: roundMoney(lines.reduce((sum, line) => sum + line.amount, 0)) };
 }

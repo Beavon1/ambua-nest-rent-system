@@ -494,7 +494,7 @@ export function Phase2OpsSection({
               <BadgeCheck className="h-4 w-4 text-emerald-700" /> Commission ledger &amp; proof paste
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              5%–6% commission, settlement on the 11th of the following month, PENDING / PAID / OVERDUE.
+              Each plot uses its own commission rate and payout day.
             </p>
           </div>
           <div className="flex items-end gap-1.5">

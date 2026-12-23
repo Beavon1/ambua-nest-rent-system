@@ -411,6 +411,23 @@ export const payments = pgTable(
     creditApplied: doublePrecision("credit_applied").notNull().default(0),
     voidedAt: text("voided_at").notNull().default(""),
     voidReason: text("void_reason").notNull().default(""),
+    /** Staff member who voided the entry (audited; '' for legacy voids). */
+    voidedByName: text("voided_by_name").notNull().default(""),
+    voidedByUserId: text("voided_by_user_id").notNull().default(""),
+    // ---- Split allocations -------------------------------------------------
+    /**
+     * One verified transaction can be allocated over several ledger lines
+     * (e.g. deposit + next month's rent). Every line of a split carries the id
+     * of the original payment here ('' = never split).
+     */
+    splitGroupId: text("split_group_id").notNull().default(""),
+    /**
+     * '' on the original payment, the original's id on every extra line. The
+     * unique M-Pesa indexes only cover rows where this is empty, so the lines
+     * share one transaction reference while a second *transaction* with the same
+     * code is still refused.
+     */
+    splitParentId: text("split_parent_id").notNull().default(""),
     // ---- Multi-rail payments & charge breakdown ---------------------------
     /**
      * Mode of payment the money arrived through:
@@ -420,7 +437,7 @@ export const payments = pgTable(
     paymentMode: text("payment_mode").notNull().default("mpesa_send_money"),
     /** Mode of receiving: `paybill` | `till` | `bank` | `cash`. */
     receivingMode: text("receiving_mode").notNull().default(""),
-    /** Primary charge: `rent` | `water` | `power` | `penalty` | `mixed` | `other`. */
+    /** Primary charge: `rent` | `deposit` | `water` | `power` | `penalty` | `mixed` | `other`. */
     chargeType: text("charge_type").notNull().default("rent"),
     /**
      * Charge split for one receipt. Commission is computed on `rentAmount`
@@ -430,6 +447,8 @@ export const payments = pgTable(
     waterAmount: doublePrecision("water_amount").notNull().default(0),
     powerAmount: doublePrecision("power_amount").notNull().default(0),
     penaltyAmount: doublePrecision("penalty_amount").notNull().default(0),
+    /** Security deposit portion — never rent, never commissionable. */
+    depositAmount: doublePrecision("deposit_amount").notNull().default(0),
     /** `direct_to_landlord` | `agency_collected_remit` at the time of posting. */
     collectionMode: text("collection_mode").notNull().default(""),
     /** STK Push that produced this payment ('' for SMS/paste/manual). */
@@ -487,6 +506,7 @@ export const payments = pgTable(
     index("idx_payments_billing_period").on(table.billingPeriod),
     index("idx_payments_mpesa_code").on(table.mpesaCode),
     index("idx_payments_msg_hash").on(table.rawMessageHash),
+    index("idx_payments_split_group").on(table.splitGroupId),
   ]
 );
 
@@ -583,6 +603,11 @@ export const houseInspections = pgTable(
     damageDeductionEstimate: doublePrecision("damage_deduction_estimate")
       .notNull()
       .default(0),
+    /** Optional tenant acknowledgment of the move-in photos (portal link). */
+    tenantAckRequestedAt: text("tenant_ack_requested_at").notNull().default(""),
+    tenantAckRequestedBy: text("tenant_ack_requested_by").notNull().default(""),
+    tenantAckAt: text("tenant_ack_at").notNull().default(""),
+    tenantAckName: text("tenant_ack_name").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -624,6 +649,8 @@ export const inspectionPhotos = pgTable(
     uploadedByName: text("uploaded_by_name").notNull().default(""),
     isLocked: boolean("is_locked").notNull().default(false),
     lockedAt: text("locked_at").notNull().default(""),
+    /** TRUE when the photo was appended after the agreement was signed. */
+    addedPostSigning: boolean("added_post_signing").notNull().default(false),
     capturedAt: text("captured_at").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -1556,6 +1583,16 @@ export const portalAccessLinks = pgTable(
     accessCount: integer("access_count").notNull().default(0),
     createdBy: text("created_by").notNull().default(""),
     revokedAt: text("revoked_at").notNull().default(""),
+    // ---- WhatsApp delivery of the *current* token ---------------------------
+    /** '' (never attempted) | `sending` | `sent` | `failed` | `skipped_no_phone`. */
+    deliveryStatus: text("delivery_status").notNull().default(""),
+    deliveryError: text("delivery_error").notNull().default(""),
+    deliveryPhone: text("delivery_phone").notNull().default(""),
+    /** `text` (inside the 24h window) or `template`. */
+    deliveryChannel: text("delivery_channel").notNull().default(""),
+    /** Meta message id, so a later "failed" callback can correct the status. */
+    deliveryMessageId: text("delivery_message_id").notNull().default(""),
+    deliveryAt: timestamp("delivery_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

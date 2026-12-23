@@ -20,6 +20,7 @@ import { buildCsv, csvResponse } from "@/lib/csv";
 import { formatKenyanPhone } from "@/lib/phone";
 import { formatPeriodLabel } from "@/lib/format";
 import { writeAuditLog } from "@/lib/audit";
+import { chargeLabel, isVoidedPayment } from "@/lib/payment-allocation";
 
 export const dynamic = "force-dynamic";
 
@@ -160,6 +161,13 @@ export async function GET(
             { key: "plotId", label: "Plot", value: (r) => plotNameById.get(r.plotId) ?? "" },
             { key: "tenantId", label: "Tenant ID" },
             { key: "amount", label: "Amount (KES)", value: (r) => Number(r.amount) || 0 },
+            { key: "chargeType", label: "Category", value: (r) => chargeLabel(r) },
+            {
+              key: "approvalStage",
+              label: "Ledger Status",
+              value: (r) => (isVoidedPayment(r) ? "VOIDED" : "Live"),
+            },
+            { key: "voidReason", label: "Void Reason" },
             { key: "paymentMethod", label: "Method" },
             { key: "mpesaCode", label: "M-Pesa Code" },
             { key: "notes", label: "Notes" },
@@ -200,10 +208,12 @@ export async function GET(
         .where(eq(agreements.tenantId, tenant.id))
         .limit(1);
 
-      const lines = paymentRows.map((p) => ({
+      // A statement lists money that counts: voided entries are left out.
+      const lines = paymentRows.filter((p) => !isVoidedPayment(p)).map((p) => ({
         date: p.paymentDate,
         period: formatPeriodLabel(p.billingPeriod),
         reference: p.mpesaCode || p.id,
+        category: chargeLabel(p),
         method: p.paymentMethod,
         amount: Number(p.amount) || 0,
         notes: p.notes,
@@ -217,6 +227,7 @@ export async function GET(
             date: "TOTAL",
             period: "",
             reference: "",
+            category: "",
             method: "",
             amount: total,
             notes: `Tenant: ${tenant.fullName} · ${plot?.name ?? ""} Unit ${tenant.unitNumber} · Monthly rent KES ${Number(tenant.monthlyRent) || 0}`,
@@ -226,6 +237,7 @@ export async function GET(
           { key: "date", label: "Date" },
           { key: "period", label: "Rent Period" },
           { key: "reference", label: "Reference" },
+          { key: "category", label: "Category" },
           { key: "method", label: "Method" },
           { key: "amount", label: "Amount (KES)" },
           { key: "notes", label: "Notes" },

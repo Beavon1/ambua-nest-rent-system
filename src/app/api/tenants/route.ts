@@ -17,6 +17,18 @@ import {
   requireActorScope,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { appBaseUrl } from "@/lib/app-url";
+import { writeAuditLog } from "@/lib/audit";
+import { issueAndDeliverTenantLink } from "@/lib/portal-link-delivery";
+import { isLiveUnitStatus } from "@/lib/unit-key";
+import {
+  UnitConflictError,
+  assertUnitFree,
+  claimVacantUnit,
+  isUnitIndexViolation,
+  lockPlotUnits,
+  unitConflictResponse,
+} from "@/lib/unit-registry";
 import { isFieldAgent } from "@/lib/staff";
 import { stageApproval, stagedResponse } from "@/lib/approvals";
 import { formatKES as formatMoneyKES } from "@/lib/format";
@@ -30,7 +42,7 @@ const createTenantSchema = z.object({
   phone: z.string().trim().max(40).optional().default(""),
   idNumber: z.string().trim().max(40).optional().default(""),
   monthlyRent: z.coerce.number().min(0, "Monthly rent must be 0 or greater"),
-  depositAmount: z.coerce.number().min(0).optional().default(0),
+  depositAmount: z.coerce.number().min(0).optional(),
   arrearsBroughtForward: z.coerce.number().optional().default(0),
   status: z
     .enum(["active", "notice", "vacated", "vacant"])
@@ -42,7 +54,12 @@ const createTenantSchema = z.object({
   moveInDate: z.string().trim().max(30).optional().default(""),
   notes: z.string().trim().max(1000).optional().default(""),
   createAgreement: z.boolean().optional().default(true),
+  /** Existing vacant unit on the plot to occupy instead of adding a new one. */
+  vacantUnitId: z.string().trim().max(80).optional().default(""),
 });
+
+/** Statuses that make a vacant-unit choice meaningful. */
+const OCCUPYING_STATUSES = new Set(["active", "notice"]);
 
 export async function GET(request: NextRequest) {
   try {
@@ -105,6 +122,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (parsed.data.vacantUnitId && !OCCUPYING_STATUSES.has(parsed.data.status)) {
+      return Response.json(
+        { error: "Choose status Active when moving a tenant into a vacant unit." },
+        { status: 400 }
+      );
+    }
+
     const result = await withDatabaseReady(async () => {
       const [plot] = await db
         .select()
@@ -154,41 +178,94 @@ export async function POST(request: NextRequest) {
           ? `Vacant Unit (${parsed.data.unitNumber})`
           : "Tenant");
 
-      const [tenant] = await db
-        .insert(tenants)
-        .values({
-          id,
+      const values = {
+        plotId: parsed.data.plotId,
+        unitNumber: parsed.data.unitNumber,
+        fullName: resolvedName,
+        phone: phoneForStorage(parsed.data.phone),
+        idNumber: parsed.data.idNumber,
+        monthlyRent: parsed.data.monthlyRent,
+        depositAmount:
+          parsed.data.status === "vacant"
+            ? 0
+            : (parsed.data.depositAmount ?? parsed.data.monthlyRent),
+        arrearsBroughtForward: parsed.data.arrearsBroughtForward,
+        status: parsed.data.status,
+        lockoutActive: parsed.data.lockoutActive,
+        lockoutPenaltyDue: parsed.data.lockoutActive
+          ? parsed.data.lockoutPenaltyDue || 1000
+          : 0,
+        agreementFeePaid: parsed.data.agreementFeePaid,
+        moveInDate: parsed.data.status === "vacant" ? "" : moveInDate,
+        notes: parsed.data.notes,
+        // Direct entry by an owner/office manager: maker and checker are the
+        // same person, recorded on the tenant record and the audit trail.
+        createdByUserId: actor.userId || "",
+        createdByName: actor.actorName || "Agency Admin",
+        approvedByUserId: actor.userId || "",
+        approvedByName: actor.actorName || "Agency Admin",
+        approvalStatus: "approved",
+        updatedAt: now,
+      };
+
+      const { tenant, previousUnit } = await db.transaction(async (tx) => {
+        await lockPlotUnits(tx, plot.id);
+
+        if (parsed.data.vacantUnitId) {
+          const { unit, reuse } = await claimVacantUnit(tx, {
+            plotId: plot.id,
+            vacantUnitId: parsed.data.vacantUnitId,
+          });
+          // The unit keeps its own label; only the tenant and rent change.
+          const occupant = { ...values, unitNumber: unit.unitNumber };
+          const [row] = reuse
+            ? await tx
+                .update(tenants)
+                .set(occupant)
+                .where(eq(tenants.id, unit.id))
+                .returning()
+            : await tx
+                .insert(tenants)
+                .values({
+                  ...occupant,
+                  id,
+                  agencyId: plot.agencyId,
+                  waterAccountNo: unit.waterAccountNo,
+                  createdAt: now,
+                })
+                .returning();
+          return { tenant: row, previousUnit: unit };
+        }
+
+        if (isLiveUnitStatus(parsed.data.status)) {
+          await assertUnitFree(tx, {
+            plotId: plot.id,
+            unitNumber: parsed.data.unitNumber,
+          });
+        }
+        const [row] = await tx
+          .insert(tenants)
+          .values({ ...values, id, agencyId: plot.agencyId, createdAt: now })
+          .returning();
+        return { tenant: row, previousUnit: null };
+      });
+
+      if (previousUnit) {
+        await writeAuditLog({
           agencyId: plot.agencyId,
-          plotId: parsed.data.plotId,
-          unitNumber: parsed.data.unitNumber,
-          fullName: resolvedName,
-          phone: phoneForStorage(parsed.data.phone),
-          idNumber: parsed.data.idNumber,
-          monthlyRent: parsed.data.monthlyRent,
-          depositAmount:
-            parsed.data.status === "vacant"
-              ? 0
-              : parsed.data.depositAmount || parsed.data.monthlyRent,
-          arrearsBroughtForward: parsed.data.arrearsBroughtForward,
-          status: parsed.data.status,
-          lockoutActive: parsed.data.lockoutActive,
-          lockoutPenaltyDue: parsed.data.lockoutActive
-            ? parsed.data.lockoutPenaltyDue || 1000
-            : 0,
-          agreementFeePaid: parsed.data.agreementFeePaid,
-          moveInDate: parsed.data.status === "vacant" ? "" : moveInDate,
-          notes: parsed.data.notes,
-          // Direct entry by an owner/office manager: maker and checker are the
-          // same person, recorded on the tenant record and the audit trail.
-          createdByUserId: actor.userId || "",
-          createdByName: actor.actorName || "Agency Admin",
-          approvedByUserId: actor.userId || "",
-          approvedByName: actor.actorName || "Agency Admin",
-          approvalStatus: "approved",
-          createdAt: now,
-          updatedAt: now,
-        })
-        .returning();
+          actor,
+          action: "vacant_unit_occupied",
+          entityType: "tenant",
+          entityId: tenant.id,
+          summary: `${tenant.fullName} moved into vacant ${plot.name} Unit ${tenant.unitNumber}; rent ${formatMoneyKES(Number(previousUnit.monthlyRent) || 0)} → ${formatMoneyKES(Number(tenant.monthlyRent) || 0)}.`,
+          before: {
+            unitId: previousUnit.id,
+            fullName: previousUnit.fullName,
+            monthlyRent: previousUnit.monthlyRent,
+          },
+          after: { fullName: tenant.fullName, monthlyRent: tenant.monthlyRent },
+        });
+      }
 
       if (parsed.data.createAgreement && parsed.data.status !== "vacant") {
         const [agency] = await db
@@ -266,7 +343,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      return { tenant, status: 201 as const };
+      return { tenant, plotAgencyId: plot.agencyId, status: 201 as const };
     });
 
     if ("response" in result && result.response) return result.response;
@@ -277,8 +354,25 @@ export async function POST(request: NextRequest) {
       return stagedResponse(result.staged);
     }
 
-    return Response.json({ tenant: result.tenant }, { status: 201 });
+    // Welcome message with the private portal link. A failed send never undoes
+    // the onboarding: the outcome is stored and "Resend Link" retries it.
+    const portalLink =
+      result.tenant?.status === "active" && result.plotAgencyId
+        ? await issueAndDeliverTenantLink({
+            tenant: { ...result.tenant, agencyId: result.plotAgencyId },
+            baseUrl: appBaseUrl(request),
+            actor,
+          })
+        : null;
+
+    return Response.json({ tenant: result.tenant, portalLink }, { status: 201 });
   } catch (error) {
+    if (error instanceof UnitConflictError) return unitConflictResponse(error);
+    if (isUnitIndexViolation(error)) {
+      return unitConflictResponse(
+        new UnitConflictError("That unit already exists on this plot.", null)
+      );
+    }
     console.error("[POST /api/tenants] Error:", error);
     return Response.json(
       {

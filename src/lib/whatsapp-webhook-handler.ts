@@ -13,6 +13,7 @@
  */
 import { NextRequest } from "next/server";
 import { withDatabaseReady } from "@/db/bootstrap";
+import { markPortalLinkUndelivered } from "./portal-link-delivery";
 import { processWhatsAppAiChat } from "./whatsapp-ai";
 import {
   advanceWhatsAppStatus,
@@ -251,6 +252,9 @@ export async function handleWhatsAppWebhook(
                 recipientPhone: statusEvent.recipient_id ?? "",
               })
             );
+            if (nextStatus === "failed") {
+              await markPortalLinkUndelivered(agencyId, waMessageId, errorText);
+            }
             statusUpdates.push({
               id: waMessageId,
               status: nextStatus,

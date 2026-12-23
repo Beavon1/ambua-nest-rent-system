@@ -221,6 +221,18 @@ export async function GET(request: NextRequest) {
             paymentDate: pay.paymentDate,
             billingPeriod: pay.billingPeriod,
             notes: pay.notes,
+            approvalStage: pay.approvalStage,
+            voidedAt: pay.voidedAt,
+            voidReason: pay.voidReason,
+            voidedByName: pay.voidedByName,
+            chargeType: pay.chargeType,
+            rentAmount: pay.rentAmount,
+            waterAmount: pay.waterAmount,
+            powerAmount: pay.powerAmount,
+            penaltyAmount: pay.penaltyAmount,
+            depositAmount: pay.depositAmount,
+            splitGroupId: pay.splitGroupId,
+            splitParentId: pay.splitParentId,
           };
         }),
         agreements: agreementRows.map((agr) => {

@@ -42,7 +42,10 @@ async function resolveActorName(scope: VerifiedAccessCode): Promise<string> {
     if (tenant?.fullName) return tenant.fullName;
     return "Tenant";
   }
-  return scope.label?.trim() || "Agency Admin";
+  // Admin codes only carry a technical label, which must not reach receipts,
+  // audit rows or the photo badges tenants see.
+  if (scope.role === "admin") return "Agency Admin";
+  return scope.label?.trim() || "Portal user";
 }
 
 const loginSchema = z.object({

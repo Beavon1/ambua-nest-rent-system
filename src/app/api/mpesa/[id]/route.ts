@@ -8,7 +8,7 @@ import {
   tenants,
 } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { dispatchWhatsAppReceipt } from "@/lib/whatsapp-receipt";
@@ -153,7 +153,8 @@ export async function PATCH(
           .where(
             and(
               eq(payments.agencyId, sub.agencyId),
-              eq(payments.mpesaCode, sub.mpesaCode)
+              eq(payments.mpesaCode, sub.mpesaCode),
+              ne(payments.approvalStage, "voided")
             )
           )
           .limit(1);
@@ -172,7 +173,8 @@ export async function PATCH(
           .where(
             and(
               eq(payments.agencyId, sub.agencyId),
-              eq(payments.rawMessageHash, sub.messageHash)
+              eq(payments.rawMessageHash, sub.messageHash),
+              ne(payments.approvalStage, "voided")
             )
           )
           .limit(1);

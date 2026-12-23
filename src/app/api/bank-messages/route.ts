@@ -9,7 +9,7 @@ import {
   tenants,
 } from "@/db/schema";
 import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
-import { desc, eq, inArray } from "drizzle-orm";
+import { desc, eq, inArray, or } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { parseBankMessage } from "@/lib/bank-parser";
@@ -22,6 +22,7 @@ import {
 } from "@/lib/rbac";
 
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { isVoidedPayment, paymentGroupId, roundMoney } from "@/lib/payment-allocation";
 import { sanitizeMultilineText, sanitizePlainLine } from "@/lib/sanitize";
 
 export const dynamic = "force-dynamic";
@@ -140,7 +141,7 @@ export async function POST(request: NextRequest) {
         };
       }
 
-      const [allPayments, allTenants] = await Promise.all([
+      const [paymentRows, allTenants] = await Promise.all([
         plotIds.length > 0
           ? db
               .select()
@@ -152,6 +153,21 @@ export async function POST(request: NextRequest) {
           ? db.select().from(tenants).where(inArray(tenants.plotId, plotIds))
           : Promise.resolve([]),
       ]);
+
+      // The bank sees one transaction: voided rows are gone, and the lines of a
+      // split are compared as their combined total.
+      const transactions = new Map<string, (typeof paymentRows)[number]>();
+      for (const row of paymentRows) {
+        if (isVoidedPayment(row)) continue;
+        const groupId = paymentGroupId(row);
+        const seen = transactions.get(groupId);
+        const amount = roundMoney((seen?.amount ?? 0) + (Number(row.amount) || 0));
+        transactions.set(groupId, {
+          ...(row.id === groupId || !seen ? row : seen),
+          amount,
+        });
+      }
+      const allPayments = [...transactions.values()];
 
       const tenantMap = new Map(allTenants.map((t) => [t.id, t]));
       const rawUpper = parsedInput.data.rawMessage.toUpperCase();
@@ -225,7 +241,12 @@ export async function POST(request: NextRequest) {
             bankVerifiedAt: today,
             updatedAt: now,
           })
-          .where(eq(payments.id, matchedPayment.id));
+          .where(
+            or(
+              eq(payments.id, matchedPayment.id),
+              eq(payments.splitGroupId, paymentGroupId(matchedPayment))
+            )
+          );
       }
 
       const billingPeriod =

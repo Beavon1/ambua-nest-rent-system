@@ -16,16 +16,10 @@ import {
   type PortalRole,
 } from "@/lib/portal-links";
 import { writeAuditLog } from "@/lib/audit";
+import { appBaseUrl } from "@/lib/app-url";
+import { deliverTenantPortalLink } from "@/lib/portal-link-delivery";
 
 export const dynamic = "force-dynamic";
-
-function appBaseUrl(request: NextRequest): string {
-  const configured = (process.env.NEXT_PUBLIC_APP_URL ?? "").trim();
-  if (configured) return configured.replace(/\/+$/, "");
-  const proto = request.headers.get("x-forwarded-proto") ?? "https";
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? "";
-  return host ? `${proto}://${host}` : "";
-}
 
 /**
  * POST /api/admin/portal-links/[id]/rotate — invalidates the old portal token
@@ -50,6 +44,8 @@ export async function POST(
     if (deniedBilling) return deniedBilling;
 
     const { id } = await params;
+    const body = (await request.json().catch(() => null)) as { sendWhatsApp?: unknown } | null;
+    const sendWhatsApp = body?.sendWhatsApp === true;
 
     const [existing] = await db
       .select()
@@ -84,6 +80,13 @@ export async function POST(
         revokedAt: "",
         accessCount: 0,
         lastAccessedAt: null,
+        // The new token has not been delivered to anyone yet.
+        deliveryStatus: "",
+        deliveryError: "",
+        deliveryPhone: "",
+        deliveryChannel: "",
+        deliveryMessageId: "",
+        deliveryAt: null,
       })
       .where(
         and(
@@ -148,9 +151,20 @@ export async function POST(
       userAgent: request.headers.get("user-agent") ?? "",
     });
 
+    const delivery =
+      role === "tenant" && sendWhatsApp
+        ? await deliverTenantPortalLink({
+            linkId: id,
+            agencyId: actor.agencyId,
+            baseUrl,
+            actor,
+          })
+        : null;
+
     return Response.json(
       {
         ok: true,
+        delivery,
         link: {
           id: updated.id,
           role,
@@ -167,6 +181,9 @@ export async function POST(
           lastAccessedAt: "",
           createdAt: updated.createdAt.toISOString(),
           url,
+          deliveryStatus: delivery?.status ?? "",
+          deliveryError: delivery?.error ?? "",
+          deliveryAt: delivery ? new Date().toISOString() : "",
         },
         whatsappMessage,
       },

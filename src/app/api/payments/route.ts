@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { db } from "@/db";
 import { payments, plots, tenants } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import { getCurrentPeriod, getTodayISO, normalizeMpesaCode } from "@/lib/format";
@@ -37,7 +37,7 @@ const createPaymentSchema = z.object({
     .optional(),
   /** Mode of receiving (which rail the agency/landlord received on). */
   receivingMode: z.enum(["paybill", "till", "bank", "cash"]).or(z.literal("")).optional(),
-  chargeType: z.enum(["rent", "water", "power", "penalty", "mixed", "other"]).optional(),
+  chargeType: z.enum(["rent", "deposit", "water", "power", "penalty", "mixed", "other"]).optional(),
   /**
    * Charge split. Only `rentAmount` is commissionable; water/power/penalty are
    * pass-through utility money.
@@ -46,6 +46,7 @@ const createPaymentSchema = z.object({
   waterAmount: z.coerce.number().min(0).optional(),
   powerAmount: z.coerce.number().min(0).optional(),
   penaltyAmount: z.coerce.number().min(0).optional(),
+  depositAmount: z.coerce.number().min(0).optional(),
   mpesaCode: z.string().trim().max(40).optional().default(""),
   /** Full pasted M-Pesa confirmation SMS (stored verbatim with the payment). */
   rawMessage: z.string().trim().max(2000).optional().default(""),
@@ -150,16 +151,27 @@ export async function POST(request: NextRequest) {
     const split = {
       rent:
         parsed.data.rentAmount ??
-        (!parsed.data.waterAmount && !parsed.data.powerAmount && !parsed.data.penaltyAmount
+        (!parsed.data.waterAmount &&
+        !parsed.data.powerAmount &&
+        !parsed.data.penaltyAmount &&
+        !parsed.data.depositAmount &&
+        parsed.data.chargeType !== "deposit" &&
+        parsed.data.chargeType !== "other"
           ? parsed.data.amount
           : 0),
       water: parsed.data.waterAmount ?? 0,
       power: parsed.data.powerAmount ?? 0,
       penalty: parsed.data.penaltyAmount ?? 0,
+      deposit:
+        parsed.data.depositAmount ??
+        (parsed.data.chargeType === "deposit" ? parsed.data.amount : 0),
     };
     const splitTotal =
-      Math.round((split.rent + split.water + split.power + split.penalty) * 100) / 100;
-    if (Math.abs(splitTotal - parsed.data.amount) > 1) {
+      Math.round(
+        (split.rent + split.water + split.power + split.penalty + split.deposit) * 100
+      ) / 100;
+    // "Other" money has no breakdown column of its own: the whole amount is other.
+    if (!(parsed.data.chargeType === "other" && splitTotal === 0) && Math.abs(splitTotal - parsed.data.amount) > 1) {
       return Response.json(
         {
           error: `The charge split (${splitTotal.toFixed(2)}) must add up to the payment amount (${parsed.data.amount.toFixed(2)}).`,
@@ -178,7 +190,11 @@ export async function POST(request: NextRequest) {
             ? "power"
             : split.penalty > 0
               ? "penalty"
-              : "rent");
+              : split.deposit > 0 && split.rent === 0
+                ? "deposit"
+                : split.deposit > 0
+                  ? "mixed"
+                  : "rent");
 
     const result = await withDatabaseReady(async () => {
       const [tenant] = await db
@@ -215,7 +231,9 @@ export async function POST(request: NextRequest) {
           .where(
             and(
               eq(payments.agencyId, plot.agencyId),
-              eq(payments.mpesaCode, mpesaCode)
+              eq(payments.mpesaCode, mpesaCode),
+              // A voided entry frees its code for a corrected one.
+              ne(payments.approvalStage, "voided")
             )
           )
           .limit(1);
@@ -235,7 +253,8 @@ export async function POST(request: NextRequest) {
           .where(
             and(
               eq(payments.agencyId, plot.agencyId),
-              eq(payments.rawMessageHash, rawMessageHash)
+              eq(payments.rawMessageHash, rawMessageHash),
+              ne(payments.approvalStage, "voided")
             )
           )
           .limit(1);
@@ -301,6 +320,7 @@ export async function POST(request: NextRequest) {
           waterAmount: split.water,
           powerAmount: split.power,
           penaltyAmount: split.penalty,
+          depositAmount: split.deposit,
           whatsappReceiptStatus: "pending",
           // Direct entry by an owner/office manager: they are both maker and
           // checker, so the audit stamp records the same person twice.

@@ -97,6 +97,15 @@ import { buildApiHeaders } from "@/lib/role-headers";
 import { PortalMenu } from "./PortalMenu";
 import { BackupRestoreSection } from "./BackupRestoreSection";
 import { ReceiptModal, WhatsAppStatusBadge } from "./ReceiptModal";
+import {
+  DuplicatePaymentsCheck,
+  EditPaymentModal,
+  VoidPaymentModal,
+  VoidedPaymentsList,
+} from "./PaymentLedgerTools";
+import { DuplicateUnitsBanner, UnitCleanupModal, findDuplicateUnits } from "./UnitCleanupModal";
+import { PortalDeliveryBadge } from "./PortalLinkSecurityControls";
+import { chargeLabel } from "@/lib/payment-allocation";
 import { TenantMessagingModal } from "./TenantMessagingModal";
 import { SettingsSection } from "./SettingsSection";
 import ReconciliationSection from "./ReconciliationSection";
@@ -228,6 +237,12 @@ export function AmbuaDashboard({
   >(null);
   const [statementPlot, setStatementPlot] = useState<PlotSummary | null>(null);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [editPayment, setEditPayment] = useState<PaymentItem | null>(null);
+  const [voidTarget, setVoidTarget] = useState<PaymentItem | null>(null);
+  const [cleanupUnit, setCleanupUnit] = useState<TenantLedgerItem | null>(null);
+  const [sendingLinkId, setSendingLinkId] = useState("");
+  const [bulkSending, setBulkSending] = useState(false);
+  const [photoTenantId, setPhotoTenantId] = useState("");
   const [receiptPayment, setReceiptPayment] = useState<PaymentItem | null>(
     null
   );
@@ -645,6 +660,19 @@ export function AmbuaDashboard({
     return groups;
   }, [filteredTenants]);
 
+  const canManageLedger = Boolean(workspace) && workspace?.staffRole !== "field_agent";
+  const duplicateUnits = useMemo(
+    () => findDuplicateUnits(workspace?.tenants ?? []),
+    [workspace]
+  );
+  const unnotifiedTenants = useMemo(
+    () =>
+      (workspace?.tenants ?? []).filter(
+        (t) => t.status === "active" && t.portalLinkStatus !== "sent"
+      ),
+    [workspace]
+  );
+
   const filteredPayments = useMemo(() => {
     if (!workspace) return [];
     const q = paymentSearch.trim().toLowerCase();
@@ -788,17 +816,10 @@ export function AmbuaDashboard({
     );
   };
 
-  const handleDeletePayment = async (id: string, label: string) => {
-    if (!window.confirm(`Delete payment record ${label}?`)) return;
-    const res = await fetch(`/api/payments/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
-    if (res.ok) {
-      pushToast("success", "Payment entry removed.");
-      await fetchWorkspace(billingPeriod);
-    } else {
-      pushToast("error", "Could not delete payment entry.");
-    }
+  /** Balances, arrears and landlord totals all come from the workspace reload. */
+  const handleLedgerChanged = async (message: string) => {
+    pushToast("success", message);
+    await fetchWorkspace(billingPeriod);
   };
 
   const handleSavePlot = async (payload: {
@@ -873,7 +894,11 @@ export function AmbuaDashboard({
       }
     );
     const json = await res.json();
-    if (!res.ok) throw new Error(json.error || "Failed to save tenant");
+    if (!res.ok) {
+      // The unit list may be stale (someone else filled or removed the unit).
+      if (res.status === 409) void fetchWorkspace(billingPeriod);
+      throw new Error(json.error || "Failed to save tenant");
+    }
     pushToast(
       "success",
       isEdit
@@ -882,6 +907,14 @@ export function AmbuaDashboard({
         ? `Added vacant unit ${payload.unitNumber}.`
         : `Added ${payload.fullName} (Unit ${payload.unitNumber}).`
     );
+    if (json.portalLink) {
+      pushToast(
+        json.portalLink.status === "sent" ? "success" : "info",
+        json.portalLink.status === "sent"
+          ? `Portal link sent to ${payload.fullName} on WhatsApp.`
+          : `Portal link not sent: ${json.portalLink.error}`
+      );
+    }
     await fetchWorkspace(billingPeriod);
   };
 
@@ -927,8 +960,98 @@ export function AmbuaDashboard({
       pushToast("success", `Removed tenant ${tenant.fullName}.`);
       await fetchWorkspace(billingPeriod);
     } else {
-      pushToast("error", "Failed to remove tenant.");
+      const json = await res.json().catch(() => null);
+      if (json?.code === "PAYMENTS_LEFT" && canManageLedger) {
+        setCleanupUnit(tenant);
+        return;
+      }
+      pushToast("error", json?.error || "Failed to remove tenant.");
     }
+  };
+
+  /** (Re)sends the tenant's private portal link on WhatsApp. */
+  const handleResendPortalLink = async (tenant: TenantLedgerItem) => {
+    setSendingLinkId(tenant.id);
+    try {
+      const res = await fetch(`/api/tenants/${encodeURIComponent(tenant.id)}/portal-link`, {
+        method: "POST",
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Could not send the portal link.");
+      const sent = json.delivery?.status === "sent";
+      pushToast(
+        sent ? "success" : "error",
+        sent
+          ? `Portal link sent to ${tenant.fullName} on WhatsApp.`
+          : `Portal link not sent: ${json.delivery?.error || "WhatsApp is not available."}`
+      );
+      await fetchWorkspace(billingPeriod);
+    } catch (err) {
+      pushToast("error", err instanceof Error ? err.message : "Could not send the portal link.");
+    } finally {
+      setSendingLinkId("");
+    }
+  };
+
+  /** Bulk send; the server skips everyone who already received their link. */
+  const handleSendUnnotifiedLinks = async () => {
+    if (
+      !window.confirm(
+        `Send a private portal link on WhatsApp to ${unnotifiedTenants.length} active tenant(s) who have not received one?`
+      )
+    ) {
+      return;
+    }
+    setBulkSending(true);
+    const total = { sent: 0, failed: 0, noPhone: 0, revoked: 0 };
+    try {
+      let runStartedAt: string | undefined;
+      let remaining = 1;
+      while (remaining > 0) {
+        const res = await fetch("/api/tenants/portal-links-send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ runStartedAt }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json) throw new Error(json?.error || "Could not send the portal links.");
+        total.sent += json.sent;
+        total.failed += json.failed;
+        total.noPhone += json.noPhone;
+        total.revoked = json.revoked;
+        runStartedAt = json.runStartedAt;
+        // A batch that touched nobody means another run is handling them.
+        if (json.sent + json.failed + json.noPhone === 0) break;
+        remaining = json.remaining;
+      }
+      pushToast(
+        total.failed > 0 ? "error" : "success",
+        [
+          `Sent ${total.sent} portal link(s).`,
+          total.failed > 0 ? `${total.failed} failed.` : "",
+          total.noPhone > 0 ? `${total.noPhone} without a valid phone.` : "",
+          total.revoked > 0 ? `${total.revoked} skipped (access revoked).` : "",
+        ]
+          .filter(Boolean)
+          .join(" ")
+      );
+    } catch (err) {
+      pushToast(
+        "error",
+        `${err instanceof Error ? err.message : "Could not send the portal links."}${
+          total.sent > 0 ? ` ${total.sent} were sent before this.` : ""
+        }`
+      );
+    } finally {
+      setBulkSending(false);
+      await fetchWorkspace(billingPeriod);
+    }
+  };
+
+  const openUnitPhotos = (tenant: TenantLedgerItem) => {
+    setTenantModalOpen(false);
+    setPhotoTenantId(tenant.id);
+    setActiveTab("inspections");
   };
 
   // Copy / send the tenant's personal app-access link (/app/<code>).
@@ -3281,6 +3404,13 @@ export function AmbuaDashboard({
                       </button>
                     </div>
 
+                    {canManageLedger && (
+                      <DuplicatePaymentsCheck
+                        refreshKey={workspace.payments.map((p) => p.id).join()}
+                        onChanged={handleLedgerChanged}
+                      />
+                    )}
+
                     {/* Strict Deduplicated M-Pesa Paste & Caretaker Approval Queue */}
                     <MpesaPasteCard
                       role="admin"
@@ -3391,6 +3521,7 @@ export function AmbuaDashboard({
                                       {formatShortDate(pay.paymentDate)}
                                     </p>
                                     <p className="text-[11px] text-slate-500">
+                                      {chargeLabel(pay)} ·{" "}
                                       {formatPeriodLabel(pay.billingPeriod)}
                                     </p>
                                   </td>
@@ -3402,6 +3533,11 @@ export function AmbuaDashboard({
                                     ) : (
                                       <span className="text-slate-400">
                                         No ref
+                                      </span>
+                                    )}
+                                    {pay.splitGroupId && (
+                                      <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                                        Split
                                       </span>
                                     )}
                                     {(pay.createdByName || pay.approvedByName) && (
@@ -3441,7 +3577,7 @@ export function AmbuaDashboard({
                                       </span>
                                     )}
                                   </td>
-                                  <td className="font-numeric px-4 py-3 text-right text-sm font-bold text-emerald-700">
+                                  <td className="font-numeric px-4 whitespace-nowrap py-3 text-right text-sm font-bold text-emerald-700">
                                     {formatKES(pay.amount)}
                                   </td>
                                   <td className="px-5 py-3 text-right">
@@ -3454,20 +3590,27 @@ export function AmbuaDashboard({
                                         <Receipt className="h-3.5 w-3.5" />
                                         Receipt
                                       </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleDeletePayment(
-                                            pay.id,
-                                            pay.mpesaCode ||
-                                              formatKES(pay.amount)
-                                          )
-                                        }
-                                        className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600"
-                                        aria-label="Delete payment"
-                                      >
-                                        <Trash2 className="h-4 w-4" />
-                                      </button>
+                                      {canManageLedger && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => setEditPayment(pay)}
+                                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 whitespace-nowrap transition hover:bg-slate-100"
+                                          >
+                                            <Pencil className="h-3.5 w-3.5" />
+                                            Edit / Split
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setVoidTarget(pay)}
+                                            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600"
+                                            title="Void / delete duplicate payment"
+                                            aria-label={`Void payment ${pay.mpesaCode || formatKES(pay.amount)}`}
+                                          >
+                                            <Trash2 className="h-4 w-4" />
+                                          </button>
+                                        </>
+                                      )}
                                     </div>
                                   </td>
                                 </tr>
@@ -3477,12 +3620,16 @@ export function AmbuaDashboard({
                         </table>
                       </div>
                     </div>
+                    <VoidedPaymentsList payments={workspace.voidedPayments ?? []} />
                   </div>
                 )}
 
                 {/* ---------- TAB 4: TENANTS & CONTACTS ---------- */}
                 {activeTab === "tenants" && (
                   <div className="space-y-6">
+                    {canManageLedger && (
+                      <DuplicateUnitsBanner groups={duplicateUnits} onClean={setCleanupUnit} />
+                    )}
                     <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs">
                       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-5">
                         <div>
@@ -3496,6 +3643,19 @@ export function AmbuaDashboard({
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
+                          {canManageLedger && unnotifiedTenants.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={bulkSending}
+                              onClick={() => void handleSendUnnotifiedLinks()}
+                              className="inline-flex items-center gap-2 rounded-xl border border-emerald-700 bg-white px-4 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-50 disabled:opacity-50"
+                            >
+                              <Send className="h-4 w-4" />
+                              {bulkSending
+                                ? "Sending…"
+                                : `Send Links to All Unnotified Active Tenants (${unnotifiedTenants.length})`}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void handleSendAppLinksToAll()}
@@ -3564,6 +3724,27 @@ export function AmbuaDashboard({
                                     ) : (
                                       <span className="text-slate-400">—</span>
                                     )}
+                                    {canManageLedger &&
+                                      (t.status === "active" || t.status === "notice") && (
+                                        <div className="mt-1.5 flex items-center gap-1.5">
+                                          <PortalDeliveryBadge
+                                            status={t.portalLinkStatus ?? ""}
+                                            title={t.portalLinkError}
+                                          />
+                                          <button
+                                            type="button"
+                                            disabled={sendingLinkId === t.id}
+                                            onClick={() => void handleResendPortalLink(t)}
+                                            className="text-[11px] font-bold whitespace-nowrap text-emerald-800 underline-offset-2 hover:underline disabled:opacity-50"
+                                          >
+                                            {sendingLinkId === t.id
+                                              ? "Sending…"
+                                              : t.portalLinkStatus === "sent"
+                                                ? "Resend Link"
+                                                : "Send Link"}
+                                          </button>
+                                        </div>
+                                      )}
                                   </td>
                                   <td className="font-numeric px-4 py-3 text-right font-bold text-slate-900">
                                     {formatKES(t.monthlyRent)}
@@ -3869,6 +4050,8 @@ export function AmbuaDashboard({
                 {/* ---------- TAB 5b: MOVE-IN / MOVE-OUT PHOTO INSPECTIONS ---------- */}
                 {activeTab === "inspections" && (
                   <InspectionSection
+                    key={photoTenantId}
+                    initialTenantId={photoTenantId || undefined}
                     agency={workspace.agency}
                     tenants={workspace.tenants}
                     agreements={workspace.agreements}
@@ -4249,6 +4432,34 @@ export function AmbuaDashboard({
         }}
       />
 
+      {editPayment && (
+        <EditPaymentModal
+          key={editPayment.id}
+          payment={editPayment}
+          payments={workspace.payments}
+          onClose={() => setEditPayment(null)}
+          onSaved={handleLedgerChanged}
+        />
+      )}
+      {voidTarget && (
+        <VoidPaymentModal
+          key={voidTarget.id}
+          payment={voidTarget}
+          payments={workspace.payments}
+          onClose={() => setVoidTarget(null)}
+          onSaved={handleLedgerChanged}
+        />
+      )}
+      {cleanupUnit && (
+        <UnitCleanupModal
+          key={cleanupUnit.id}
+          unit={cleanupUnit}
+          tenants={workspace.tenants}
+          onClose={() => setCleanupUnit(null)}
+          onDone={handleLedgerChanged}
+        />
+      )}
+
       <PlotModal
         open={plotModalOpen}
         onClose={() => setPlotModalOpen(false)}
@@ -4274,6 +4485,8 @@ export function AmbuaDashboard({
         onClose={() => setTenantModalOpen(false)}
         plots={workspace.plots}
         editingTenant={editingTenant}
+        tenants={workspace.tenants}
+        onOpenPhotos={openUnitPhotos}
         defaultPlotId={selectedPlotId}
         onSave={handleSaveTenant}
       />

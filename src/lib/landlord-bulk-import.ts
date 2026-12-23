@@ -150,7 +150,13 @@ async function loadKnownCodes(agencyId: string): Promise<Set<string>> {
     db
       .select({ code: payments.mpesaCode })
       .from(payments)
-      .where(and(eq(payments.agencyId, agencyId), ne(payments.mpesaCode, "")))
+      .where(
+        and(
+          eq(payments.agencyId, agencyId),
+          ne(payments.mpesaCode, ""),
+          ne(payments.approvalStage, "voided")
+        )
+      )
       .limit(5000),
     db
       .select({ code: paymentIntakeRows.mpesaCode })
@@ -376,7 +382,13 @@ export async function importLandlordBulk(input: {
       const [dupe] = await db
         .select({ id: payments.id })
         .from(payments)
-        .where(and(eq(payments.agencyId, input.agencyId), eq(payments.mpesaCode, code)))
+        .where(
+          and(
+            eq(payments.agencyId, input.agencyId),
+            eq(payments.mpesaCode, code),
+            ne(payments.approvalStage, "voided")
+          )
+        )
         .limit(1);
       if (dupe) {
         skipped.push({ code, reason: "Transaction code already on the ledger" });

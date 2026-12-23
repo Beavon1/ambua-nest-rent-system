@@ -130,6 +130,36 @@ export interface NormalizedBackupResult {
   warnings: string[];
 }
 
+const PAYMENT_TEXT_FIELDS = [
+  "approvalStage",
+  "voidedAt",
+  "voidReason",
+  "voidedByName",
+  "chargeType",
+  "splitGroupId",
+  "splitParentId",
+] as const;
+const PAYMENT_AMOUNT_FIELDS = [
+  "rentAmount",
+  "waterAmount",
+  "powerAmount",
+  "penaltyAmount",
+  "depositAmount",
+] as const;
+
+/** Void state and allocations, copied only when the backup actually has them. */
+function paymentLedgerFields(rec: Record<string, unknown>): Partial<AmbuaBackupV3Payment> {
+  const fields: Partial<AmbuaBackupV3Payment> = {};
+  for (const key of PAYMENT_TEXT_FIELDS) {
+    if (typeof rec[key] === "string") fields[key] = rec[key].slice(0, 400);
+  }
+  for (const key of PAYMENT_AMOUNT_FIELDS) {
+    const amount = Number(rec[key]);
+    if (rec[key] !== undefined && Number.isFinite(amount) && amount >= 0) fields[key] = amount;
+  }
+  return fields;
+}
+
 export function normalizeAmbuaBackupInput(rawInput: unknown): NormalizedBackupResult {
   const root = asRecord(rawInput);
   if (!root) {
@@ -323,8 +353,8 @@ export function normalizeAmbuaBackupInput(rawInput: unknown): NormalizedBackupRe
     const status =
       rawStatus === "vacated" || rawStatus === "inactive" || rawStatus === "former"
         ? "vacated"
-        : rawStatus === "notice"
-        ? "notice"
+        : rawStatus === "notice" || rawStatus === "vacant"
+        ? rawStatus
         : "active";
 
     tenants.push({
@@ -405,6 +435,7 @@ export function normalizeAmbuaBackupInput(rawInput: unknown): NormalizedBackupRe
       paymentDate,
       billingPeriod,
       notes: pickString(rec, ["notes", "description", "remarks"]),
+      ...paymentLedgerFields(rec),
     });
   }
 

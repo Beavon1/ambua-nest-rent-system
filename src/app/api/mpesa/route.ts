@@ -240,7 +240,8 @@ export async function POST(request: NextRequest) {
         .where(
           and(
             eq(payments.agencyId, plot.agencyId),
-            eq(payments.mpesaCode, mpesaCode)
+            eq(payments.mpesaCode, mpesaCode),
+            ne(payments.approvalStage, "voided")
           )
         )
         .limit(1);
@@ -258,7 +259,8 @@ export async function POST(request: NextRequest) {
         .where(
           and(
             eq(payments.agencyId, plot.agencyId),
-            eq(payments.rawMessageHash, extracted.messageHash)
+            eq(payments.rawMessageHash, extracted.messageHash),
+            ne(payments.approvalStage, "voided")
           )
         )
         .limit(1);

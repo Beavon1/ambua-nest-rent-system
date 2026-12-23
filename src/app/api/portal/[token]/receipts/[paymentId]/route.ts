@@ -98,6 +98,7 @@ export async function GET(
     const rentAmount = Number(payment.rentAmount) || 0;
     const waterAmount = Number(payment.waterAmount) || 0;
     const powerAmount = Number(payment.powerAmount) || 0;
+    const depositAmount = Number(payment.depositAmount) || 0;
     const signature = (payment.landlordSignatureSnapshot || payment.agencySignatureSnapshot || "").trim();
     const signerName =
       (payment.landlordSignedByName || payment.agencySignerName || "").trim() ||
@@ -133,6 +134,7 @@ ${row("Billing period", formatPeriodLabel(payment.billingPeriod))}
 ${row("Payment method", payment.paymentMethod)}
 ${row("M-Pesa / reference", payment.mpesaCode)}
 ${rentAmount > 0 ? row("Rent portion", formatKES(rentAmount)) : ""}
+${depositAmount > 0 ? row("Security deposit portion", formatKES(depositAmount)) : ""}
 ${waterAmount > 0 ? row("Water portion", formatKES(waterAmount)) : ""}
 ${powerAmount > 0 ? row("Power portion", formatKES(powerAmount)) : ""}
 ${row("Verification code", payment.verificationCode)}

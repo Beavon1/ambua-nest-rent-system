@@ -19,6 +19,7 @@ import {
 } from "./format";
 import type { WhatsAppReceiptStatus } from "./types";
 import { writeAuditLog } from "./audit";
+import { chargeLabel, rentCredit } from "./payment-allocation";
 import { recordWhatsAppMessage } from "./whatsapp-log";
 
 export interface WhatsAppReceiptFormatInput {
@@ -33,6 +34,8 @@ export interface WhatsAppReceiptFormatInput {
   loggedAt: string;
   billingPeriod: string;
   amount: number;
+  /** What the money was for ("Rent", "Security Deposit", …). */
+  chargeLabel?: string;
   mpesaCode?: string;
   paymentMethod: string;
   plotName: string;
@@ -66,7 +69,7 @@ Tenant: *${input.tenantName}*
 Property & Unit: *${input.plotName} — Unit ${input.unitNumber}*
 Rent Period: *${formatPeriodLabel(input.billingPeriod)}*
 
-Amount Paid: *${formatKES(input.amount, currency)}*
+${input.chargeLabel && input.chargeLabel !== "Rent" ? `Payment For: *${input.chargeLabel}*\n` : ""}Amount Paid: *${formatKES(input.amount, currency)}*
 Payment Channel: *${input.paymentMethod}${input.mpesaCode ? ` · Ref: ${input.mpesaCode}` : ""}*
 Date of Payment: *${formatShortDate(input.paymentDate)}*
 Date Logged to System: *${formatDateTimeKE(input.loggedAt)}*
@@ -180,10 +183,7 @@ export async function dispatchWhatsAppReceipt(options: {
     (Number(tenant?.monthlyRent) || 0) +
     Math.max(0, Number(tenant?.arrearsBroughtForward) || 0) +
     (tenant?.lockoutActive ? Math.max(0, Number(tenant?.lockoutPenaltyDue) || 0) : 0);
-  const totalPaid = periodPayments.reduce(
-    (sum, p) => sum + (Number(p.amount) || 0),
-    0
-  );
+  const totalPaid = periodPayments.reduce((sum, p) => sum + rentCredit(p), 0);
   const remainingBalance = Math.max(0, expected - totalPaid);
   const creditBalance = totalPaid > expected ? totalPaid - expected : 0;
 
@@ -199,6 +199,7 @@ export async function dispatchWhatsAppReceipt(options: {
     loggedAt: payment.createdAt.toISOString(),
     billingPeriod: payment.billingPeriod,
     amount: Number(payment.amount) || 0,
+    chargeLabel: chargeLabel(payment),
     mpesaCode: payment.mpesaCode,
     paymentMethod: payment.paymentMethod,
     plotName: plot?.name || "Managed Plot",

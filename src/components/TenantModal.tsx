@@ -1,13 +1,15 @@
 "use client";
 
 import React, { useState } from "react";
-import { X, UserPlus, Save, AlertCircle } from "lucide-react";
+import { X, UserPlus, Save, AlertCircle, Camera } from "lucide-react";
 import type { PlotSummary, TenantLedgerItem } from "@/lib/types";
 import { getTodayISO } from "@/lib/format";
 import { TenantPortalLinkCard } from "./PortalLinkSecurityControls";
 
 export interface TenantSavePayload {
   id?: string;
+  /** Existing vacant unit to fill instead of creating a new one. */
+  vacantUnitId?: string;
   plotId: string;
   unitNumber: string;
   fullName: string;
@@ -29,6 +31,9 @@ interface TenantModalProps {
   onClose: () => void;
   plots: PlotSummary[];
   editingTenant: TenantLedgerItem | null;
+  /** All unit records, used to offer the vacant ones. */
+  tenants?: TenantLedgerItem[];
+  onOpenPhotos?: (tenant: TenantLedgerItem) => void;
   defaultPlotId?: string;
   defaultVacant?: boolean;
   onSave: (payload: TenantSavePayload) => Promise<void>;
@@ -48,6 +53,8 @@ function TenantModalInner({
   onClose,
   plots,
   editingTenant,
+  tenants = [],
+  onOpenPhotos,
   defaultPlotId,
   defaultVacant = false,
   onSave,
@@ -97,6 +104,22 @@ function TenantModalInner({
   const [notes, setNotes] = useState(editingTenant?.notes ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [vacantUnitId, setVacantUnitId] = useState("");
+
+  const vacantUnits = editingTenant
+    ? []
+    : tenants.filter((row) => row.plotId === plotId && row.status === "vacant");
+  const canFillVacant = status === "active" || status === "notice";
+  const chosenUnit = canFillVacant
+    ? vacantUnits.find((row) => row.id === vacantUnitId) ?? null
+    : null;
+
+  const chooseUnit = (id: string) => {
+    setVacantUnitId(id);
+    const unit = vacantUnits.find((row) => row.id === id);
+    setUnitNumber(unit?.unitNumber ?? "");
+    if (unit) setMonthlyRent(String(unit.monthlyRent));
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -118,6 +141,7 @@ function TenantModalInner({
     try {
       await onSave({
         id: editingTenant?.id,
+        vacantUnitId: chosenUnit?.id,
         plotId,
         unitNumber: unitNumber.trim(),
         fullName:
@@ -190,7 +214,13 @@ function TenantModalInner({
               </label>
               <select
                 value={plotId}
-                onChange={(e) => setPlotId(e.target.value)}
+                onChange={(e) => {
+                  setPlotId(e.target.value);
+                  if (vacantUnitId) {
+                    setVacantUnitId("");
+                    setUnitNumber("");
+                  }
+                }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
                 required
               >
@@ -210,12 +240,37 @@ function TenantModalInner({
                 type="text"
                 value={unitNumber}
                 onChange={(e) => setUnitNumber(e.target.value)}
+                readOnly={Boolean(chosenUnit)}
                 placeholder="e.g. A6"
                 className="font-numeric w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
                 required
               />
             </div>
           </div>
+
+          {canFillVacant && vacantUnits.length > 0 && (
+            <label className="block text-xs font-semibold text-slate-700">
+              Existing vacant unit
+              <select
+                value={chosenUnit?.id ?? ""}
+                onChange={(e) => chooseUnit(e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
+              >
+                <option value="">None, this is a new unit</option>
+                {vacantUnits.map((unit) => (
+                  <option key={unit.id} value={unit.id}>
+                    Unit {unit.unitNumber} (KES {unit.monthlyRent.toLocaleString("en-KE")}/month)
+                  </option>
+                ))}
+              </select>
+              {chosenUnit && (
+                <span className="mt-1 block font-normal text-slate-500">
+                  The tenant moves into this unit. Change the monthly rent below if it is
+                  different now.
+                </span>
+              )}
+            </label>
+          )}
 
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-700">
@@ -389,6 +444,17 @@ function TenantModalInner({
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
             />
           </div>
+
+          {editingTenant && onOpenPhotos && (
+            <button
+              type="button"
+              onClick={() => onOpenPhotos(editingTenant)}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              <Camera className="h-4 w-4" />
+              Move-in condition photos
+            </button>
+          )}
 
           {editingTenant && (
             <TenantPortalLinkCard

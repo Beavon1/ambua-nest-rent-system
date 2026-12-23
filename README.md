@@ -73,6 +73,7 @@ auto-submit the code.
 | `WHATSAPP_PHONE_NUMBER_ID` | platform owner only | Sender phone number id that belongs to the platform owner's workspace. |
 | `WHATSAPP_API_VERSION` | optional | Graph API version, default `v21.0`. |
 | `WHATSAPP_TEMPLATE_BREACH_NOTICE` | optional | Utility template name for eviction notices, default `tenancy_breach_notice`. |
+| `WHATSAPP_TEMPLATE_TENANT_PORTAL` | for automatic tenant links | Approved utility template for the tenant welcome link, default `tenant_portal_welcome` (language `en`). Five body variables in this order: tenant name, plot, unit, monthly rent, portal link. Without it, links reach only tenants who wrote to you in the last 24 hours. |
 | `WHATSAPP_TEMPLATE_WATER_REMINDER` | optional | Utility template name for water reminders, default `water_bill_reminder`. |
 | `WHATSAPP_TEMPLATE_UTILITY_BILL` | optional | Utility template used when dispatching itemized water/power bill messages outside the 24-hour window, default `water_bill_reminder` (same five variables: tenant, unit+property, period, total due, due date). |
 | `MPESA_CALLBACK_TOKEN` | recommended | Shared secret for the Daraja callback (`?token=` or `x-ambua-callback-token`). Unset = callbacks accepted unsigned (Safaricom does not sign C2B). |
@@ -909,3 +910,30 @@ Configure these deployment variables when publishing an Android package:
 - `NEXT_PUBLIC_ANDROID_APK_URL` — public HTTPS URL for the APK download link on `/download`.
 
 The Digital Asset Links endpoint returns `503` until both signing values are configured, avoiding an invalid association file. Update the fingerprint when the APK signing certificate changes.
+
+## Ledger corrections and tenant links
+
+**Tenant portal link template.** Submit this in Meta Business Manager as a *Utility* template named `tenant_portal_welcome`:
+
+```text
+Hello {{1}}, welcome to {{2}}.
+
+Unit: {{3}}
+Monthly rent: {{4}}
+
+Your private tenant portal: {{5}}
+
+Open it in your browser right away, or download the Android app (APK) from the same page. Please do not share or forward this link. It opens your personal account.
+```
+
+Creating an active tenant sends the link automatically. Its status (`sent`, `failed`, `skipped_no_phone`) shows under the phone number in **Tenants**, next to **Resend Link**.
+
+**Payments** (agency owner and office manager only, reason required, audited):
+
+- *Edit / Split* changes the category and billing month, or splits one payment into linked rows that share its transaction code. The parts must add up to the original amount.
+- *Void* covers every row of a transaction. Voided rows leave all balances and stay in the *Voided payments* list.
+- The recorded deposit and deposit payments are treated as the same money: the larger figure counts, never the sum.
+
+**Units.** One live record is allowed per plot and unit number; `A3`, `a 3` and `Unit A-3` are the same unit. If the database already holds duplicates, the unique index is skipped at boot and created after the last one is cleaned up in **Tenants → Duplicate units**.
+
+**Move-in photos after signing** are added as new, locked rows marked with the uploader and time. The signed agreement and earlier photos are never changed.

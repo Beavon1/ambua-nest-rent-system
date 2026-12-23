@@ -1,3 +1,4 @@
+import { UNIT_UNIQUE_INDEX_SQL } from "../lib/unit-key";
 import crypto from "crypto";
 import type { PoolClient } from "pg";
 import { pool } from "./index";
@@ -17,7 +18,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-23.1";
+export const BOOTSTRAP_VERSION = "2026-12-24.1";
 
 export interface BootstrapStatus {
   version: string;
@@ -2046,6 +2047,12 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
       `ALTER TABLE payments ADD COLUMN IF NOT EXISTS void_reason TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE payments ADD COLUMN IF NOT EXISTS offline_ticked_at TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE payments ADD COLUMN IF NOT EXISTS offline_ticked_by TEXT NOT NULL DEFAULT ''`,
+      // 2b. Split allocations, deposit category and void attribution (0012)
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS voided_by_name TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS voided_by_user_id TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS split_group_id TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS split_parent_id TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE payments ADD COLUMN IF NOT EXISTS deposit_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
       // 3. Commission proof paste & agency counter-stamp
       `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS due_date TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE remittances ADD COLUMN IF NOT EXISTS arrears_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
@@ -2066,6 +2073,28 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
     }
 
     /**
+     * 0012: both M-Pesa unique indexes must ignore split allocations (they share
+     * one verified transaction code) and voided rows. An index built before that
+     * rule existed is dropped here and rebuilt below with the new predicate.
+     */
+    await runOptionalStatement(
+      client,
+      "drop pre-0012 M-Pesa unique indexes",
+      `DO $$
+       DECLARE stale RECORD;
+       BEGIN
+         FOR stale IN
+           SELECT indexname FROM pg_indexes
+           WHERE schemaname = current_schema()
+             AND indexname IN ('uq_payments_mpesa_code_live', 'uq_payments_agency_mpesa_code')
+             AND (indexdef NOT LIKE '%split_parent_id%' OR indexdef NOT LIKE '%approval_stage%')
+         LOOP
+           EXECUTE format('DROP INDEX IF EXISTS %I', stale.indexname);
+         END LOOP;
+       END $$`
+    );
+
+    /**
      * 4. Partial unique index on live M-Pesa codes (VOIDs excluded).
      *
      * Pre-checked inside the DO block: if historical duplicates exist, the
@@ -2080,12 +2109,14 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
          SELECT COUNT(*) INTO duplicate_codes FROM (
            SELECT mpesa_code FROM payments
            WHERE COALESCE(mpesa_code, '') <> '' AND approval_stage <> 'voided'
+             AND split_parent_id = ''
            GROUP BY mpesa_code HAVING COUNT(*) > 1
          ) duplicates;
          IF duplicate_codes = 0 THEN
            CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_mpesa_code_live
              ON payments(mpesa_code)
-             WHERE COALESCE(mpesa_code, '') <> '' AND approval_stage <> 'voided';
+             WHERE COALESCE(mpesa_code, '') <> '' AND approval_stage <> 'voided'
+               AND split_parent_id = '';
          ELSE
            RAISE WARNING 'Skipped uq_payments_mpesa_code_live: % duplicate live M-Pesa code(s)', duplicate_codes;
          END IF;
@@ -2236,7 +2267,7 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
       `
         SELECT agency_id, mpesa_code, COUNT(*)::int AS n
         FROM payments
-        WHERE mpesa_code <> ''
+        WHERE mpesa_code <> '' AND approval_stage <> 'voided' AND split_parent_id = ''
         GROUP BY agency_id, mpesa_code
         HAVING COUNT(*) > 1
         LIMIT 5
@@ -2256,7 +2287,7 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
         `
           CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_agency_mpesa_code
           ON payments(agency_id, mpesa_code)
-          WHERE mpesa_code <> ''
+          WHERE mpesa_code <> '' AND approval_stage <> 'voided' AND split_parent_id = ''
         `
       );
     }
@@ -3148,12 +3179,34 @@ CREATE INDEX IF NOT EXISTS "idx_esign_signature_agency" ON "esign_signatures"("a
         ON utility_token_logs(agency_id, token_no) WHERE token_no <> ''`,
       `CREATE INDEX IF NOT EXISTS idx_utility_token_logs_plot
         ON utility_token_logs(plot_id, billing_period)`,
+      // ---- 0012: portal link delivery + post-signing move-in photos --------
+      `ALTER TABLE portal_access_links ADD COLUMN IF NOT EXISTS delivery_status TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE portal_access_links ADD COLUMN IF NOT EXISTS delivery_error TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE portal_access_links ADD COLUMN IF NOT EXISTS delivery_phone TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE portal_access_links ADD COLUMN IF NOT EXISTS delivery_channel TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE portal_access_links ADD COLUMN IF NOT EXISTS delivery_message_id TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE portal_access_links ADD COLUMN IF NOT EXISTS delivery_at TIMESTAMPTZ`,
+      `ALTER TABLE inspection_photos ADD COLUMN IF NOT EXISTS added_post_signing BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE house_inspections ADD COLUMN IF NOT EXISTS tenant_ack_requested_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE house_inspections ADD COLUMN IF NOT EXISTS tenant_ack_requested_by TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE house_inspections ADD COLUMN IF NOT EXISTS tenant_ack_at TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE house_inspections ADD COLUMN IF NOT EXISTS tenant_ack_name TEXT NOT NULL DEFAULT ''`,
+      `CREATE INDEX IF NOT EXISTS idx_payments_split_group ON payments(split_group_id)`,
       `CREATE INDEX IF NOT EXISTS idx_utility_token_logs_tenant
         ON utility_token_logs(tenant_id)`,
     ];
     for (const statement of utilityBillingDdl) {
       await client.query(statement);
     }
+
+    // 0012: one live row per physical unit (plot + normalised unit number).
+    // Skipped while historical duplicates exist; the unit clean-up tool retries
+    // it after every merge, and the API blocks new duplicates either way.
+    await runOptionalStatement(
+      client,
+      "unique live unit per plot",
+      UNIT_UNIQUE_INDEX_SQL
+    );
 
     // Record which bootstrap build completed. Never fatal: the marker is a
     // diagnostic, not a functional dependency.

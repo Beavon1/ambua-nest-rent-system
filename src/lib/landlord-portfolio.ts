@@ -12,6 +12,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { payments, plots, portalAccessLinks, tenants } from "@/db/schema";
+import { rentCredit } from "./payment-allocation";
 import { parsePlotIds } from "./portal-links";
 import { collectPlotSubmissions, landlordQueue } from "./portal-submissions-server";
 import { currentBillingMonth } from "./portal-link-server";
@@ -212,7 +213,7 @@ export async function buildLandlordPortfolioSummary(
       0
     );
     const rentCollected = (paymentsByPlot.get(plot.id) ?? []).reduce(
-      (sum, payment) => sum + toNumber(payment.amount),
+      (sum, payment) => sum + rentCredit(payment),
       0
     );
     const waterDue = plotTenants.reduce(

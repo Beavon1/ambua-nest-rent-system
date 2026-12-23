@@ -3,6 +3,8 @@ import { pool } from "@/db";
 import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
 import { normalizeAmbuaBackupInput } from "@/lib/backup-v3";
 import { normalizeMpesaCode } from "@/lib/format";
+import { phoneForStorage } from "@/lib/phone";
+import { isUnitIndexViolation } from "@/lib/unit-registry";
 import { forbiddenResponse, requireRoles, resolveActorContext } from "@/lib/rbac";
 import { staffCan } from "@/lib/staff";
 import type {
@@ -112,8 +114,10 @@ async function loadExistingMaps(
       payment_date: string;
       amount: number;
       mpesa_code: string;
+      approval_stage: string;
+      split_group_id: string;
     }>(
-      `SELECT pay.id, pay.tenant_id, pay.billing_period, pay.payment_date, pay.amount, pay.mpesa_code FROM payments pay INNER JOIN plots p ON pay.plot_id = p.id WHERE p.agency_id = $1`,
+      `SELECT pay.id, pay.tenant_id, pay.billing_period, pay.payment_date, pay.amount, pay.mpesa_code, pay.approval_stage, pay.split_group_id FROM payments pay INNER JOIN plots p ON pay.plot_id = p.id WHERE p.agency_id = $1`,
       [agencyId]
     ),
     client.query<{
@@ -183,6 +187,8 @@ async function loadExistingMaps(
   const paymentBySignature = new Map<string, { id: string }>();
   for (const row of paymentRes.rows) {
     paymentById.set(row.id, { id: row.id });
+    // Voided rows and split lines are only ever matched by their own id.
+    if (row.approval_stage === "voided" || row.split_group_id) continue;
     const code = normalizeMpesaCode(row.mpesa_code);
     if (code) {
       paymentByMpesa.set(code, { id: row.id });
@@ -449,6 +455,7 @@ async function upsertTenantsBatch(
   tenantIdMap: Record<string, string>,
   stats: RestoreStats
 ) {
+  const incomingIds = new Set(incomingTenants.map((t) => t.id).filter(Boolean));
   for (const batch of chunkArray(incomingTenants, CHUNK_SIZE)) {
     await client.query("BEGIN");
     try {
@@ -511,10 +518,15 @@ async function upsertTenantsBatch(
         const unitKey = `${resolvedPlotId}::${keyStr(unitNumber)}`;
         const unitNameKey = `${resolvedPlotId}::${keyStr(unitNumber)}::${keyStr(fullName)}`;
 
+        // A former and a current tenant can share a unit number. When the backup
+        // lists both, each keeps their own record.
+        const sameUnit = maps.tenantByPlotUnit.get(unitKey);
+        const occupiedByOther =
+          Boolean(t.id) && Boolean(sameUnit) && incomingIds.has(sameUnit?.id ?? "");
         const existing =
           (t.id ? maps.tenantById.get(t.id) : undefined) ??
           maps.tenantByPlotUnitName.get(unitNameKey) ??
-          maps.tenantByPlotUnit.get(unitKey);
+          (occupiedByOther ? undefined : sameUnit);
 
         const resolvedId =
           existing?.id ??
@@ -526,76 +538,91 @@ async function upsertTenantsBatch(
               ));
 
         const status =
-          t.status === "vacated" || t.status === "notice" ? t.status : "active";
+          t.status === "vacated" || t.status === "notice" || t.status === "vacant"
+            ? t.status
+            : "active";
         const monthlyRent = Math.max(0, Number(t.monthlyRent) || 0);
         const depositAmount = Math.max(0, Number(t.depositAmount) || 0);
         const arrears = Number(t.arrearsBroughtForward) || 0;
 
-        if (existing) {
-          await client.query(
-            `
-            UPDATE tenants
-            SET
-              plot_id = $2,
-              unit_number = $3,
-              full_name = $4,
-              phone = CASE WHEN $5 <> '' THEN $5 ELSE phone END,
-              id_number = CASE WHEN $6 <> '' THEN $6 ELSE id_number END,
-              monthly_rent = $7,
-              deposit_amount = CASE WHEN $8 > 0 THEN $8 ELSE deposit_amount END,
-              arrears_brought_forward = $9,
-              status = $10,
-              move_in_date = CASE WHEN $11 <> '' THEN $11 ELSE move_in_date END,
-              notes = CASE WHEN $12 <> '' THEN $12 ELSE notes END,
-              updated_at = NOW()
-            WHERE id = $1
-            `,
-            [
-              resolvedId,
-              resolvedPlotId,
-              unitNumber,
-              fullName,
-              t.phone ?? "",
-              t.idNumber ?? "",
-              monthlyRent,
-              depositAmount,
-              arrears,
-              status,
-              t.moveInDate ?? "",
-              t.notes ?? "",
-            ]
+        await client.query("SAVEPOINT restore_tenant");
+        try {
+          if (existing) {
+            await client.query(
+              `
+              UPDATE tenants
+              SET
+                plot_id = $2,
+                unit_number = $3,
+                full_name = $4,
+                phone = CASE WHEN $5 <> '' THEN $5 ELSE phone END,
+                id_number = CASE WHEN $6 <> '' THEN $6 ELSE id_number END,
+                monthly_rent = $7,
+                deposit_amount = CASE WHEN $8 > 0 THEN $8 ELSE deposit_amount END,
+                arrears_brought_forward = $9,
+                status = $10,
+                move_in_date = CASE WHEN $11 <> '' THEN $11 ELSE move_in_date END,
+                notes = CASE WHEN $12 <> '' THEN $12 ELSE notes END,
+                updated_at = NOW()
+              WHERE id = $1
+              `,
+              [
+                resolvedId,
+                resolvedPlotId,
+                unitNumber,
+                fullName,
+                phoneForStorage(t.phone),
+                t.idNumber ?? "",
+                monthlyRent,
+                depositAmount,
+                arrears,
+                status,
+                t.moveInDate ?? "",
+                t.notes ?? "",
+              ]
+            );
+            stats.tenantsUpdated += 1;
+          } else {
+            await client.query(
+              `
+              INSERT INTO tenants (
+                id, plot_id, unit_number, full_name, phone, id_number, monthly_rent, deposit_amount, arrears_brought_forward, status, move_in_date, notes, agency_id
+              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+              ON CONFLICT (id) DO UPDATE SET
+                full_name = EXCLUDED.full_name,
+                unit_number = EXCLUDED.unit_number,
+                phone = EXCLUDED.phone,
+                monthly_rent = EXCLUDED.monthly_rent,
+                status = EXCLUDED.status,
+                updated_at = NOW()
+              `,
+              [
+                resolvedId,
+                resolvedPlotId,
+                unitNumber,
+                fullName,
+                phoneForStorage(t.phone),
+                t.idNumber ?? "",
+                monthlyRent,
+                depositAmount || monthlyRent,
+                arrears,
+                status,
+                t.moveInDate ?? "",
+                t.notes ?? "",
+                maps.agencyId,
+              ]
+            );
+            stats.tenantsInserted += 1;
+          }
+          await client.query("RELEASE SAVEPOINT restore_tenant");
+        } catch (error) {
+          // One live record per unit: keep the one already on file.
+          if (!isUnitIndexViolation(error)) throw error;
+          await client.query("ROLLBACK TO SAVEPOINT restore_tenant");
+          stats.warnings.push(
+            `Skipped tenant "${fullName}": Unit ${unitNumber} already has a live record on this plot.`
           );
-          stats.tenantsUpdated += 1;
-        } else {
-          await client.query(
-            `
-            INSERT INTO tenants (
-              id, plot_id, unit_number, full_name, phone, id_number, monthly_rent, deposit_amount, arrears_brought_forward, status, move_in_date, notes
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-            ON CONFLICT (id) DO UPDATE SET
-              full_name = EXCLUDED.full_name,
-              unit_number = EXCLUDED.unit_number,
-              phone = EXCLUDED.phone,
-              monthly_rent = EXCLUDED.monthly_rent,
-              status = EXCLUDED.status,
-              updated_at = NOW()
-            `,
-            [
-              resolvedId,
-              resolvedPlotId,
-              unitNumber,
-              fullName,
-              t.phone ?? "",
-              t.idNumber ?? "",
-              monthlyRent,
-              depositAmount || monthlyRent,
-              arrears,
-              status,
-              t.moveInDate ?? "",
-              t.notes ?? "",
-            ]
-          );
-          stats.tenantsInserted += 1;
+          continue;
         }
 
         maps.tenantById.set(resolvedId, {
@@ -689,7 +716,12 @@ async function upsertPaymentsBatch(
   tenantIdMap: Record<string, string>,
   stats: RestoreStats
 ) {
-  for (const batch of chunkArray(incomingPayments, CHUNK_SIZE)) {
+  // Originals first, so split lines can point at the id they were restored under.
+  const ordered = [...incomingPayments].sort(
+    (a, b) => Number(Boolean(a.splitParentId)) - Number(Boolean(b.splitParentId))
+  );
+  const restoredIds = new Map<string, string>();
+  for (const batch of chunkArray(ordered, CHUNK_SIZE)) {
     await client.query("BEGIN");
     try {
       for (const pay of batch) {
@@ -719,16 +751,38 @@ async function upsertPaymentsBatch(
           amount * 100
         )}`;
 
+        const matchById =
+          Boolean(pay.id) && (pay.approvalStage === "voided" || Boolean(pay.splitGroupId));
         const existing =
           (pay.id ? maps.paymentById.get(pay.id) : undefined) ??
-          (mpesaCode ? maps.paymentByMpesa.get(mpesaCode) : undefined) ??
-          maps.paymentBySignature.get(sig);
+          (matchById
+            ? undefined
+            : (mpesaCode ? maps.paymentByMpesa.get(mpesaCode) : undefined) ??
+              maps.paymentBySignature.get(sig));
 
         const resolvedId =
           existing?.id ??
           (pay.id && pay.id.trim()
             ? pay.id.trim()
             : makeSlugId("pay", mpesaCode || sig));
+        if (pay.id) restoredIds.set(pay.id, resolvedId);
+        const mapGroup = (id: string | undefined) =>
+          id === undefined ? null : (restoredIds.get(id) ?? id);
+        // null = the backup predates this column: keep what is stored.
+        const ledger = [
+          pay.approvalStage || null,
+          pay.voidedAt ?? null,
+          pay.voidReason ?? null,
+          pay.voidedByName ?? null,
+          pay.chargeType || null,
+          pay.rentAmount ?? null,
+          pay.waterAmount ?? null,
+          pay.powerAmount ?? null,
+          pay.penaltyAmount ?? null,
+          pay.depositAmount ?? null,
+          mapGroup(pay.splitGroupId),
+          mapGroup(pay.splitParentId),
+        ];
 
         if (existing) {
           await client.query(
@@ -743,6 +797,18 @@ async function upsertPaymentsBatch(
               payment_date = $7,
               billing_period = $8,
               notes = CASE WHEN $9 <> '' THEN $9 ELSE notes END,
+              approval_stage = COALESCE($10, approval_stage),
+              voided_at = COALESCE($11, voided_at),
+              void_reason = COALESCE($12, void_reason),
+              voided_by_name = COALESCE($13, voided_by_name),
+              charge_type = COALESCE($14, charge_type),
+              rent_amount = COALESCE($15, rent_amount),
+              water_amount = COALESCE($16, water_amount),
+              power_amount = COALESCE($17, power_amount),
+              penalty_amount = COALESCE($18, penalty_amount),
+              deposit_amount = COALESCE($19, deposit_amount),
+              split_group_id = COALESCE($20, split_group_id),
+              split_parent_id = COALESCE($21, split_parent_id),
               updated_at = NOW()
             WHERE id = $1
             `,
@@ -756,6 +822,7 @@ async function upsertPaymentsBatch(
               pay.paymentDate,
               pay.billingPeriod,
               pay.notes ?? "",
+              ...ledger,
             ]
           );
           stats.paymentsUpdated += 1;
@@ -763,8 +830,13 @@ async function upsertPaymentsBatch(
           await client.query(
             `
             INSERT INTO payments (
-              id, plot_id, tenant_id, amount, mpesa_code, payment_method, payment_date, billing_period, notes
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+              id, plot_id, tenant_id, amount, mpesa_code, payment_method, payment_date, billing_period, notes,
+              approval_stage, voided_at, void_reason, voided_by_name, charge_type, rent_amount, water_amount,
+              power_amount, penalty_amount, deposit_amount, split_group_id, split_parent_id, agency_id
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,
+              COALESCE($10, 'final_approved'), COALESCE($11, ''), COALESCE($12, ''), COALESCE($13, ''),
+              COALESCE($14, 'rent'), COALESCE($15, 0), COALESCE($16, 0), COALESCE($17, 0), COALESCE($18, 0),
+              COALESCE($19, 0), COALESCE($20, ''), COALESCE($21, ''), $22)
             ON CONFLICT (id) DO UPDATE SET
               amount = EXCLUDED.amount,
               mpesa_code = CASE WHEN EXCLUDED.mpesa_code <> '' THEN EXCLUDED.mpesa_code ELSE payments.mpesa_code END,
@@ -782,14 +854,18 @@ async function upsertPaymentsBatch(
               pay.paymentDate,
               pay.billingPeriod,
               pay.notes ?? "",
+              ...ledger,
+              maps.agencyId,
             ]
           );
           stats.paymentsInserted += 1;
         }
 
         maps.paymentById.set(resolvedId, { id: resolvedId });
-        if (mpesaCode) maps.paymentByMpesa.set(mpesaCode, { id: resolvedId });
-        maps.paymentBySignature.set(sig, { id: resolvedId });
+        if (!matchById) {
+          if (mpesaCode) maps.paymentByMpesa.set(mpesaCode, { id: resolvedId });
+          maps.paymentBySignature.set(sig, { id: resolvedId });
+        }
       }
       await client.query("COMMIT");
     } catch (error) {

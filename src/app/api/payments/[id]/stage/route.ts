@@ -13,6 +13,7 @@ import {
   resolveActorContext,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { requireLedgerAdmin } from "@/lib/payment-route-guard";
 import { staffCan } from "@/lib/staff";
 import { sanitizeMultilineText } from "@/lib/sanitize";
 import {
@@ -99,7 +100,7 @@ const advanceSchema = z.object({
   /** Reject instead of advance: sends the rejection notice exactly once. */
   reject: z.boolean().optional().default(false),
   /** `voided` removes the money; `under_review` sends it back for correction. */
-  outcome: z.enum(["voided", "under_review"]).optional().default("voided"),
+  outcome: z.enum(["voided", "under_review"]).optional(),
 });
 
 /**
@@ -153,6 +154,19 @@ export async function POST(
       if (scopeErr) return scopeErr;
     }
 
+    // Only agency admins may take money off the ledger, and always with a reason.
+    const outcome = parsed.data.outcome ?? (actor.role === "admin" ? "voided" : "under_review");
+    if (parsed.data.reject ? outcome === "voided" : parsed.data.stage === "voided") {
+      const voidDenied = await requireLedgerAdmin(actor, "void payments");
+      if (voidDenied) return voidDenied;
+      if (parsed.data.note.trim().length < 5) {
+        return Response.json(
+          { error: "Give a reason for voiding this payment.", code: "REASON_REQUIRED" },
+          { status: 400 }
+        );
+      }
+    }
+
     // Rejection path: one notice, one stage event, no extra ledger change.
     if (parsed.data.reject) {
       const rejected = await rejectPaymentSubmission({
@@ -163,7 +177,7 @@ export async function POST(
         actorRole:
           actor.role === "landlord" ? "landlord" : actor.role === "caretaker" ? "caretaker" : "admin",
         actorName: actor.actorName || actor.role,
-        outcome: parsed.data.outcome,
+        outcome,
         notify: parsed.data.notify,
       });
       if (!rejected.ok) {

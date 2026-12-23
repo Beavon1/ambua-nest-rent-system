@@ -20,6 +20,7 @@ import {
   Users,
   Wrench,
 } from "lucide-react";
+import { PortalConditionPhotos } from "./PortalConditionPhotos";
 import { formatKES, formatPeriodLabel, formatShortDate } from "@/lib/format";
 import { ComplianceFooter } from "./ComplianceFooter";
 import { CaretakerSubmissionsPanel } from "./CaretakerSubmissionsPanel";
@@ -624,6 +625,17 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
           )}
         </section>
       ))}
+
+      <PortalConditionPhotos
+        token={token}
+        role={isLandlord ? "landlord" : "caretaker"}
+        units={roster
+          .filter((entry) => entry.status === "active" || entry.status === "notice")
+          .map((entry) => ({
+            tenantId: entry.tenantId,
+            label: `Unit ${entry.unitNumber} · ${entry.fullName}`,
+          }))}
+      />
 
       {/* Caretaker: water bill capture */}
       {canWater && (

@@ -8,6 +8,7 @@ import {
   Link2,
   Loader2,
   RotateCw,
+  Send,
   ShieldAlert,
   Trash2,
 } from "lucide-react";
@@ -21,6 +22,37 @@ interface ScopedLink {
   isActive: boolean;
   url: string;
   accessCount: number;
+  deliveryStatus?: string;
+  deliveryError?: string;
+  deliveryAt?: string;
+}
+
+interface DeliveryReply {
+  status: string;
+  alreadySent: boolean;
+  error: string;
+  manualLink: string;
+}
+
+const DELIVERY_LABELS: Record<string, { label: string; className: string }> = {
+  sent: { label: "Sent on WhatsApp", className: "bg-emerald-100 text-emerald-900" },
+  sending: { label: "Sending", className: "bg-slate-100 text-slate-700" },
+  failed: { label: "Not delivered", className: "bg-red-100 text-red-800" },
+  skipped_no_phone: { label: "No valid phone", className: "bg-amber-100 text-amber-900" },
+  "": { label: "Not sent yet", className: "bg-slate-100 text-slate-700" },
+};
+
+/** WhatsApp delivery state of a tenant's portal link. */
+export function PortalDeliveryBadge({ status, title }: { status: string; title?: string }) {
+  const meta = DELIVERY_LABELS[status] ?? DELIVERY_LABELS[""];
+  return (
+    <span
+      title={title || undefined}
+      className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${meta.className}`}
+    >
+      {meta.label}
+    </span>
+  );
 }
 
 interface TenantPortalLinkCardProps {
@@ -41,6 +73,8 @@ export function TenantPortalLinkCard({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [revealed, setRevealed] = useState(false);
+  const [sendOnIssue, setSendOnIssue] = useState(true);
+  const [manualLink, setManualLink] = useState("");
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -70,6 +104,49 @@ export function TenantPortalLinkCard({
     return () => clearTimeout(timer);
   }, [load]);
 
+  const applyDelivery = (delivery: DeliveryReply | null | undefined, done: string) => {
+    setManualLink(delivery?.manualLink && delivery.status !== "sent" ? delivery.manualLink : "");
+    if (!delivery) return setNotice({ type: "ok", text: done });
+    setLink((prev) =>
+      prev
+        ? {
+            ...prev,
+            deliveryStatus: delivery.status,
+            deliveryError: delivery.error,
+            deliveryAt: new Date().toISOString(),
+          }
+        : prev
+    );
+    setNotice(
+      delivery.status === "sent"
+        ? { type: "ok", text: `${done} Sent to ${tenantName} on WhatsApp.` }
+        : delivery.status === "sending"
+          ? { type: "ok", text: "The link is already being sent." }
+          : { type: "err", text: `${done} WhatsApp: ${delivery.error}` }
+    );
+  };
+
+  const resendLink = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/tenants/${encodeURIComponent(tenantId)}/portal-link`, {
+        method: "POST",
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setNotice({ type: "err", text: json.error || "Could not send the link." });
+        return;
+      }
+      if (!link) await load();
+      applyDelivery(json.delivery, "");
+    } catch {
+      setNotice({ type: "err", text: "Network error sending the link." });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const generateLink = async () => {
     setBusy(true);
     setNotice(null);
@@ -82,6 +159,7 @@ export function TenantPortalLinkCard({
           tenantId,
           recipientName: tenantName,
           recipientPhone: tenantPhone,
+          sendWhatsApp: sendOnIssue,
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -91,7 +169,7 @@ export function TenantPortalLinkCard({
       }
       setLink(json.link as ScopedLink);
       setRevealed(true);
-      setNotice({ type: "ok", text: "New tenant portal link created." });
+      applyDelivery(json.delivery, "New tenant portal link created.");
     } catch {
       setNotice({ type: "err", text: "Network error creating tenant link." });
     } finally {
@@ -116,7 +194,11 @@ export function TenantPortalLinkCard({
     try {
       const res = await fetch(
         `/api/admin/portal-links/${encodeURIComponent(link.id)}/rotate`,
-        { method: "POST" }
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sendWhatsApp: sendOnIssue }),
+        }
       );
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -125,7 +207,7 @@ export function TenantPortalLinkCard({
       }
       setLink(json.link as ScopedLink);
       setRevealed(true);
-      setNotice({ type: "ok", text: "Portal link rotated — old link invalidated." });
+      applyDelivery(json.delivery, "Link re-issued. The old link no longer works.");
     } catch {
       setNotice({ type: "err", text: "Network error rotating link." });
     } finally {
@@ -220,7 +302,40 @@ export function TenantPortalLinkCard({
         </div>
       )}
 
+      {link?.isActive && (
+        <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+          <PortalDeliveryBadge status={link.deliveryStatus ?? ""} title={link.deliveryError} />
+          {link.deliveryStatus === "sent" && link.deliveryAt && (
+            <span>{new Date(link.deliveryAt).toLocaleString("en-KE")}</span>
+          )}
+          {link.deliveryStatus === "failed" && link.deliveryError && (
+            <span className="text-rose-700">{link.deliveryError}</span>
+          )}
+        </p>
+      )}
+
+      <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700">
+        <input
+          type="checkbox"
+          checked={sendOnIssue}
+          onChange={(event) => setSendOnIssue(event.target.checked)}
+          className="h-4 w-4 accent-[#064E3B]"
+        />
+        Send new link to tenant via WhatsApp
+      </label>
+
       <div className="flex flex-wrap items-center gap-1.5">
+        {link?.isActive && (
+          <button
+            type="button"
+            onClick={() => void resendLink()}
+            disabled={busy || loading}
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-900 transition hover:bg-emerald-100 disabled:opacity-50"
+          >
+            <Send className="h-3 w-3" />
+            {link.deliveryStatus === "sent" ? "Resend Link" : "Send Link"}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void rotateLink()}
@@ -232,7 +347,7 @@ export function TenantPortalLinkCard({
           ) : (
             <RotateCw className="h-3 w-3" />
           )}
-          {link ? "Rotate Portal Link" : "Generate Portal Link"}
+          {link ? "Rotate / Re-issue Portal Link" : "Generate Portal Link"}
         </button>
         {link?.isActive && (
           <button
@@ -253,7 +368,17 @@ export function TenantPortalLinkCard({
             notice.type === "ok" ? "text-emerald-800" : "text-rose-700"
           }`}
         >
-          {notice.text}
+          {notice.text}{" "}
+          {manualLink && (
+            <a
+              href={manualLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-emerald-800 underline"
+            >
+              Send it from your own WhatsApp
+            </a>
+          )}
         </p>
       )}
     </div>

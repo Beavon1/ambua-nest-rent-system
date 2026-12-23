@@ -32,6 +32,7 @@ import {
   remittances,
   tenants,
 } from "@/db/schema";
+import { rentCredit } from "./payment-allocation";
 import { formatKES, formatPeriodLabel, normalizeMpesaCode } from "./format";
 import { parseMpesaMessage } from "./mpesa";
 import { commissionDueDate, daysUntilEAT, eatDateISO, formatEAT } from "./time-eat";
@@ -153,7 +154,7 @@ export async function buildCommissionLedger(
           payment.billingPeriod === period &&
           payment.approvalStage !== "voided"
       )
-      .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+      .reduce((sum, payment) => sum + rentCredit(payment), 0);
 
     const arrearsAmount = tenantRows
       .filter((tenant) => tenant.plotId === plot.id && tenant.status === "active")

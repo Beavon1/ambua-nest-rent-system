@@ -72,6 +72,8 @@ export interface ChargeSplit {
   water: number;
   power: number;
   penalty: number;
+  /** Refundable security deposit — held for the tenant, never paid out. */
+  deposit: number;
   total: number;
 }
 
@@ -88,13 +90,15 @@ export function chargeSplitOf(payment: {
   waterAmount?: number | null;
   powerAmount?: number | null;
   penaltyAmount?: number | null;
+  depositAmount?: number | null;
   chargeType?: string | null;
 }): ChargeSplit {
   const explicit =
     (Number(payment.rentAmount) || 0) +
     (Number(payment.waterAmount) || 0) +
     (Number(payment.powerAmount) || 0) +
-    (Number(payment.penaltyAmount) || 0);
+    (Number(payment.penaltyAmount) || 0) +
+    (Number(payment.depositAmount) || 0);
   const total = Number(payment.amount) || 0;
   if (explicit > 0) {
     return {
@@ -102,6 +106,7 @@ export function chargeSplitOf(payment: {
       water: Number(payment.waterAmount) || 0,
       power: Number(payment.powerAmount) || 0,
       penalty: Number(payment.penaltyAmount) || 0,
+      deposit: Number(payment.depositAmount) || 0,
       total,
     };
   }
@@ -111,6 +116,7 @@ export function chargeSplitOf(payment: {
     water: chargeType === "water" ? total : 0,
     power: chargeType === "power" ? total : 0,
     penalty: chargeType === "penalty" ? total : 0,
+    deposit: chargeType === "deposit" ? total : 0,
     total,
   };
 }
@@ -211,7 +217,8 @@ export async function plotCollectionSnapshot(input: {
   let rent = 0;
   for (const payment of list) {
     const split = chargeSplitOf(payment);
-    gross += split.total;
+    // A deposit is a refundable liability, not landlord income.
+    gross += split.total - split.deposit;
     rent += split.rent;
   }
 

@@ -1,7 +1,8 @@
 import React from "react";
 import Link from "next/link";
+import { rentCredit } from "@/lib/payment-allocation";
 import { redirect } from "next/navigation";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { agencies, payments, plots, tenants } from "@/db/schema";
 import { PLATFORM_DEFAULT_PHONES } from "@/lib/platform-contact";
@@ -109,12 +110,13 @@ export default async function A4ReceiptPage({
   }
 
   const history = await db
-    .select({ amount: payments.amount, paymentDate: payments.paymentDate })
+    .select()
     .from(payments)
     .where(
       and(
         eq(payments.tenantId, row.payment.tenantId),
-        eq(payments.agencyId, row.payment.agencyId)
+        eq(payments.agencyId, row.payment.agencyId),
+        ne(payments.approvalStage, "voided")
       )
     )
     .orderBy(asc(payments.paymentDate))
@@ -178,7 +180,7 @@ export default async function A4ReceiptPage({
   const landlordSigned = Boolean((row.payment.landlordSignatureSnapshot || "").trim());
 
   const expectedRent = Number(row.tenant?.monthlyRent) || 0;
-  const totalPaid = history.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+  const totalPaid = history.reduce((sum, item) => sum + rentCredit(item), 0);
   const arrears = Number(row.tenant?.arrearsBroughtForward) || 0;
 
 
@@ -241,7 +243,7 @@ export default async function A4ReceiptPage({
           <span>{formatKES(expectedRent)}</span>
         </div>
         <div className="flex justify-between text-[9px]">
-          <span>Total paid to date</span>
+          <span>Rent paid to date</span>
           <span>{formatKES(totalPaid)}</span>
         </div>
         <div className="flex justify-between text-[9px]">
@@ -440,7 +442,7 @@ export default async function A4ReceiptPage({
         <section className="mt-4 grid grid-cols-4 gap-2 text-center">
           {[
             { label: "Expected rent", value: formatKES(expectedRent) },
-            { label: "Total paid", value: formatKES(totalPaid) },
+            { label: "Rent paid", value: formatKES(totalPaid) },
             { label: "Credit c/f", value: formatKES(credit) },
             { label: "Arrears", value: formatKES(arrears) },
           ].map((cell) => (
@@ -471,7 +473,7 @@ export default async function A4ReceiptPage({
             <p className="mt-2 text-[9px] font-black uppercase tracking-widest text-slate-500">
               Payment performance
             </p>
-            <PerformanceSparkline values={history.map((item) => Number(item.amount) || 0)} />
+            <PerformanceSparkline values={history.map((item) => rentCredit(item))} />
           </div>
           <div className="rounded-lg border border-slate-300 p-2">
             <p className="text-[9px] font-black uppercase tracking-widest text-slate-500">

@@ -523,24 +523,37 @@ export function receiptBreakdown(payment: {
   waterAmount?: number | null;
   powerAmount?: number | null;
   penaltyAmount?: number | null;
+  depositAmount?: number | null;
   chargeType?: string | null;
 }): ReceiptBreakdownLine[] {
   const rent = Number(payment.rentAmount) || 0;
   const water = Number(payment.waterAmount) || 0;
   const power = Number(payment.powerAmount) || 0;
   const penalty = Number(payment.penaltyAmount) || 0;
-  const explicit = rent + water + power + penalty;
+  const deposit = Number(payment.depositAmount) || 0;
+  const explicit = rent + water + power + penalty + deposit;
 
   if (explicit <= 0) {
     const total = Number(payment.amount) || 0;
     const type = payment.chargeType ?? "rent";
     const label =
-      type === "water" ? "Water" : type === "power" ? "Power" : type === "penalty" ? "Penalty" : "Rent";
+      type === "water"
+        ? "Water"
+        : type === "power"
+          ? "Power"
+          : type === "penalty"
+            ? "Penalty"
+            : type === "deposit"
+              ? "Security Deposit"
+              : type === "other"
+                ? "Other"
+                : "Rent";
     return [{ label, amount: total, note: "" }];
   }
 
   return [
     rent > 0 ? { label: "Rent", amount: rent, note: "" } : null,
+    deposit > 0 ? { label: "Security Deposit", amount: deposit, note: "refundable" } : null,
     water > 0 ? { label: "Water", amount: water, note: "meter" } : null,
     power > 0 ? { label: "Power", amount: power, note: "meter / token" } : null,
     penalty > 0 ? { label: "Penalty", amount: penalty, note: "" } : null,

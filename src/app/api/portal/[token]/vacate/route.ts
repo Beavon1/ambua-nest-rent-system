@@ -13,6 +13,7 @@ import {
 import { resolvePortalLinkWithRateLimit } from "@/lib/portal-link-server";
 import { getTodayISO } from "@/lib/format";
 import { writeAuditLog } from "@/lib/audit";
+import { rentCredit } from "@/lib/payment-allocation";
 import { decodeMeta, encodeMeta, type SubmissionMeta } from "@/lib/submission-meta";
 import { sanitizeMultilineText, sanitizePlainLine } from "@/lib/sanitize";
 import { normalizeKenyanPhone } from "@/lib/phone";
@@ -170,7 +171,7 @@ export async function POST(
       // verified payments (voided receipts excluded).
       const month = today.slice(0, 7);
       const monthPayments = await db
-        .select({ amount: payments.amount, approvalStage: payments.approvalStage })
+        .select()
         .from(payments)
         .where(
           and(
@@ -182,7 +183,7 @@ export async function POST(
         .limit(200);
       const paidThisMonth = monthPayments
         .filter((p) => p.approvalStage !== "voided")
-        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+        .reduce((sum, p) => sum + rentCredit(p), 0);
       const arrearsSnapshot = Math.max(
         0,
         Number(tenant.monthlyRent || 0) + Number(tenant.arrearsBroughtForward || 0) - paidThisMonth

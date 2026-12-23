@@ -23,6 +23,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { PortalConditionPhotos } from "./PortalConditionPhotos";
 import type { PortalPayload } from "@/lib/portal-link-server";
 import { formatKES, formatPlotName } from "@/lib/format";
 import { compressPhotos, type CompressedPhoto } from "@/lib/compress-image";
@@ -561,6 +562,8 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
         )}
       </section>
 
+      <PortalConditionPhotos token={token} role="tenant" />
+
       {/* Verified Payment History + stamped receipts */}
       <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">
         <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
@@ -580,6 +583,9 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
               if ((pay.rentAmount ?? 0) > 0) splitParts.push(`Rent ${formatKES(pay.rentAmount)}`);
               if ((pay.waterAmount ?? 0) > 0) splitParts.push(`Water ${formatKES(pay.waterAmount)}`);
               if ((pay.powerAmount ?? 0) > 0) splitParts.push(`Power ${formatKES(pay.powerAmount)}`);
+              if ((pay.depositAmount ?? 0) > 0) {
+                splitParts.push(`Security Deposit ${formatKES(pay.depositAmount)}`);
+              }
               return (
                 <li
                   key={pay.id}

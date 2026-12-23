@@ -33,6 +33,9 @@ import { formatKES, formatShortDate, getTodayISO } from "@/lib/format";
 import { BrandLogo } from "./BrandLogo";
 import { OfficialStamp } from "./OfficialStamp";
 import { buildApiHeaders } from "@/lib/role-headers";
+import { compressPhoto } from "@/lib/compress-image";
+import { MAX_PHOTOS } from "@/lib/submission-meta";
+import { PostSigningBadge } from "./PortalConditionPhotos";
 
 interface InspectionSectionProps {
   agency: Agency;
@@ -41,52 +44,17 @@ interface InspectionSectionProps {
   inspections: HouseInspectionItem[];
   activeRole: ViewRole;
   lockedTenantId?: string;
+  /** Unit to open first; the user can still switch. */
+  initialTenantId?: string;
   linkedAgreementId?: string;
   embedded?: boolean;
   onRefresh: () => Promise<void>;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
-async function compressImageToDataUrl(
-  file: File,
-  maxDim = 960
-): Promise<string> {
-  const rawUrl: string = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("Could not read image file."));
-    reader.readAsDataURL(file);
-  });
-
-  if (file.type === "image/svg+xml") return rawUrl;
-
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
-      if (scale >= 1 && rawUrl.length < 320_000) {
-        resolve(rawUrl);
-        return;
-      }
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(img.width * scale));
-      canvas.height = Math.max(1, Math.round(img.height * scale));
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        resolve(rawUrl);
-        return;
-      }
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      resolve(canvas.toDataURL("image/jpeg", 0.78));
-    };
-    img.onerror = () => resolve(rawUrl);
-    img.src = rawUrl;
-  });
-}
-
 export function InspectionSection(props: InspectionSectionProps) {
   const [pickedTenantId, setPickedTenantId] = useState<string>(
-    props.lockedTenantId || props.tenants[0]?.id || ""
+    props.lockedTenantId || props.initialTenantId || props.tenants[0]?.id || ""
   );
 
   const effectiveTenantId =
@@ -131,6 +99,7 @@ function InspectionSectionInner({
   tenants,
   activeRole,
   lockedTenantId,
+  initialTenantId,
   embedded = false,
   currentTenant,
   linkedAgreement,
@@ -154,7 +123,7 @@ function InspectionSectionInner({
   const moveOutLocked = Boolean(inspection?.moveOutLocked);
 
   const [uploadPhase, setUploadPhase] = useState<InspectionPhase>(
-    moveInLocked && !moveOutLocked ? "move_out" : "move_in"
+    moveInLocked && !moveOutLocked && !initialTenantId ? "move_out" : "move_in"
   );
   const [areaLabel, setAreaLabel] = useState<string>("Walls");
   const [customArea, setCustomArea] = useState<string>("");
@@ -174,6 +143,7 @@ function InspectionSectionInner({
   const [damageDeductionDraft, setDamageDeductionDraft] = useState<string>(
     String(inspection?.damageDeductionEstimate ?? 0)
   );
+  const [ackBusy, setAckBusy] = useState<boolean>(false);
   const [savingNotes, setSavingNotes] = useState<boolean>(false);
   const [lockingPhase, setLockingPhase] = useState<InspectionPhase | null>(
     null
@@ -234,8 +204,12 @@ function InspectionSectionInner({
     uploadPhase === "move_in" ? moveInLocked : moveOutLocked;
 
   const isReadOnlyLandlord = activeRole === "landlord";
+  const isStaff = activeRole === "admin" || activeRole === "caretaker";
+  // Staff may append move-in photos after signing; the signed set stays as it is.
+  const isPostSigning = uploadPhase === "move_in" && moveInLocked && isStaff;
+  const uploadBlocked = activePhaseIsLocked && !isPostSigning;
   const canUpload =
-    !activePhaseIsLocked &&
+    !uploadBlocked &&
     !isReadOnlyLandlord &&
     (activeRole === "admin" ||
       activeRole === "caretaker" ||
@@ -253,7 +227,7 @@ function InspectionSectionInner({
 
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0 || !currentTenant) return;
-    if (activePhaseIsLocked) {
+    if (uploadBlocked) {
       onToast(
         "error",
         `${uploadPhase === "move_in" ? "Move-In" : "Move-Out"} inspection is Signed & Locked (Immutable).`
@@ -269,10 +243,41 @@ function InspectionSectionInner({
     setUploading(true);
     let uploadedCount = 0;
     try {
+      if (isPostSigning) {
+        const images = Array.from(fileList).filter((file) => file.type.startsWith("image/"));
+        for (let start = 0; start < images.length; start += MAX_PHOTOS) {
+          const photos = await Promise.all(
+            images.slice(start, start + MAX_PHOTOS).map(compressPhoto)
+          );
+          const res = await fetch("/api/inspections/move-in-photos", {
+            method: "POST",
+            headers: apiHeaders,
+            body: JSON.stringify({
+              tenantId: currentTenant.id,
+              areaLabel: finalArea,
+              conditionStatus,
+              notes: photoNotes.trim(),
+              photos: photos.map(({ id, dataUrl, name }) => ({ id, dataUrl, name })),
+            }),
+          });
+          const json = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(json.error || "Upload blocked.");
+          uploadedCount += photos.length;
+        }
+        setPhotoNotes("");
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        onToast(
+          "success",
+          `Added ${uploadedCount} post-signing photo${uploadedCount === 1 ? "" : "s"}. The signed agreement is unchanged.`
+        );
+        await onRefresh();
+        return;
+      }
+
       for (let i = 0; i < fileList.length; i++) {
         const file = fileList[i];
         if (!file.type.startsWith("image/")) continue;
-        const dataUrl = await compressImageToDataUrl(file, 960);
+        const { dataUrl } = await compressPhoto(file);
 
         const res = await fetch("/api/inspections", {
           method: "POST",
@@ -323,6 +328,30 @@ function InspectionSectionInner({
       );
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleAcknowledgment = async () => {
+    if (!inspection) return;
+    setAckBusy(true);
+    try {
+      const res = await fetch(
+        `/api/inspections/${encodeURIComponent(inspection.id)}/acknowledgment`,
+        { method: "POST", headers: apiHeaders, body: "{}" }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Could not save the acknowledgment.");
+      onToast(
+        "success",
+        activeRole === "tenant"
+          ? "Thank you. Your confirmation is saved."
+          : `${currentTenant?.fullName ?? "The tenant"} will see the request in their portal.`
+      );
+      await onRefresh();
+    } catch (err) {
+      onToast("error", err instanceof Error ? err.message : "Could not save the acknowledgment.");
+    } finally {
+      setAckBusy(false);
     }
   };
 
@@ -659,7 +688,7 @@ function InspectionSectionInner({
               </p>
             </div>
           </div>
-        ) : activePhaseIsLocked ? (
+        ) : uploadBlocked ? (
           <div className="mt-4 flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-xs text-emerald-950">
             <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-700" />
             <div>
@@ -679,6 +708,13 @@ function InspectionSectionInner({
           </div>
         ) : (
           <div className="mt-4 space-y-4">
+            {isPostSigning && (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                This agreement is signed. New photos are added alongside the
+                signed set, marked with your name and the time. They cannot be
+                deleted afterwards.
+              </p>
+            )}
             {/* Room / Area Label Quick Pills */}
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-700">
@@ -744,21 +780,24 @@ function InspectionSectionInner({
                 </select>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  3. Photo Date
-                </label>
-                <input
-                  type="date"
-                  value={capturedAt}
-                  onChange={(e) => setCapturedAt(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold"
-                />
-              </div>
+              {/* Post-signing photos are stamped with the upload time. */}
+              {!isPostSigning && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    3. Photo Date
+                  </label>
+                  <input
+                    type="date"
+                    value={capturedAt}
+                    onChange={(e) => setCapturedAt(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  4. Condition Notes / Observations
+                  {isPostSigning ? "3" : "4"}. Condition Notes / Observations
                 </label>
                 <input
                   type="text"
@@ -811,6 +850,38 @@ function InspectionSectionInner({
           </div>
         )}
       </div>
+
+      {/* Tenant acknowledgment of the move-in photos */}
+      {inspection && moveInPhotos.length > 0 && (
+        <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 text-xs">
+          <p className="text-slate-700">
+            {inspection.tenantAckAt
+              ? `Photos acknowledged by ${inspection.tenantAckName || "the tenant"} on ${formatShortDate(inspection.tenantAckAt)}`
+              : inspection.tenantAckRequestedAt
+                ? activeRole === "tenant"
+                  ? "Your agency asked you to confirm that you have seen the move-in photos."
+                  : `Acknowledgment requested ${formatShortDate(inspection.tenantAckRequestedAt)}, waiting for the tenant`
+                : "The tenant has not been asked to acknowledge the move-in photos."}
+          </p>
+          {(isStaff ||
+            (activeRole === "tenant" &&
+              inspection.tenantAckRequestedAt &&
+              !inspection.tenantAckAt)) && (
+            <button
+              type="button"
+              disabled={ackBusy}
+              onClick={() => void handleAcknowledgment()}
+              className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+            >
+              {activeRole === "tenant"
+                ? "I have seen these photos"
+                : inspection.tenantAckRequestedAt
+                  ? "Request again"
+                  : "Request Tenant Photo Acknowledgment"}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Side-by-Side Comparison View (Print-Ready) */}
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
@@ -992,6 +1063,12 @@ function InspectionSectionInner({
                                 </div>
                                 {photo.notes && (
                                   <p className="text-slate-700">{photo.notes}</p>
+                                )}
+                                {photo.addedPostSigning && (
+                                  <PostSigningBadge
+                                    by={photo.uploadedByName}
+                                    at={photo.createdAt}
+                                  />
                                 )}
                                 <p className="text-[10px] text-slate-400">
                                   {formatShortDate(

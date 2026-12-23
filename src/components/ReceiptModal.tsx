@@ -17,6 +17,7 @@ import {
   Check,
   RefreshCw,
 } from "lucide-react";
+import { chargeLabel, rentCredit } from "@/lib/payment-allocation";
 import type {
   Agency,
   PaymentItem,
@@ -154,10 +155,10 @@ function ReceiptModalInner({
 
   const totalPaidInPeriod =
     allPaymentsForTenantPeriod.length > 0
-      ? allPaymentsForTenantPeriod.reduce((sum, p) => sum + p.amount, 0)
+      ? allPaymentsForTenantPeriod.reduce((sum, p) => sum + rentCredit(p), 0)
       : tenant && tenant.paidForPeriod > 0
       ? tenant.paidForPeriod
-      : payment.amount;
+      : rentCredit(payment);
 
   const remainingBalance = Math.max(0, expectedForPeriod - totalPaidInPeriod);
   const creditBalance =
@@ -200,15 +201,17 @@ function ReceiptModalInner({
     const water = Number(payment.waterAmount) || 0;
     const power = Number(payment.powerAmount) || 0;
     const penalty = Number(payment.penaltyAmount) || 0;
-    const hasSplit = rent + water + power + penalty > 0;
+    const deposit = Number(payment.depositAmount) || 0;
+    const hasSplit = rent + water + power + penalty + deposit > 0;
     if (hasSplit) {
       if (rent) receiptChargeLines.push({ label: "Rent", amount: rent });
       if (water) receiptChargeLines.push({ label: "Water", amount: water });
       if (power) receiptChargeLines.push({ label: "Power", amount: power });
+      if (deposit) receiptChargeLines.push({ label: "Security Deposit", amount: deposit });
       if (penalty) receiptChargeLines.push({ label: "Penalty", amount: penalty });
     } else if (payment.chargeType && payment.chargeType !== "rent") {
       receiptChargeLines.push({
-        label: payment.chargeType.charAt(0).toUpperCase() + payment.chargeType.slice(1),
+        label: chargeLabel(payment),
         amount: payment.amount,
       });
     }

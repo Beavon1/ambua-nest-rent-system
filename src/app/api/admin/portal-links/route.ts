@@ -20,16 +20,11 @@ import {
 } from "@/lib/portal-links";
 import { sanitizePlainLine } from "@/lib/sanitize";
 import { writeAuditLog } from "@/lib/audit";
+import { appBaseUrl } from "@/lib/app-url";
+import { deliverTenantPortalLink } from "@/lib/portal-link-delivery";
+import { phoneForStorage } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
-
-function appBaseUrl(request: NextRequest): string {
-  const configured = (process.env.NEXT_PUBLIC_APP_URL ?? "").trim();
-  if (configured) return configured.replace(/\/+$/, "");
-  const proto = request.headers.get("x-forwarded-proto") ?? "https";
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? "";
-  return host ? `${proto}://${host}` : "";
-}
 
 const createSchema = z
   .object({
@@ -39,6 +34,8 @@ const createSchema = z
     plotId: z.string().trim().max(80).optional().default(""),
     tenantId: z.string().trim().max(80).optional().default(""),
     plotIds: z.array(z.string().trim().max(80)).max(50).optional().default([]),
+    /** Tenant links: also deliver the link on WhatsApp. */
+    sendWhatsApp: z.boolean().optional().default(false),
     permissions: z
       .object({
         roster: z.boolean().optional(),
@@ -180,6 +177,9 @@ export async function GET(request: NextRequest) {
               : "",
             createdAt: link.createdAt.toISOString(),
             url,
+            deliveryStatus: link.deliveryStatus,
+            deliveryError: link.deliveryError,
+            deliveryAt: link.deliveryAt?.toISOString() ?? "",
           };
         }),
         baseUrl,
@@ -230,7 +230,9 @@ export async function POST(request: NextRequest) {
     let requestedPlotIds: string[] = [];
     let boundTenantId = "";
     let recipientName = sanitizePlainLine(parsed.data.recipientName ?? "", 120);
-    let recipientPhone = sanitizePlainLine(parsed.data.recipientPhone ?? "", 30);
+    let recipientPhone = phoneForStorage(
+      sanitizePlainLine(parsed.data.recipientPhone ?? "", 30)
+    );
     let unitNumber = "";
 
     if (role === "tenant") {
@@ -251,7 +253,7 @@ export async function POST(request: NextRequest) {
       requestedPlotIds = [tenantRow.plotId];
       unitNumber = tenantRow.unitNumber;
       recipientName = recipientName || tenantRow.fullName;
-      recipientPhone = recipientPhone || tenantRow.phone;
+      recipientPhone = recipientPhone || phoneForStorage(tenantRow.phone);
     } else if (role === "landlord") {
       requestedPlotIds = parsed.data.plotIds;
     } else {
@@ -358,9 +360,20 @@ export async function POST(request: NextRequest) {
       userAgent: request.headers.get("user-agent") ?? "",
     });
 
+    const delivery =
+      role === "tenant" && parsed.data.sendWhatsApp
+        ? await deliverTenantPortalLink({
+            linkId: link.id,
+            agencyId: actor.agencyId,
+            baseUrl,
+            actor,
+          })
+        : null;
+
     return Response.json(
       {
         ok: true,
+        delivery,
         link: {
           id: link.id,
           role,
@@ -377,6 +390,9 @@ export async function POST(request: NextRequest) {
           lastAccessedAt: "",
           createdAt: link.createdAt.toISOString(),
           url,
+          deliveryStatus: delivery?.status ?? "",
+          deliveryError: delivery?.error ?? "",
+          deliveryAt: delivery ? new Date().toISOString() : "",
         },
         whatsappMessage,
       },

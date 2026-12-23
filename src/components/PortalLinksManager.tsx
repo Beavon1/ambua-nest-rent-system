@@ -18,6 +18,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { formatPlotName } from "@/lib/format";
+import { PortalDeliveryBadge } from "./PortalLinkSecurityControls";
 
 interface PlotOption {
   id: string;
@@ -50,6 +51,8 @@ interface PortalLinkView {
   lastAccessedAt: string;
   createdAt: string;
   url: string;
+  deliveryStatus?: string;
+  deliveryError?: string;
 }
 
 interface PortalLinksManagerProps {
@@ -105,6 +108,7 @@ export function PortalLinksManager({
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [sendToTenant, setSendToTenant] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
 
@@ -249,6 +253,7 @@ export function PortalLinksManager({
           plotId: role === "caretaker" ? plotId : "",
           tenantId: role === "tenant" ? tenantId : "",
           plotIds: role === "landlord" ? plotIds : [],
+          sendWhatsApp: role === "tenant" && sendToTenant,
         }),
       });
       const json = await res.json();
@@ -264,7 +269,16 @@ export function PortalLinksManager({
         onToast("success", "Link created. Use Copy to share it.");
       }
 
-      if (json.whatsappMessage && recipientPhone.trim()) {
+      // Tenant links go out through the WhatsApp Cloud API; opening a chat as
+      // well would send the same link twice.
+      if (json.delivery) {
+        onToast(
+          json.delivery.status === "sent" ? "success" : "error",
+          json.delivery.status === "sent"
+            ? "Link sent to the tenant on WhatsApp."
+            : `WhatsApp: ${json.delivery.error}`
+        );
+      } else if (json.whatsappMessage && recipientPhone.trim()) {
         const digits = recipientPhone.replace(/[^\d]/g, "").replace(/^0/, "254");
         window.open(
           `https://wa.me/${digits}?text=${encodeURIComponent(json.whatsappMessage)}`,
@@ -325,6 +339,8 @@ export function PortalLinksManager({
     try {
       const res = await fetch(`/api/admin/portal-links/${link.id}/rotate`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sendWhatsApp: link.role === "tenant" && sendToTenant }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Could not rotate the link.");
@@ -339,6 +355,14 @@ export function PortalLinksManager({
         onToast("success", "Link rotated and new URL copied.");
       } catch {
         onToast("success", "Link rotated — old URL is now invalid.");
+      }
+      if (json.delivery) {
+        onToast(
+          json.delivery.status === "sent" ? "success" : "error",
+          json.delivery.status === "sent"
+            ? `New link sent to ${link.recipientName} on WhatsApp.`
+            : `WhatsApp: ${json.delivery.error}`
+        );
       }
     } catch (err) {
       onToast("error", err instanceof Error ? err.message : "Could not rotate the link.");
@@ -420,6 +444,16 @@ export function PortalLinksManager({
           </button>
         </div>
       </div>
+
+      <label className="flex items-center gap-2 px-1 text-[11px] font-semibold text-slate-700">
+        <input
+          type="checkbox"
+          checked={sendToTenant}
+          onChange={(event) => setSendToTenant(event.target.checked)}
+          className="h-4 w-4 accent-[#064E3B]"
+        />
+        When a tenant link is created or rotated, send new link to tenant via WhatsApp
+      </label>
 
       {error && (
         <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700">
@@ -737,6 +771,14 @@ export function PortalLinksManager({
                       {link.plotNames.join(", ") || "No property"}
                       {link.recipientPhone ? ` · ${link.recipientPhone}` : ""}
                     </p>
+                    {link.role === "tenant" && link.isActive && (
+                      <p className="mt-1">
+                        <PortalDeliveryBadge
+                          status={link.deliveryStatus ?? ""}
+                          title={link.deliveryError}
+                        />
+                      </p>
+                    )}
                     <p className="mt-0.5 text-[10px] text-slate-400">
                       Opened {link.accessCount} time
                       {link.accessCount === 1 ? "" : "s"} · last{" "}

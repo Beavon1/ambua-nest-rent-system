@@ -28,7 +28,7 @@ import {
   type PlotRow,
   type TenantRow,
 } from "@/db/schema";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, ne } from "drizzle-orm";
 import { getCurrentPeriod, normalizeMpesaCode } from "./format";
 import { hashRawMessage, parseMpesaMessage } from "./mpesa";
 import { normalizeKenyanPhone, phoneVariants, samePhone } from "./phone";
@@ -742,7 +742,15 @@ async function findExistingPayment(
     const [byCode] = await db
       .select()
       .from(payments)
-      .where(and(eq(payments.agencyId, agencyId), eq(payments.mpesaCode, receipt)))
+      .where(
+        and(
+          eq(payments.agencyId, agencyId),
+          eq(payments.mpesaCode, receipt),
+          ne(payments.approvalStage, "voided")
+        )
+      )
+      // The original row, not one of its split lines.
+      .orderBy(asc(payments.splitParentId))
       .limit(1);
     if (byCode) return byCode;
   }
@@ -753,7 +761,8 @@ async function findExistingPayment(
       .where(
         and(
           eq(payments.agencyId, agencyId),
-          eq(payments.rawMessageHash, fallbackHash)
+          eq(payments.rawMessageHash, fallbackHash),
+          ne(payments.approvalStage, "voided")
         )
       )
       .limit(1);

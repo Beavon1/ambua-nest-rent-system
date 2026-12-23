@@ -372,7 +372,13 @@ export async function createIntakeBatch(input: {
     db
       .select({ mpesaCode: payments.mpesaCode })
       .from(payments)
-      .where(and(eq(payments.agencyId, input.agencyId), ne(payments.mpesaCode, "")))
+      .where(
+        and(
+          eq(payments.agencyId, input.agencyId),
+          ne(payments.mpesaCode, ""),
+          ne(payments.approvalStage, "voided")
+        )
+      )
       .limit(5000),
     db
       .select({ mpesaCode: paymentIntakeRows.mpesaCode })
@@ -515,7 +521,11 @@ export async function postIntakeRows(input: {
         .select({ id: payments.id })
         .from(payments)
         .where(
-          and(eq(payments.agencyId, input.agencyId), eq(payments.mpesaCode, row.mpesaCode))
+          and(
+            eq(payments.agencyId, input.agencyId),
+            eq(payments.mpesaCode, row.mpesaCode),
+            ne(payments.approvalStage, "voided")
+          )
         )
         .limit(1);
       if (dupe) {

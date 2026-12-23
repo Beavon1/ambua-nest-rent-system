@@ -21,15 +21,21 @@ import {
   whatsappAiLogs,
 } from "@/db/schema";
 import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
-import { agencyUsers, pendingApprovals } from "@/db/schema";
+import { agencyUsers, pendingApprovals, portalAccessLinks } from "@/db/schema";
 import {
   STAFF_ROLE_LABELS,
   normalizeStaffRole,
   staffCanSeePlot,
 } from "./staff";
+import {
+  depositCredit,
+  depositOnFile,
+  isVoidedPayment,
+  rentCredit,
+} from "./payment-allocation";
 import { APPROVAL_KIND_LABELS, buildPendingApprovalItem } from "./approvals";
 import { describeRails, loadAgencyRails } from "./payment-rails";
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import {
   compareUnitsNatural,
   getCurrentPeriod,
@@ -202,6 +208,7 @@ export async function getWorkspacePayload(
       auditLogRows,
       waAiLogRows,
       logRows,
+      portalLinkRows,
     ] = await Promise.all([
       plotIds.length > 0
         ? db.select().from(tenants).where(inArray(tenants.plotId, plotIds))
@@ -305,7 +312,35 @@ export async function getWorkspacePayload(
         .where(eq(backupLogs.agencyId, activeAgencyId))
         .orderBy(desc(backupLogs.createdAt))
         .limit(12),
+      db
+        .select({
+          id: portalAccessLinks.id,
+          tenantId: portalAccessLinks.tenantId,
+          deliveryStatus: portalAccessLinks.deliveryStatus,
+          deliveryError: portalAccessLinks.deliveryError,
+          deliveryAt: portalAccessLinks.deliveryAt,
+        })
+        .from(portalAccessLinks)
+        .where(
+          and(
+            eq(portalAccessLinks.agencyId, activeAgencyId),
+            eq(portalAccessLinks.role, "tenant"),
+            eq(portalAccessLinks.isActive, true),
+            eq(portalAccessLinks.revokedAt, "")
+          )
+        )
+        .orderBy(asc(portalAccessLinks.createdAt)),
     ]);
+
+    // Newest live link per tenant, preferring one that was actually delivered.
+    const portalLinkByTenant = new Map<string, (typeof portalLinkRows)[number]>();
+    // Delivery details are for the agency console only.
+    for (const link of (scope?.role ?? "admin") === "admin" ? portalLinkRows : []) {
+      const current = portalLinkByTenant.get(link.tenantId);
+      if (!current || current.deliveryStatus !== "sent" || link.deliveryStatus === "sent") {
+        portalLinkByTenant.set(link.tenantId, link);
+      }
+    }
 
     const resolvedAgency = agencyRow ?? {
       id: DEFAULT_AGENCY_ID,
@@ -396,7 +431,17 @@ export async function getWorkspacePayload(
       billingPeriod,
     ]);
 
+    const depositReceiptedByTenant = new Map<string, number>();
+
     for (const p of paymentRows) {
+      if (isVoidedPayment(p)) continue;
+      const deposit = depositCredit(p);
+      if (deposit > 0) {
+        depositReceiptedByTenant.set(
+          p.tenantId,
+          (depositReceiptedByTenant.get(p.tenantId) ?? 0) + deposit
+        );
+      }
       if (p.billingPeriod) periodSet.add(p.billingPeriod);
       if (p.billingPeriod === billingPeriod) {
         const existing = periodPaymentsByTenant.get(p.tenantId) ?? {
@@ -405,7 +450,7 @@ export async function getWorkspacePayload(
           lastCode: "",
           lastDate: "",
         };
-        existing.total += Number(p.amount) || 0;
+        existing.total += rentCredit(p);
         existing.count += 1;
         if (!existing.lastDate || p.paymentDate >= existing.lastDate) {
           existing.lastDate = p.paymentDate;
@@ -466,6 +511,11 @@ export async function getWorkspacePayload(
           idNumber: t.idNumber,
           monthlyRent: Number(t.monthlyRent) || 0,
           depositAmount: Number(t.depositAmount) || 0,
+          depositReceipted: depositReceiptedByTenant.get(t.id) ?? 0,
+          depositOnFile: depositOnFile(
+            t.depositAmount,
+            depositReceiptedByTenant.get(t.id) ?? 0
+          ),
           arrearsBroughtForward: Number(t.arrearsBroughtForward) || 0,
           status: t.status,
           lockoutActive,
@@ -491,6 +541,11 @@ export async function getWorkspacePayload(
           createdByName: t.createdByName || "",
           approvedByName: t.approvedByName || "",
           approvalStatus: t.approvalStatus || "approved",
+          portalLinkStatus: portalLinkByTenant.get(t.id)?.deliveryStatus ?? "",
+          portalLinkId: portalLinkByTenant.get(t.id)?.id ?? "",
+          portalLinkSentAt:
+            portalLinkByTenant.get(t.id)?.deliveryAt?.toISOString() ?? "",
+          portalLinkError: portalLinkByTenant.get(t.id)?.deliveryError ?? "",
         };
       })
       .sort((a, b) => {
@@ -610,7 +665,7 @@ export async function getWorkspacePayload(
       totalPlotsCount: enrichedPlots.length,
     };
 
-    const enrichedPayments: PaymentItem[] = paymentRows.map((p) => {
+    const allPayments: PaymentItem[] = paymentRows.map((p) => {
       const tenant = tenantMap.get(p.tenantId);
       const plot = plotMap.get(p.plotId);
       return {
@@ -633,6 +688,13 @@ export async function getWorkspacePayload(
         waterAmount: Number(p.waterAmount) || 0,
         powerAmount: Number(p.powerAmount) || 0,
         penaltyAmount: Number(p.penaltyAmount) || 0,
+        depositAmount: Number(p.depositAmount) || 0,
+        splitGroupId: p.splitGroupId,
+        splitParentId: p.splitParentId,
+        approvalStage: p.approvalStage,
+        voidedAt: p.voidedAt,
+        voidReason: p.voidReason,
+        voidedByName: p.voidedByName,
         bankVerified: Boolean(p.bankVerified),
         bankVerifiedAt: p.bankVerifiedAt || "",
         whatsappReceiptStatus: (
@@ -661,6 +723,10 @@ export async function getWorkspacePayload(
         approvalStatus: p.approvalStatus || "approved",
       };
     });
+    // Voided rows leave every list and total; admins still see them separately.
+    const enrichedPayments = allPayments.filter((p) => !isVoidedPayment(p));
+    const voidedPayments =
+      (scope?.role ?? "admin") === "admin" ? allPayments.filter((p) => isVoidedPayment(p)) : [];
 
     const enrichedAgreements: AgreementItem[] = agreementRows.map((a) => {
       const tenant = tenantMap.get(a.tenantId);
@@ -742,6 +808,7 @@ export async function getWorkspacePayload(
         uploadedByName: ph.uploadedByName || "",
         isLocked: Boolean(ph.isLocked),
         lockedAt: ph.lockedAt || "",
+        addedPostSigning: Boolean(ph.addedPostSigning),
         capturedAt: ph.capturedAt || "",
         createdAt: ph.createdAt.toISOString(),
       };
@@ -776,6 +843,10 @@ export async function getWorkspacePayload(
           moveOutLockedAt: ins.moveOutLockedAt || "",
           comparisonSummary: ins.comparisonSummary || "",
           damageDeductionEstimate: Number(ins.damageDeductionEstimate) || 0,
+          tenantAckRequestedAt: ins.tenantAckRequestedAt,
+          tenantAckRequestedBy: ins.tenantAckRequestedBy,
+          tenantAckAt: ins.tenantAckAt,
+          tenantAckName: ins.tenantAckName,
           photos: photosByInspection.get(ins.id) ?? [],
           createdAt: ins.createdAt.toISOString(),
           updatedAt: ins.updatedAt.toISOString(),
@@ -1138,6 +1209,7 @@ export async function getWorkspacePayload(
     let finalPlots = visiblePlotsForStaff;
     let finalTenants = enrichedTenants;
     let finalPayments = enrichedPayments;
+    const finalVoidedPayments = voidedPayments.filter((p) => visiblePlotIds.has(p.plotId));
     let finalAgreements = enrichedAgreements;
     let finalInspections = enrichedInspections;
     let finalNotices = enrichedNotices;
@@ -1637,6 +1709,7 @@ export async function getWorkspacePayload(
           : [],
       tenants: finalTenants,
       payments: finalPayments,
+      voidedPayments: finalVoidedPayments,
       agreements: finalAgreements,
       inspections: finalInspections,
       notices: finalNotices,

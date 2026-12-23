@@ -9,12 +9,28 @@ import { writeAuditLog } from "@/lib/audit";
 import { phoneForStorage } from "@/lib/phone";
 import {
   assertPlotScope,
-  assertSameAgency,
   forbiddenResponse,
   requireRoles,
   resolveActorContext,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { appBaseUrl } from "@/lib/app-url";
+import {
+  canHavePortalLink,
+  issueAndDeliverTenantLink,
+  revokeTenantLinks,
+} from "@/lib/portal-link-delivery";
+import { requireLedgerAdmin } from "@/lib/payment-route-guard";
+import { isLiveUnitStatus, unitKey } from "@/lib/unit-key";
+import {
+  UnitConflictError,
+  assertUnitFree,
+  cleanupUnit,
+  isUnitIndexViolation,
+  lockPlotUnits,
+  unitConflictResponse,
+} from "@/lib/unit-registry";
+import { loadUnitInScope } from "@/lib/unit-route-guard";
 import { isFieldAgent } from "@/lib/staff";
 import { stageApproval, stagedResponse } from "@/lib/approvals";
 import { formatKES } from "@/lib/format";
@@ -183,11 +199,45 @@ export async function PATCH(
         normalizedPatch.phone = phoneForStorage(normalizedPatch.phone);
       }
 
-      const [row] = await db
-        .update(tenants)
-        .set({ ...normalizedPatch, updatedAt: new Date() })
-        .where(eq(tenants.id, id))
-        .returning();
+      const next = { ...before, ...patch };
+      const identityChanged =
+        next.plotId !== before.plotId ||
+        unitKey(next.unitNumber) !== unitKey(before.unitNumber) ||
+        !isLiveUnitStatus(before.status);
+      if (next.plotId !== before.plotId) {
+        const [nextPlot] = await db
+          .select()
+          .from(plots)
+          .where(eq(plots.id, next.plotId))
+          .limit(1);
+        if (!nextPlot) return { error: "Plot not found", status: 404 as const };
+        const targetErr = assertPlotScope(actor, nextPlot, "move a tenant to this plot");
+        if (targetErr) return { response: targetErr };
+      }
+      const [row] = await db.transaction(async (tx) => {
+        if (identityChanged && isLiveUnitStatus(next.status)) {
+          await lockPlotUnits(tx, next.plotId);
+          await assertUnitFree(tx, {
+            plotId: next.plotId,
+            unitNumber: next.unitNumber,
+            excludeId: id,
+          });
+        }
+        return tx
+          .update(tenants)
+          .set({ ...normalizedPatch, updatedAt: new Date() })
+          .where(eq(tenants.id, id))
+          .returning();
+      });
+      // A vacant unit was filled through Edit: the old occupant's link must not
+      // open the new occupant's account.
+      const movedIn =
+        Boolean(row) &&
+        !canHavePortalLink(before.status) &&
+        canHavePortalLink(row.status);
+      if (movedIn && row.fullName !== before.fullName) {
+        await revokeTenantLinks(plot.agencyId, row.id);
+      }
 
       // Status transitions (active → notice/vacated, etc.) are money-relevant:
       // they change what the tenant is expected to pay next period.
@@ -237,7 +287,8 @@ export async function PATCH(
         });
       }
 
-      return { tenant: row, status: 200 as const };
+      const newOccupant = movedIn && row.status === "active" && row.fullName !== before.fullName;
+      return { tenant: row, newOccupant, status: 200 as const };
     });
 
     if ("response" in result && result.response) return result.response;
@@ -248,8 +299,22 @@ export async function PATCH(
       return stagedResponse(result.staged);
     }
 
-    return Response.json({ tenant: result.tenant });
+    const portalLink =
+      result.newOccupant && result.tenant
+        ? await issueAndDeliverTenantLink({
+            tenant: { ...result.tenant, agencyId: actor.agencyId },
+            baseUrl: appBaseUrl(request),
+            actor,
+          })
+        : null;
+    return Response.json({ tenant: result.tenant, portalLink });
   } catch (error) {
+    if (error instanceof UnitConflictError) return unitConflictResponse(error);
+    if (isUnitIndexViolation(error)) {
+      return unitConflictResponse(
+        new UnitConflictError("That unit already exists on this plot.", null)
+      );
+    }
     console.error("[PATCH /api/tenants/[id]] Error:", error);
     return Response.json(
       { error: "Failed to update tenant" },
@@ -258,66 +323,42 @@ export async function PATCH(
   }
 }
 
+/**
+ * DELETE /api/tenants/[id] — remove a tenant or unit record that carries
+ * no live payments. Records with money on them go through `/cleanup`, which makes
+ * the admin reassign or void each entry first.
+ */
 export async function DELETE(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id } = await context.params;
-    const actor = await withDatabaseReady(() => resolveActorContext(request));
+    return await withDatabaseReady(async () => {
+      const actor = await resolveActorContext(request);
+      const denied = await requireLedgerAdmin(actor, "delete tenants or units");
+      if (denied) return denied;
+      const scope = await loadUnitInScope(actor, id, "delete tenants in this plot");
+      if ("response" in scope) return scope.response;
 
-    const denied = requireRoles(actor, ["admin"], "delete tenants or units");
-    if (denied) return denied;
-
-    const subscriptionDenied = await requireWriteAccess(actor);
-    if (subscriptionDenied) return subscriptionDenied;
-
-
-    const result = await withDatabaseReady(async () => {
-      const [existing] = await db
-        .select()
-        .from(tenants)
-        .where(eq(tenants.id, id))
-        .limit(1);
-      if (!existing) return { error: "Tenant not found", status: 404 as const };
-
-      const agErr = assertSameAgency(actor, existing.agencyId, "tenant");
-      if (agErr) return { response: agErr };
-
-      const [plot] = await db
-        .select()
-        .from(plots)
-        .where(eq(plots.id, existing.plotId))
-        .limit(1);
-      if (!plot) {
-        return { error: "Plot not found", status: 404 as const };
-      }
-
-      const scopeErr = assertPlotScope(
+      const result = await cleanupUnit({
+        agencyId: actor.agencyId,
+        unitId: id,
+        resolutions: [],
+        reason: "Deleted from the tenants list",
         actor,
-        plot,
-        "delete tenants in this plot"
-      );
-      if (scopeErr) return { response: scopeErr };
-
-      const [row] = await db
-        .delete(tenants)
-        .where(eq(tenants.id, id))
-        .returning();
-      return { deleted: row, status: 200 as const };
+        allowOccupied: true,
+      });
+      if (!result.ok) {
+        return Response.json(
+          { error: result.error, code: result.code, payments: result.payments ?? [] },
+          { status: result.status }
+        );
+      }
+      return Response.json({ deleted: true, id: result.deletedId });
     });
-
-    if ("response" in result && result.response) return result.response;
-    if ("error" in result) {
-      return Response.json({ error: result.error }, { status: result.status });
-    }
-
-    return Response.json({ deleted: true, id: result.deleted.id });
   } catch (error) {
     console.error("[DELETE /api/tenants/[id]] Error:", error);
-    return Response.json(
-      { error: "Failed to delete tenant" },
-      { status: 500 }
-    );
+    return Response.json({ error: "Failed to delete tenant" }, { status: 500 });
   }
 }

@@ -18,7 +18,7 @@
  */
 import crypto from "crypto";
 import { stampApprovedPayment } from "./receipt-signing";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { agencies, payments, plots, receiptStageEvents, tenants } from "@/db/schema";
 import { formatKES, formatPeriodLabel } from "./format";
@@ -264,6 +264,33 @@ export function buildStageWhatsAppBody(
     .join("\n");
 }
 
+/** A void always covers the whole transaction, so split lines go together. */
+async function voidSplitSiblings(
+  payment: { id: string; splitGroupId: string },
+  agencyId: string,
+  reason: string,
+  actorName: string,
+  now: Date
+): Promise<void> {
+  if (!payment.splitGroupId) return;
+  await db
+    .update(payments)
+    .set({
+      approvalStage: "voided",
+      voidedAt: now.toISOString(),
+      voidReason: reason.slice(0, 400),
+      voidedByName: actorName.slice(0, 160),
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(payments.agencyId, agencyId),
+        eq(payments.splitGroupId, payment.splitGroupId),
+        ne(payments.approvalStage, "voided")
+      )
+    );
+}
+
 export interface AdvanceStageInput {
   paymentId: string;
   agencyId: string;
@@ -316,6 +343,15 @@ export async function advancePaymentStage(
       ok: false,
       error: `This receipt is already ${STAGES[input.toStage].shortLabel}.`,
       code: "ALREADY_AT_STAGE",
+      stage: previousStage,
+    };
+  }
+
+  if (previousStage === "voided") {
+    return {
+      ok: false,
+      error: "This payment was voided and can no longer be approved.",
+      code: "FORBIDDEN",
       stage: previousStage,
     };
   }
@@ -417,12 +453,16 @@ export async function advancePaymentStage(
   if (input.toStage === "voided") {
     patch.voidedAt = now.toISOString();
     patch.voidReason = (input.note ?? "").slice(0, 400);
+    patch.voidedByName = input.actorName.slice(0, 160);
   }
 
   await db
     .update(payments)
     .set(patch)
     .where(and(eq(payments.id, payment.id), eq(payments.agencyId, input.agencyId)));
+  if (input.toStage === "voided") {
+    await voidSplitSiblings(payment, input.agencyId, input.note ?? "", input.actorName, now);
+  }
 
   // Stage 3 turns a provisional slip into a signed receipt: snapshot the
   // managing agent's signature (and stamp) onto the payment now, so the printed
@@ -607,9 +647,13 @@ export async function rejectPaymentSubmission(input: {
       approvalStage: outcome,
       voidedAt: outcome === "voided" ? now.toISOString() : payment.voidedAt,
       voidReason: reason.slice(0, 400),
+      ...(outcome === "voided" ? { voidedByName: input.actorName.slice(0, 160) } : {}),
       updatedAt: now,
     })
     .where(and(eq(payments.id, payment.id), eq(payments.agencyId, input.agencyId)));
+  if (outcome === "voided") {
+    await voidSplitSiblings(payment, input.agencyId, reason, input.actorName, now);
+  }
 
   const context = await loadStageContext(payment.id, input.agencyId);
   let noticeStatus = "not_requested";

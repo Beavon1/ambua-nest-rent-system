@@ -9,6 +9,7 @@ import { staffCan } from "@/lib/staff";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { sanitizePlainLine } from "@/lib/sanitize";
 import { writeAuditLog } from "@/lib/audit";
+import { phoneForStorage } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
 
@@ -74,7 +75,9 @@ export async function PATCH(
       updates.recipientName = sanitizePlainLine(parsed.data.recipientName, 120);
     }
     if (typeof parsed.data.recipientPhone === "string") {
-      updates.recipientPhone = sanitizePlainLine(parsed.data.recipientPhone, 30);
+      updates.recipientPhone = phoneForStorage(
+        sanitizePlainLine(parsed.data.recipientPhone, 30)
+      );
     }
 
     if (Object.keys(updates).length === 0) {

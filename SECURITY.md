@@ -102,6 +102,8 @@ is logged at startup.
   on the message hash, plus a conditional unique index
   `uq_payments_agency_mpesa_code` (created only when existing data has no
   duplicates). A `23505` from any of these is treated as "already posted".
+  Voided rows and the extra lines of a split payment (`split_parent_id`) are
+  exempt from the index; the original line still reserves the code.
 * Caretaker pastes stay in `pending_approval` (`mpesa_submissions`) and only
   reach the ledger through admin approval, which also settles the ingestion
   event and writes an audit row.

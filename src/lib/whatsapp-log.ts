@@ -32,6 +32,7 @@ export type WhatsAppRelatedType =
   | "commission"
   | "agreement"
   | "receipt"
+  | "portal_link"
   | "";
 
 const STATUS_RANK: Record<WhatsAppStatus, number> = {

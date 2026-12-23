@@ -160,6 +160,7 @@ export async function POST(
         .where(
           and(
             eq(payments.agencyId, link.agencyId),
+            ne(payments.approvalStage, "voided"),
             or(
               eq(payments.mpesaCode, mpesaCode),
               eq(payments.rawMessageHash, messageHash)

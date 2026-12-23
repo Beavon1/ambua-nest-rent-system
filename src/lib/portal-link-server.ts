@@ -5,7 +5,7 @@
  * row, the plots come from the link, and the payload is built with those ids
  * only. A token can never widen its own scope.
  */
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   agencies,
@@ -19,6 +19,13 @@ import {
   vacateNotices,
 } from "@/db/schema";
 import { decodeMeta } from "./submission-meta";
+import {
+  chargeLabel,
+  depositCredit,
+  depositOnFile,
+  isVoidedPayment,
+  rentCredit,
+} from "./payment-allocation";
 import { sanitizeMultilineText } from "./sanitize";
 import { noticePeriodDaysForTenant } from "./vacate-notice";
 import { decodeTransactionMeta } from "./mpesa-parse";
@@ -256,6 +263,9 @@ export interface PortalPaymentEntry {
   rentAmount: number;
   waterAmount: number;
   powerAmount: number;
+  depositAmount: number;
+  /** What the money was for: "Rent", "Security Deposit", "Water"… */
+  chargeLabel: string;
 }
 
 export interface PortalPlotSummary {
@@ -468,6 +478,30 @@ export async function buildPortalPayload(
             .limit(300)
         : [];
 
+  // Verified deposits over the whole tenancy, not just the current month.
+  const depositRows =
+    (role === "tenant" && tenantId) || (includeFinancials && plotIds.length)
+      ? await db
+          .select()
+          .from(payments)
+          .where(
+            and(
+              eq(payments.agencyId, link.agencyId),
+              role === "tenant"
+                ? eq(payments.tenantId, tenantId)
+                : inArray(payments.plotId, plotIds),
+              or(eq(payments.chargeType, "deposit"), gt(payments.depositAmount, 0))
+            )
+          )
+      : [];
+  const depositByTenant = new Map<string, number>();
+  for (const row of depositRows) {
+    depositByTenant.set(
+      row.tenantId,
+      (depositByTenant.get(row.tenantId) ?? 0) + depositCredit(row)
+    );
+  }
+
   const pendingPaymentsRows =
     role === "tenant" && tenantId
       ? await db
@@ -572,6 +606,7 @@ export async function buildPortalPayload(
 
   const paymentsByPlot = new Map<string, typeof paymentRows>();
   for (const payment of paymentRows) {
+    if (isVoidedPayment(payment)) continue;
     const bucket = paymentsByPlot.get(payment.plotId) ?? [];
     bucket.push(payment);
     paymentsByPlot.set(payment.plotId, bucket);
@@ -604,7 +639,10 @@ export async function buildPortalPayload(
       if (includeFinancials || isTenantView) {
         entry.monthlyRent = toNumber(tenant.monthlyRent);
         entry.arrearsBroughtForward = toNumber(tenant.arrearsBroughtForward);
-        entry.depositAmount = toNumber(tenant.depositAmount);
+        entry.depositAmount = depositOnFile(
+          tenant.depositAmount,
+          depositByTenant.get(tenant.id) ?? 0
+        );
       }
       return entry;
     });
@@ -633,7 +671,7 @@ export async function buildPortalPayload(
     if (includeFinancials || isTenantView) {
       const plotPayments = paymentsByPlot.get(plot.id) ?? [];
       const currentMonthPayments = isTenantView
-        ? plotPayments.filter((p) => p.billingPeriod === month && p.approvalStage !== "voided")
+        ? plotPayments.filter((p) => p.billingPeriod === month)
         : plotPayments;
       const rentDue = (isTenantView ? plotTenants : activeTenants).reduce(
         (sum, tenant) =>
@@ -641,7 +679,7 @@ export async function buildPortalPayload(
         0
       );
       const rentCollected = currentMonthPayments.reduce(
-        (sum, payment) => sum + toNumber(payment.amount),
+        (sum, payment) => sum + rentCredit(payment),
         0
       );
 
@@ -675,6 +713,8 @@ export async function buildPortalPayload(
           rentAmount: toNumber(payment.rentAmount),
           waterAmount: toNumber(payment.waterAmount),
           powerAmount: toNumber(payment.powerAmount),
+          depositAmount: depositCredit(payment),
+          chargeLabel: chargeLabel(payment),
         })),
       };
     }

@@ -5,8 +5,9 @@
  * future job all produce identical documents, identical WhatsApp payloads and
  * identical audit entries.
  */
-import { and, eq, like, sql } from "drizzle-orm";
+import { and, eq, like } from "drizzle-orm";
 import { db } from "@/db";
+import { rentCredit } from "./payment-allocation";
 import {
   agencies,
   evictionNotices,
@@ -72,8 +73,8 @@ export async function computeRentArrears(tenant: TenantRow): Promise<number> {
       ? Math.max(0, Number(tenant.lockoutPenaltyDue) || 1000)
       : 0);
 
-  const [row] = await db
-    .select({ total: sql<string>`COALESCE(SUM(${payments.amount}), 0)` })
+  const rows = await db
+    .select()
     .from(payments)
     .where(
       and(
@@ -82,7 +83,7 @@ export async function computeRentArrears(tenant: TenantRow): Promise<number> {
       )
     );
 
-  const paid = Number(row?.total ?? 0) || 0;
+  const paid = rows.reduce((sum, row) => sum + rentCredit(row), 0);
   return Math.max(0, Math.round((expected - paid) * 100) / 100);
 }
 

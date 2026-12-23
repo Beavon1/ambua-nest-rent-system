@@ -215,7 +215,12 @@ export interface TenantLedgerItem {
   phone: string;
   idNumber: string;
   monthlyRent: number;
+  /** Deposit typed on the tenant record. */
   depositAmount: number;
+  /** Deposit money verified on the ledger (live deposit allocations). */
+  depositReceipted: number;
+  /** What to display: the larger of the two, never their sum. */
+  depositOnFile: number;
   arrearsBroughtForward: number;
   status: string;
   lockoutActive: boolean;
@@ -247,6 +252,11 @@ export interface TenantLedgerItem {
   createdByName: string;
   approvedByName: string;
   approvalStatus: string;
+  /** Portal link delivery: '' | sending | sent | failed | skipped_no_phone. */
+  portalLinkStatus: string;
+  portalLinkId: string;
+  portalLinkSentAt: string;
+  portalLinkError: string;
 }
 
 export interface PaymentItem {
@@ -299,6 +309,14 @@ export interface PaymentItem {
   waterAmount?: number;
   powerAmount?: number;
   penaltyAmount?: number;
+  depositAmount?: number;
+  /** Id shared by every line of one split transaction ('' = not split). */
+  splitGroupId?: string;
+  splitParentId?: string;
+  approvalStage?: string;
+  voidedAt?: string;
+  voidReason?: string;
+  voidedByName?: string;
 }
 
 export interface AgreementVersionEntry {
@@ -383,6 +401,8 @@ export interface InspectionPhotoItem {
   uploadedByName: string;
   isLocked: boolean;
   lockedAt: string;
+  /** TRUE when appended after the agreement was signed. */
+  addedPostSigning: boolean;
   capturedAt: string;
   createdAt: string;
 }
@@ -409,6 +429,10 @@ export interface HouseInspectionItem {
   moveOutLockedAt: string;
   comparisonSummary: string;
   damageDeductionEstimate: number;
+  tenantAckRequestedAt: string;
+  tenantAckRequestedBy: string;
+  tenantAckAt: string;
+  tenantAckName: string;
   photos: InspectionPhotoItem[];
   createdAt: string;
   updatedAt: string;
@@ -714,6 +738,8 @@ export interface WorkspacePayload {
   caretakersSummary: CaretakerAssignmentSummary[];
   tenants: TenantLedgerItem[];
   payments: PaymentItem[];
+  /** Admin only: voided rows, excluded from every total. */
+  voidedPayments: PaymentItem[];
   agreements: AgreementItem[];
   inspections: HouseInspectionItem[];
   notices: VacateNoticeItem[];
@@ -790,6 +816,19 @@ export interface AmbuaBackupV3Payment {
   paymentDate: string;
   billingPeriod: string;
   notes?: string;
+  // Added 2026-12: void state and allocations. Absent in older backups.
+  approvalStage?: string;
+  voidedAt?: string;
+  voidReason?: string;
+  voidedByName?: string;
+  chargeType?: string;
+  rentAmount?: number;
+  waterAmount?: number;
+  powerAmount?: number;
+  penaltyAmount?: number;
+  depositAmount?: number;
+  splitGroupId?: string;
+  splitParentId?: string;
 }
 
 export interface AmbuaBackupV3Agreement {

@@ -40,6 +40,10 @@ predate reconciliation may legitimately hold duplicates; rather than delete or
 mutate them, the index is skipped (with a `NOTICE`) and the application-level
 dedup in `src/lib/mpesa-reconcile.ts` keeps working.
 
+`drizzle/0012` rebuilds it so voided rows and split lines are exempt, and adds
+`uq_tenants_plot_unit_live` (one live record per plot and unit) on the same
+terms: skipped while duplicates exist.
+
 ## Sprint 3 schema mapping
 
 The sprint 3 specification is written in terms of `properties` and `units`. This

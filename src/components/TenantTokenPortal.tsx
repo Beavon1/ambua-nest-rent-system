@@ -309,7 +309,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
     <div className="mx-auto max-w-3xl space-y-4 px-4 py-6">
       {/* App-access header: web portal now, Android app / PWA whenever ready */}
       <header className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap items-start justify-between gap-3 bg-[#064E3B] p-5 text-white">
+        <div className="flex flex-wrap items-start justify-between gap-3 bg-forest p-5 text-white">
           <div className="flex items-start gap-3">
             <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-white/10 text-white">
               <Home className="h-5 w-5" />
@@ -456,7 +456,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
               <div className="flex gap-2">
                 <a
                   href={`tel:${caretakerPhoneDigits}`}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#064E3B] px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-[#053c2e]"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-forest px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-forest-deep"
                 >
                   <Phone className="h-3 w-3" /> Call caretaker
                 </a>
@@ -477,7 +477,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
       {/* Submit M-Pesa Reference */}
       <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">
         <div className="flex items-start gap-2.5 border-b border-slate-100 pb-3">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 text-[#064E3B]">
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 text-forest">
             <Smartphone className="h-4 w-4" />
           </span>
           <div>
@@ -498,7 +498,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
             rows={3}
             maxLength={2000}
             placeholder="Paste your full M-Pesa confirmation SMS here..."
-            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-[#064E3B] focus:outline-none"
+            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-forest focus:outline-none"
           />
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -507,12 +507,12 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
               onChange={(e) => setOverrideCode(e.target.value)}
               maxLength={20}
               placeholder="M-Pesa code (auto-read from SMS)"
-              className="min-w-[200px] flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs uppercase focus:border-[#064E3B] focus:outline-none"
+              className="min-w-[200px] flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs uppercase focus:border-forest focus:outline-none"
             />
             <button
               type="submit"
               disabled={submittingPay}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#053c2e] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-4 py-2 text-xs font-bold text-white transition hover:bg-forest-deep disabled:opacity-50"
             >
               {submittingPay ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -649,7 +649,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
                     onClick={() => setTicketCategory(tag.id)}
                     className={`rounded-full border px-3 py-1.5 text-[11px] font-bold transition ${
                       active
-                        ? "border-[#064E3B] bg-[#064E3B] text-white"
+                        ? "border-forest bg-forest text-white"
                         : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:text-emerald-800"
                     }`}
                   >
@@ -667,7 +667,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
               onChange={(e) => setTicketTitle(e.target.value)}
               maxLength={150}
               placeholder="Short title (optional)"
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-[#064E3B] focus:outline-none sm:col-span-2"
+              className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-forest focus:outline-none sm:col-span-2"
             />
             <select
               value={ticketPriority}
@@ -675,7 +675,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
                 setTicketPriority(e.target.value as "low" | "medium" | "high")
               }
               aria-label="Urgency"
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-[#064E3B] focus:outline-none"
+              className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-forest focus:outline-none"
             >
               <option value="low">Low urgency</option>
               <option value="medium">Medium urgency</option>
@@ -689,7 +689,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
             rows={2}
             maxLength={1500}
             placeholder="Describe the problem… (or just add photos below)"
-            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-[#064E3B] focus:outline-none"
+            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-forest focus:outline-none"
           />
 
           <div>
@@ -892,7 +892,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
                 value={vacateDate}
                 onChange={(e) => setVacateDate(e.target.value)}
                 aria-label="Intended vacate date"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-[#064E3B] focus:outline-none"
+                className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-forest focus:outline-none"
               />
               <input
                 type="tel"
@@ -901,7 +901,7 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
                 maxLength={20}
                 placeholder="M-Pesa number for deposit refund"
                 aria-label="M-Pesa number for deposit refund"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-[#064E3B] focus:outline-none"
+                className="rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-forest focus:outline-none"
               />
             </div>
             <textarea
@@ -910,12 +910,12 @@ export function TenantTokenPortal({ token, initial }: TenantTokenPortalProps) {
               rows={2}
               maxLength={400}
               placeholder="Reason for leaving (e.g. Relocating for work)"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-[#064E3B] focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-forest focus:outline-none"
             />
             <button
               type="submit"
               disabled={submittingVacate}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#053c2e] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-4 py-2 text-xs font-bold text-white transition hover:bg-forest-deep disabled:opacity-50"
             >
               {submittingVacate ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

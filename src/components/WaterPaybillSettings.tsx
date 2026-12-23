@@ -167,7 +167,7 @@ export function WaterPaybillEditor({
           type="button"
           onClick={() => void save()}
           disabled={saving || !dirty || readOnly}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#047857] disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3 py-1.5 text-[11px] font-bold text-white hover:bg-collected disabled:cursor-not-allowed disabled:opacity-50"
         >
           {saving ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />

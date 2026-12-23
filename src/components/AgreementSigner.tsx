@@ -38,7 +38,7 @@ export function AgreementSigner({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.lineWidth = 2;
-    ctx.strokeStyle = "#064E3B";
+    ctx.strokeStyle = "#0F3D2E";
     ctx.lineCap = "round";
     ctx.beginPath();
     ctx.moveTo(event.clientX - rect.left, event.clientY - rect.top);
@@ -114,7 +114,7 @@ export function AgreementSigner({
         <button
           type="button"
           onClick={() => window.print()}
-          className="mt-3 rounded-xl bg-[#064E3B] px-3 py-2 text-[12px] font-bold text-white"
+          className="mt-3 rounded-xl bg-forest px-3 py-2 text-[12px] font-bold text-white"
         >
           Print / Save stamped A4 copy
         </button>
@@ -133,7 +133,7 @@ export function AgreementSigner({
             onClick={() => setMethod(option)}
             className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold ring-1 ${
               method === option
-                ? "bg-[#064E3B] text-white ring-[#064E3B]"
+                ? "bg-forest text-white ring-forest"
                 : "bg-white text-slate-600 ring-slate-200"
             }`}
           >
@@ -187,7 +187,7 @@ export function AgreementSigner({
         type="button"
         disabled={busy || typedName.trim().length < 3}
         onClick={() => void submit()}
-        className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3 py-2 text-[12px] font-bold text-white disabled:opacity-60"
+        className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-forest px-3 py-2 text-[12px] font-bold text-white disabled:opacity-60"
       >
         {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
         Sign &amp; lock the agreement

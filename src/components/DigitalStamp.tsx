@@ -30,7 +30,7 @@ export function DigitalStamp({
 }) {
   if (!stamp) return null;
 
-  const ink = /^#[0-9a-fA-F]{6}$/.test(stamp.color ?? "") ? stamp.color! : "#064E3B";
+  const ink = /^#[0-9a-fA-F]{6}$/.test(stamp.color ?? "") ? stamp.color! : "#0F3D2E";
   const rotation = Number.isFinite(rotationOverride) ? Number(rotationOverride) : Number(stamp.rotation ?? -6);
   const opacity = Math.min(1, Math.max(0.3, Number(stamp.opacity ?? 0.9)));
   const entity = (stamp.entityName ?? "").toUpperCase();

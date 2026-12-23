@@ -92,7 +92,7 @@ import { AgreementPrintModal } from "./AgreementPrintModal";
 import { InspectionSection } from "./InspectionSection";
 import { ManagementLetterSection } from "./ManagementLetterSection";
 import { WhatsAppAiSection } from "./WhatsAppAiSection";
-import { LandlordStatementModal } from "./LandlordStatementModal";
+import { PayoutStatements } from "./PayoutStatements";
 import { buildApiHeaders } from "@/lib/role-headers";
 import { PortalMenu } from "./PortalMenu";
 import { BackupRestoreSection } from "./BackupRestoreSection";
@@ -144,6 +144,7 @@ type ActiveTab =
   | "overview"
   | "plots"
   | "payments"
+  | "payouts"
   | "tenants"
   | "agreements"
   | "inspections"
@@ -235,7 +236,7 @@ export function AmbuaDashboard({
   const [printAgreementTargetId, setPrintAgreementTargetId] = useState<
     string | null
   >(null);
-  const [statementPlot, setStatementPlot] = useState<PlotSummary | null>(null);
+  const [payoutPlotId, setPayoutPlotId] = useState("");
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [editPayment, setEditPayment] = useState<PaymentItem | null>(null);
   const [voidTarget, setVoidTarget] = useState<PaymentItem | null>(null);
@@ -1234,36 +1235,6 @@ export function AmbuaDashboard({
     }
   };
 
-  const handleRecordRemittance = async (payload: {
-    plotId: string;
-    landlordName: string;
-    billingPeriod: string;
-    grossCollected: number;
-    commissionRate: number;
-    commissionAmount: number;
-    netRemitted: number;
-    remittanceDate: string;
-    referenceCode: string;
-    paymentMethod: "Bank Transfer" | "M-Pesa" | "Cash" | "Cheque";
-    stampLabel: string;
-    notes: string;
-  }) => {
-    const res = await fetch("/api/remittances", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || "Failed to record remittance");
-    pushToast(
-      "success",
-      `Stamped landlord remittance of ${formatKESDecimal(
-        payload.netRemitted
-      )} recorded!`
-    );
-    await fetchWorkspace(billingPeriod);
-  };
-
   const handleDeleteRemittance = async (id: string) => {
     if (!window.confirm("Remove this stamped remittance record?")) return;
     const res = await fetch(`/api/remittances/${encodeURIComponent(id)}`, {
@@ -1399,6 +1370,12 @@ export function AmbuaDashboard({
               .length,
     },
     {
+      id: "payouts",
+      label: "Landlord Payouts",
+      shortLabel: "Payouts",
+      icon: Landmark,
+    },
+    {
       id: "review",
       label: "M-Pesa Reconciliation",
       shortLabel: "Review",
@@ -1529,7 +1506,7 @@ export function AmbuaDashboard({
    */
   const navSections: { label: string; ids: ActiveTab[] }[] = [
     { label: "Operations", ids: ["overview", "plots", "tenants", "agreements", "inspections"] },
-    { label: "Payments & Arrears", ids: ["payments", "review", "approvals", "water", "reminders", "bank", "phase2"] },
+    { label: "Payments & Arrears", ids: ["payments", "review", "payouts", "approvals", "water", "reminders", "bank", "phase2"] },
     { label: "Notices & Field", ids: ["notices", "evictions", "letters", "submissions"] },
     { label: "Agency & System", ids: ["ai", "audit", "backup", "portallinks", "settings"] },
   ];
@@ -1609,7 +1586,7 @@ export function AmbuaDashboard({
                   setSyncState("syncing");
                   void fetchWorkspace(billingPeriod);
                 }}
-                className="rounded-xl bg-[#064E3B] px-3 py-2 text-xs font-bold text-white transition hover:bg-[#053c2e]"
+                className="rounded-xl bg-forest px-3 py-2 text-xs font-bold text-white transition hover:bg-forest-deep"
               >
                 Retry now
               </button>
@@ -1901,8 +1878,8 @@ export function AmbuaDashboard({
                   }}
                   className={`inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-extrabold transition sm:text-sm ${
                     viewRole === "admin" && activeTab === "overview"
-                      ? "bg-[#064E3B] text-white shadow-xs"
-                      : "border border-emerald-200 bg-emerald-50 text-[#064E3B] hover:bg-emerald-100"
+                      ? "bg-forest text-white shadow-xs"
+                      : "border border-emerald-200 bg-emerald-50 text-forest hover:bg-emerald-100"
                   }`}
                 >
                   <LayoutDashboard className="h-4 w-4" />
@@ -2227,7 +2204,6 @@ export function AmbuaDashboard({
               <LandlordPortalView
                 workspace={workspace}
                 billingPeriod={billingPeriod}
-                onOpenStatement={(plot) => setStatementPlot(plot)}
                 onOpenAgreement={(agr) => setPrintAgreementTargetId(agr.id)}
                 onOpenReceipt={(payment) => setReceiptPayment(payment)}
                 onRefresh={async () => {
@@ -3013,7 +2989,7 @@ export function AmbuaDashboard({
                           setEditingPlot(null);
                           setPlotModalOpen(true);
                         }}
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#047857]"
+                        className="inline-flex items-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-collected"
                       >
                         <Plus className="h-4 w-4" />
                         Add Rental Plot
@@ -3065,7 +3041,7 @@ export function AmbuaDashboard({
                                 }
                                 className={`rounded-xl border p-3.5 text-left transition ${
                                   active
-                                    ? "border-[#064E3B] bg-[#064E3B] text-white shadow-xs"
+                                    ? "border-forest bg-forest text-white shadow-xs"
                                     : "border-slate-200 bg-slate-50/70 text-slate-800 hover:border-emerald-300 hover:bg-emerald-50/40"
                                 }`}
                               >
@@ -3265,11 +3241,14 @@ export function AmbuaDashboard({
                             <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-4">
                               <button
                                 type="button"
-                                onClick={() => setStatementPlot(plot)}
+                                onClick={() => {
+                                  setPayoutPlotId(plot.id);
+                                  setActiveTab("payouts");
+                                }}
                                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
                               >
                                 <Printer className="h-3.5 w-3.5" />
-                                Stamped Statement
+                                Payout statement
                               </button>
                               <button
                                 type="button"
@@ -3397,7 +3376,7 @@ export function AmbuaDashboard({
                           setPaymentTargetTenantId(undefined);
                           setPaymentModalOpen(true);
                         }}
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#047857]"
+                        className="inline-flex items-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-collected"
                       >
                         <Plus className="h-4 w-4" />
                         Manual Payment Entry
@@ -3670,7 +3649,7 @@ export function AmbuaDashboard({
                               setEditingTenant(null);
                               setTenantModalOpen(true);
                             }}
-                            className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white hover:bg-[#047857]"
+                            className="inline-flex items-center gap-2 rounded-xl bg-forest px-4 py-2 text-xs font-bold text-white hover:bg-collected"
                           >
                             <Plus className="h-4 w-4" />
                             Add Tenant
@@ -3865,7 +3844,7 @@ export function AmbuaDashboard({
                           setEditingAgreement(null);
                           setAgreementModalOpen(true);
                         }}
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#047857]"
+                        className="inline-flex items-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-collected"
                       >
                         <Plus className="h-4 w-4" />
                         New Tenancy Agreement
@@ -3993,7 +3972,7 @@ export function AmbuaDashboard({
                                     onClick={() =>
                                       setPrintAgreementTargetId(agr.id)
                                     }
-                                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#047857]"
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3 py-1.5 text-xs font-bold text-white transition hover:bg-collected"
                                   >
                                     {locked ? (
                                       <Printer className="h-3.5 w-3.5" />
@@ -4263,6 +4242,27 @@ export function AmbuaDashboard({
                   />
                 )}
 
+                {activeTab === "payouts" &&
+                  (workspace.staffRole === "field_agent" ? (
+                    <p className="rounded-2xl border border-hairline bg-card p-6 text-sm text-slate-600">
+                      Payout statements are for office staff.
+                    </p>
+                  ) : (
+                    <PayoutStatements
+                      key={`${payoutPlotId}-${billingPeriod}`}
+                      plots={workspace.plots}
+                      initialPlotId={payoutPlotId}
+                      period={billingPeriod}
+                      canApprove={workspace.staffRole === "agency_owner"}
+                      units={workspace.tenants.map((t) => ({
+                        id: t.id,
+                        plotId: t.plotId,
+                        label: `${t.unitNumber} · ${t.fullName}`,
+                      }))}
+                      onChanged={() => void fetchWorkspace(billingPeriod, undefined, true)}
+                    />
+                  ))}
+
                 {/* ---------- TAB 8d: M-PESA RECONCILIATION / NEEDS REVIEW ---------- */}
                 {activeTab === "review" && (
                   <ReconciliationSection
@@ -4520,20 +4520,6 @@ export function AmbuaDashboard({
         }}
         onToast={pushToast}
         onWorkflowAction={handleAgreementWorkflowAction}
-      />
-
-      <LandlordStatementModal
-        open={Boolean(statementPlot)}
-        onClose={() => setStatementPlot(null)}
-        agency={workspace.agency}
-        plot={statementPlot}
-        tenants={workspace.tenants}
-        billingPeriod={billingPeriod}
-        remittances={workspace.remittances}
-        readOnly={viewRole !== "admin"}
-        onRecordRemittance={
-          viewRole === "admin" ? handleRecordRemittance : undefined
-        }
       />
 
       {paybillPlot && (

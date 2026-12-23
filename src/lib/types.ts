@@ -167,6 +167,11 @@ export interface PlotSummary {
   caretakerName: string;
   caretakerPhone: string;
   commissionRate: number;
+  payoutDay: number;
+  remitUtilities: boolean;
+  waterRatePerUnit: number;
+  serviceFeeAmount: number;
+  serviceFeeLabel: string;
   totalUnits: number;
   notes: string;
   /** Tenant-facing house rules for the Tenant Portal lease summary. */

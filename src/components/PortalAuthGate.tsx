@@ -147,7 +147,7 @@ export function PortalAuthGate({
                 value={code}
                 onChange={(event) => setCode(event.target.value)}
                 placeholder="ANR-XXXX-XXXX"
-                className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 font-mono text-sm tracking-wide text-slate-900 uppercase placeholder:text-slate-400 focus:border-[#064E3B] focus:outline-none focus:ring-2 focus:ring-emerald-100"
+                className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 font-mono text-sm tracking-wide text-slate-900 uppercase placeholder:text-slate-400 focus:border-forest focus:outline-none focus:ring-2 focus:ring-emerald-100"
               />
             </div>
 
@@ -161,7 +161,7 @@ export function PortalAuthGate({
             <button
               type="submit"
               disabled={submitting}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-60"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? (
                 <>
@@ -191,7 +191,7 @@ export function PortalAuthGate({
 
         <p className="mt-5 text-center text-[11px] text-slate-500">
           Agency administrator?{" "}
-          <a href="/login" className="font-bold text-[#064E3B] hover:underline">
+          <a href="/login" className="font-bold text-forest hover:underline">
             Sign in to the console
           </a>
         </p>

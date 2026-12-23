@@ -57,14 +57,14 @@ export function WorkspaceSwitcher({
               key={agency.id}
               className={`rounded-xl border p-3 ${
                 isActive
-                  ? "border-[#064E3B] bg-emerald-50/60"
+                  ? "border-forest bg-emerald-50/60"
                   : "border-slate-200 bg-white"
               }`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="flex items-center gap-1.5 truncate text-xs font-extrabold text-slate-900">
-                    <Building2 className="h-3.5 w-3.5 text-[#064E3B]" />
+                    <Building2 className="h-3.5 w-3.5 text-forest" />
                     {agency.name}
                   </p>
                   <p className="truncate text-[11px] text-slate-500">
@@ -84,7 +84,7 @@ export function WorkspaceSwitcher({
                       {agency.subscriptionStatus}
                     </span>
                     {agency.isPrimary && (
-                      <span className="rounded bg-[#064E3B] px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
+                      <span className="rounded bg-forest px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
                         primary
                       </span>
                     )}
@@ -94,7 +94,7 @@ export function WorkspaceSwitcher({
                   type="button"
                   onClick={() => void switchTo(agency.id)}
                   disabled={pendingId !== null}
-                  className="flex shrink-0 items-center gap-1 rounded-lg bg-[#064E3B] px-2.5 py-1.5 text-[10px] font-bold text-white transition hover:bg-emerald-900 disabled:opacity-60"
+                  className="flex shrink-0 items-center gap-1 rounded-lg bg-forest px-2.5 py-1.5 text-[10px] font-bold text-white transition hover:bg-emerald-900 disabled:opacity-60"
                 >
                   {pendingId === agency.id ? (
                     <Loader2 className="h-3 w-3 animate-spin" />

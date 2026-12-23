@@ -64,7 +64,7 @@ export default async function VerifyReceiptPage({
       <div className="w-full max-w-lg rounded-3xl border border-emerald-200 bg-white p-6 shadow-xl">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-[11px] font-black uppercase tracking-[0.18em] text-[#064E3B]">
+            <p className="text-[11px] font-black uppercase tracking-[0.18em] text-forest">
               {receipt.agencyName}
             </p>
             <h1 className="mt-1 flex items-center gap-1.5 text-lg font-extrabold text-slate-900">

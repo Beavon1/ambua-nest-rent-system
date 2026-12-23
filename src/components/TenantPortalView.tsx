@@ -115,7 +115,7 @@ export function TenantPortalView({
   return (
     <div className="space-y-6">
       {/* Tenant Selector Banner */}
-      <div className="rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-[#064E3B] via-[#065F46] to-[#047857] p-5 text-white shadow-sm">
+      <div className="rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-forest via-accent to-collected p-5 text-white shadow-sm">
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold tracking-wider text-emerald-100 uppercase">
@@ -349,7 +349,7 @@ export function TenantPortalView({
                 <button
                   type="button"
                   onClick={() => onOpenReceipt(pay, tenant)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#047857]"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3.5 py-2 text-xs font-bold text-white transition hover:bg-collected"
                 >
                   <Receipt className="h-3.5 w-3.5" />
                   Stamped Receipt
@@ -406,7 +406,7 @@ export function TenantPortalView({
               <button
                 type="button"
                 onClick={() => onOpenAgreement(activeAgreement, tenant)}
-                className="rounded-lg bg-[#064E3B] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#047857]"
+                className="rounded-lg bg-forest px-3 py-1.5 text-xs font-bold text-white hover:bg-collected"
               >
                 {activeAgreement.workflowStage === "pending_tenant"
                   ? "Sign / Upload Copy"

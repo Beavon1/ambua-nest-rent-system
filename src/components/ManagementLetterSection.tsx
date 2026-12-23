@@ -312,7 +312,7 @@ export function ManagementLetterSection({
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="no-print rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-[#064E3B] via-[#065F46] to-[#047857] p-5 text-white shadow-sm">
+      <div className="no-print rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-forest via-accent to-collected p-5 text-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold uppercase">
@@ -478,7 +478,7 @@ export function ManagementLetterSection({
                   }}
                   className={`font-numeric rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                     Number(commissionRate) === rate
-                      ? "bg-[#064E3B] text-white"
+                      ? "bg-forest text-white"
                       : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                   }`}
                 >
@@ -592,7 +592,7 @@ export function ManagementLetterSection({
                   className="h-72 w-72 object-contain opacity-[0.06]"
                 />
               ) : (
-                <span className="font-numeric text-[190px] font-black leading-none text-[#064E3B] opacity-[0.05]">
+                <span className="font-numeric text-[190px] font-black leading-none text-forest opacity-[0.05]">
                   {brandInitials(agency.name)}
                 </span>
               )}
@@ -600,11 +600,11 @@ export function ManagementLetterSection({
 
             <div className="relative z-10 space-y-5">
               {/* Official Agency Letterhead */}
-              <div className="flex flex-col justify-between gap-3 border-b-2 border-[#064E3B] pb-4 sm:flex-row sm:items-start">
+              <div className="flex flex-col justify-between gap-3 border-b-2 border-forest pb-4 sm:flex-row sm:items-start">
                 <div className="flex items-center gap-3">
                   <BrandLogo agency={agency} baseSizePx={50} />
                   <div>
-                    <h3 className="text-lg font-extrabold text-[#064E3B]">
+                    <h3 className="text-lg font-extrabold text-forest">
                       {agency.name}
                     </h3>
                     {agency.displayName && (
@@ -627,7 +627,7 @@ export function ManagementLetterSection({
                   </div>
                 </div>
                 <div className="text-left sm:text-right">
-                  <span className="inline-block rounded-full bg-[#064E3B] px-3 py-1 text-[10px] font-bold tracking-wider text-white uppercase">
+                  <span className="inline-block rounded-full bg-forest px-3 py-1 text-[10px] font-bold tracking-wider text-white uppercase">
                     MANAGEMENT PROPOSAL
                   </span>
                   <p className="mt-1.5 text-xs font-bold text-slate-800">

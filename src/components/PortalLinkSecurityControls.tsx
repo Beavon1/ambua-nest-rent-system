@@ -319,7 +319,7 @@ export function TenantPortalLinkCard({
           type="checkbox"
           checked={sendOnIssue}
           onChange={(event) => setSendOnIssue(event.target.checked)}
-          className="h-4 w-4 accent-[#064E3B]"
+          className="h-4 w-4 accent-forest"
         />
         Send new link to tenant via WhatsApp
       </label>
@@ -340,7 +340,7 @@ export function TenantPortalLinkCard({
           type="button"
           onClick={() => void rotateLink()}
           disabled={busy || loading}
-          className="inline-flex items-center gap-1 rounded-lg bg-[#064E3B] px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-[#053c2e] disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-lg bg-forest px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-forest-deep disabled:opacity-50"
         >
           {busy ? (
             <Loader2 className="h-3 w-3 animate-spin" />
@@ -489,7 +489,7 @@ export function LandlordPortalLinksSecurityCard() {
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
       <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-[#064E3B]">
+        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-forest">
           <ShieldAlert className="h-5 w-5" />
         </div>
         <div>
@@ -551,7 +551,7 @@ export function LandlordPortalLinksSecurityCard() {
                   type="button"
                   onClick={() => void rotate(link)}
                   disabled={busyId === link.id}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#064E3B] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#053c2e] disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-lg bg-forest px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-forest-deep disabled:opacity-50"
                 >
                   {busyId === link.id ? (
                     <Loader2 className="h-3 w-3 animate-spin" />

@@ -216,12 +216,12 @@ export function SuperAdminDashboard() {
   return (
     <div className="space-y-4">
       {toast && (
-        <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white shadow-lg">
+        <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-forest px-4 py-2 text-xs font-bold text-white shadow-lg">
           {toast}
         </div>
       )}
 
-      <header className="rounded-3xl bg-[#064E3B] p-5 text-white shadow-xl">
+      <header className="rounded-3xl bg-forest p-5 text-white shadow-xl">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-200">
@@ -319,7 +319,7 @@ export function SuperAdminDashboard() {
             <button
               type="submit"
               disabled={creatingInvite}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#064E3B] px-3 py-2 text-xs font-bold text-white transition hover:bg-[#053c2e] disabled:opacity-60 sm:col-span-2"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-forest px-3 py-2 text-xs font-bold text-white transition hover:bg-forest-deep disabled:opacity-60 sm:col-span-2"
             >
               {creatingInvite ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -351,7 +351,7 @@ export function SuperAdminDashboard() {
                       flash("Copy failed — select the link manually.");
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#064E3B] px-2.5 py-1.5 text-[10px] font-bold text-white"
+                  className="inline-flex items-center gap-1 rounded-lg bg-forest px-2.5 py-1.5 text-[10px] font-bold text-white"
                 >
                   <Copy className="h-3 w-3" /> {copied ? "Copied" : "Copy"}
                 </button>
@@ -378,7 +378,7 @@ export function SuperAdminDashboard() {
         {/* Platform credentials */}
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center gap-2">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-[#064E3B]">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-forest">
               <ShieldCheck className="h-4 w-4" />
             </span>
             <div>
@@ -420,7 +420,7 @@ export function SuperAdminDashboard() {
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
           <p className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
-            <Building2 className="h-3.5 w-3.5 text-[#064E3B]" /> Partner agencies
+            <Building2 className="h-3.5 w-3.5 text-forest" /> Partner agencies
           </p>
           <p className="text-[10px] text-slate-400">
             Quick actions apply immediately and are written to the audit trail.
@@ -548,7 +548,7 @@ export function SuperAdminDashboard() {
                                 )
                               }
                               disabled={busyKey.startsWith(agency.id)}
-                              className="inline-flex items-center gap-1 rounded-md bg-[#064E3B] px-1.5 py-1 text-[10px] font-bold text-white transition hover:bg-[#053c2e] disabled:opacity-40"
+                              className="inline-flex items-center gap-1 rounded-md bg-forest px-1.5 py-1 text-[10px] font-bold text-white transition hover:bg-forest-deep disabled:opacity-40"
                             >
                               {busyKey === `${agency.id}:activate_plan` ? (
                                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -596,7 +596,7 @@ export function SuperAdminDashboard() {
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
           <p className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
-            <Users className="h-3.5 w-3.5 text-[#064E3B]" /> Trial invites
+            <Users className="h-3.5 w-3.5 text-forest" /> Trial invites
           </p>
           <p className="text-[10px] text-slate-400">Newest first · 14-day link life</p>
         </div>

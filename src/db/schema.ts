@@ -48,7 +48,7 @@ export const agencies = pgTable("agencies", {
   stampTitle: text("stamp_title").notNull().default("AMBUA NEST REALTY"),
   stampSubtitle: text("stamp_subtitle").notNull().default("ELDORET • OFFICIAL"),
   stampFooter: text("stamp_footer").notNull().default("PAID & VERIFIED"),
-  stampColor: text("stamp_color").notNull().default("#064E3B"),
+  stampColor: text("stamp_color").notNull().default("#0F3D2E"),
   stampBorderStyle: text("stamp_border_style")
     .notNull()
     .default("double-circle"),
@@ -248,6 +248,32 @@ export const plots = pgTable(
      * migration 0010.
      */
     powerMode: text("power_mode").notNull().default("individual_postpaid"),
+    // ---- Landlord payout & sub-billing defaults ----------------------------
+    /** Day of the following month the landlord is paid (1–28). */
+    payoutDay: integer("payout_day").notNull().default(15),
+    /**
+     * Water/power money collected on this plot is passed on to the landlord.
+     * Turn off when the agency settles the utility bills itself: the money is
+     * then shown on the statement but kept out of the net remittance.
+     */
+    remitUtilities: boolean("remit_utilities").notNull().default(true),
+    /** Default KES per water unit offered when a reading is entered. */
+    waterRatePerUnit: numeric("water_rate_per_unit", {
+      precision: 12,
+      scale: 4,
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    /** Optional flat monthly garbage / security fee added to the water bill. */
+    serviceFeeAmount: numeric("service_fee_amount", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    serviceFeeLabel: text("service_fee_label").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -339,6 +365,11 @@ export const tenants = pgTable(
     lockoutPenaltyDue: doublePrecision("lockout_penalty_due")
       .notNull()
       .default(0),
+    /** Agreed payment plan: automatic lockout penalties are paused. */
+    paymentPlanActive: boolean("payment_plan_active").notNull().default(false),
+    paymentPlanNote: text("payment_plan_note").notNull().default(""),
+    paymentPlanSetBy: text("payment_plan_set_by").notNull().default(""),
+    paymentPlanSetAt: text("payment_plan_set_at").notNull().default(""),
     agreementFeePaid: boolean("agreement_fee_paid").notNull().default(false),
     moveInDate: text("move_in_date").notNull().default(""),
     notes: text("notes").notNull().default(""),
@@ -808,6 +839,18 @@ export const reminderSchedules = pgTable("reminder_schedules", {
     ),
   lastRunAt: text("last_run_at").notNull().default(""),
   lastRunSlot: text("last_run_slot").notNull().default(""),
+  // ---- Automatic ladder (approved WhatsApp templates) & lockout protection --
+  ladderEnabled: boolean("ladder_enabled").notNull().default(false),
+  /** Day of the month rent falls due (1–28). */
+  rentDueDay: integer("rent_due_day").notNull().default(5),
+  preDueEnabled: boolean("pre_due_enabled").notNull().default(true),
+  preDueDays: integer("pre_due_days").notNull().default(3),
+  overdueEnabled: boolean("overdue_enabled").notNull().default(true),
+  overdueDays: integer("overdue_days").notNull().default(3),
+  autoLockoutEnabled: boolean("auto_lockout_enabled").notNull().default(false),
+  lockoutDays: integer("lockout_days").notNull().default(10),
+  lockoutPenalty: doublePrecision("lockout_penalty").notNull().default(1000),
+  ladderLastRunDate: text("ladder_last_run_date").notNull().default(""),
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
@@ -2139,6 +2182,20 @@ export const landlordPayoutBatches = pgTable(
     commissionAmount: doublePrecision("commission_amount").notNull().default(0),
     expensesAmount: doublePrecision("expenses_amount").notNull().default(0),
     netLandlordPayable: doublePrecision("net_landlord_payable").notNull().default(0),
+    /** Expenses typed on the batch itself; itemised ones live in `plot_expenses`. */
+    manualExpensesAmount: doublePrecision("manual_expenses_amount").notNull().default(0),
+    /** Water collected in the period, as shown on the statement. */
+    waterCollected: doublePrecision("water_collected").notNull().default(0),
+    /** Power, service and penalty money collected in the period. */
+    otherUtilitiesCollected: doublePrecision("other_utilities_collected")
+      .notNull()
+      .default(0),
+    /** Whether the utility money is part of `net_landlord_payable`. */
+    utilitiesRemitted: boolean("utilities_remitted").notNull().default(true),
+    /** Tenant deposits in trust when the batch was built. Never paid out. */
+    depositsHeldSnapshot: doublePrecision("deposits_held_snapshot").notNull().default(0),
+    /** Payout date promised to the landlord (plot payout day, next month). */
+    payoutDueDate: text("payout_due_date").notNull().default(""),
     /** `draft` | `pending_approval` | `approved` | `paid` | `rejected` */
     status: text("status").notNull().default("draft"),
     payoutRail: text("payout_rail").notNull().default(""),
@@ -2301,7 +2358,7 @@ export const signatureVault = pgTable(
     stampTagline: text("stamp_tagline").notNull().default(""),
     stampRegistration: text("stamp_registration").notNull().default(""),
     stampBoxText: text("stamp_box_text").notNull().default(""),
-    stampColor: text("stamp_color").notNull().default("#064E3B"),
+    stampColor: text("stamp_color").notNull().default("#0F3D2E"),
     stampRotation: integer("stamp_rotation").notNull().default(-6),
     stampOpacity: doublePrecision("stamp_opacity").notNull().default(0.9),
     savedAt: text("saved_at").notNull().default(""),
@@ -2570,6 +2627,11 @@ export const utilityUnitBills = pgTable(
     ratePerUnit: numeric("rate_per_unit", { precision: 12, scale: 4, mode: "number" })
       .notNull()
       .default(0),
+    /** Flat garbage / security fee included in `amount`. */
+    flatFee: numeric("flat_fee", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    flatFeeLabel: text("flat_fee_label").notNull().default(""),
     /** The tenant's charge: direct bill amount or computed share. */
     amount: numeric("amount", { precision: 12, scale: 2, mode: "number" })
       .notNull()
@@ -2772,3 +2834,189 @@ export type UtilityUnitBillRow = typeof utilityUnitBills.$inferSelect;
 export type UtilityPaymentProofRow = typeof utilityPaymentProofs.$inferSelect;
 export type UtilityTokenLogRow = typeof utilityTokenLogs.$inferSelect;
 export type UtilityBillDispatchRow = typeof utilityBillDispatches.$inferSelect;
+
+/* ------------------------------------------------------------------------- */
+/* v2 — plot expenses, payer aliases, move-out settlements, rent ladder       */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * One plot expense or caretaker repair. Only `approved` rows for the billing
+ * period are deducted from the landlord payout.
+ */
+export const plotExpenses = pgTable(
+  "plot_expenses",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    /** Unit the repair was for ('' = the whole plot). */
+    tenantId: text("tenant_id").notNull().default(""),
+    unitNumber: text("unit_number").notNull().default(""),
+    billingPeriod: text("billing_period").notNull(),
+    expenseDate: text("expense_date").notNull().default(""),
+    category: text("category").notNull().default("repair"),
+    description: text("description").notNull().default(""),
+    amount: numeric("amount", { precision: 12, scale: 2, mode: "number" }).notNull(),
+    /** Compressed receipt photo (data URL), '' when none was attached. */
+    receiptImage: text("receipt_image").notNull().default(""),
+    /** `pending` | `approved` | `rejected` */
+    status: text("status").notNull().default("pending"),
+    submittedByName: text("submitted_by_name").notNull().default(""),
+    submittedByRole: text("submitted_by_role").notNull().default(""),
+    reviewedByName: text("reviewed_by_name").notNull().default(""),
+    reviewedAt: text("reviewed_at").notNull().default(""),
+    reviewNote: text("review_note").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_plot_expenses_plot_period").on(
+      table.agencyId,
+      table.plotId,
+      table.billingPeriod
+    ),
+    index("idx_plot_expenses_status").on(table.agencyId, table.status),
+  ]
+);
+
+/**
+ * "This sender pays for this unit." Remembered by an admin while matching a
+ * third-party payment. `unit_id` is the tenancy record, so an alias never
+ * follows the unit to the next tenant.
+ */
+export const payerAliases = pgTable(
+  "payer_aliases",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    /** Canonical phone (`254…`) or `NAME:<UPPERCASE NAME>`. */
+    payerPhoneOrName: text("payer_phone_or_name").notNull(),
+    /** `phone` | `name` */
+    aliasType: text("alias_type").notNull().default("phone"),
+    payerLabel: text("payer_label").notNull().default(""),
+    unitId: text("unit_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    verified: boolean("verified").notNull().default(true),
+    verifiedByName: text("verified_by_name").notNull().default(""),
+    sourceEventId: text("source_event_id").notNull().default(""),
+    useCount: integer("use_count").notNull().default(0),
+    lastUsedAt: text("last_used_at").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_payer_alias_unit").on(
+      table.agencyId,
+      table.payerPhoneOrName,
+      table.unitId
+    ),
+    index("idx_payer_alias_unit").on(table.unitId),
+  ]
+);
+
+/** One move-out per tenancy: photos, deposit settlement and both signatures. */
+export const moveOutSettlements = pgTable(
+  "move_out_settlements",
+  {
+    id: text("id").primaryKey(),
+    reference: text("reference").notNull(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    plotId: text("plot_id")
+      .notNull()
+      .references(() => plots.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    /** Printed on the settlement even after the unit is re-let. */
+    tenantName: text("tenant_name").notNull().default(""),
+    unitNumber: text("unit_number").notNull().default(""),
+    moveOutDate: text("move_out_date").notNull(),
+    /** `open` | `completed` | `cancelled` */
+    status: text("status").notNull().default("open"),
+    depositHeld: numeric("deposit_held", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    rentArrears: numeric("rent_arrears", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    unpaidWater: numeric("unpaid_water", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    unpaidPower: numeric("unpaid_power", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    cleaningCharge: numeric("cleaning_charge", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    damageCharge: numeric("damage_charge", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    chargeNotes: text("charge_notes").notNull().default(""),
+    /** Positive = refund to the tenant, negative = balance the tenant owes. */
+    netRefund: numeric("net_refund", { precision: 12, scale: 2, mode: "number" })
+      .notNull()
+      .default(0),
+    refundMpesaCode: text("refund_mpesa_code").notNull().default(""),
+    refundDate: text("refund_date").notNull().default(""),
+    tenantSignatureName: text("tenant_signature_name").notNull().default(""),
+    tenantSignatureData: text("tenant_signature_data").notNull().default(""),
+    tenantSignedAt: text("tenant_signed_at").notNull().default(""),
+    staffSignatureName: text("staff_signature_name").notNull().default(""),
+    staffSignatureData: text("staff_signature_data").notNull().default(""),
+    staffSignedAt: text("staff_signed_at").notNull().default(""),
+    startedByName: text("started_by_name").notNull().default(""),
+    completedByName: text("completed_by_name").notNull().default(""),
+    completedAt: text("completed_at").notNull().default(""),
+    /** Fresh vacant unit record created when the move-out completed. */
+    vacantUnitId: text("vacant_unit_id").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_move_out_live_tenant")
+      .on(table.tenantId)
+      .where(sql`${table.status} <> 'cancelled'`),
+    index("idx_move_out_agency_status").on(table.agencyId, table.status),
+  ]
+);
+
+/** One row per tenant × period × ladder step, so no step can run twice. */
+export const rentLadderEvents = pgTable(
+  "rent_ladder_events",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    billingPeriod: text("billing_period").notNull(),
+    /** `pre_due` | `overdue` | `lockout` */
+    step: text("step").notNull(),
+    /** `sending` | `sent` | `failed` | `applied` */
+    status: text("status").notNull().default("sending"),
+    detail: text("detail").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_rent_ladder_step").on(
+      table.agencyId,
+      table.tenantId,
+      table.billingPeriod,
+      table.step
+    ),
+  ]
+);
+
+export type PlotExpenseRow = typeof plotExpenses.$inferSelect;
+export type PayerAliasRow = typeof payerAliases.$inferSelect;
+export type MoveOutSettlementRow = typeof moveOutSettlements.$inferSelect;

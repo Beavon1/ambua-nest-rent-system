@@ -130,7 +130,7 @@ export default function SignVacateNoticePage() {
     const ctx = canvasRef.current?.getContext("2d");
     if (!ctx) return;
     const { x, y } = getPos(e);
-    ctx.strokeStyle = "#064E3B";
+    ctx.strokeStyle = "#0F3D2E";
     ctx.lineWidth = 2.4;
     ctx.lineCap = "round";
     ctx.beginPath();
@@ -245,7 +245,7 @@ export default function SignVacateNoticePage() {
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white hover:bg-[#047857]"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-4 py-2 text-xs font-bold text-white hover:bg-collected"
           >
             <Printer className="h-4 w-4" />
             Print / Save PDF
@@ -255,11 +255,11 @@ export default function SignVacateNoticePage() {
         {/* Printable Document Card */}
         <div className="printable-sheet rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-9">
           {/* Header */}
-          <div className="flex flex-col justify-between gap-4 border-b-2 border-[#064E3B] pb-5 sm:flex-row sm:items-start">
+          <div className="flex flex-col justify-between gap-4 border-b-2 border-forest pb-5 sm:flex-row sm:items-start">
             <div className="flex items-center gap-3.5">
               {agency && <BrandLogo agency={agency} baseSizePx={52} />}
               <div>
-                <h2 className="text-xl font-extrabold text-[#064E3B]">
+                <h2 className="text-xl font-extrabold text-forest">
                   {agency?.name || "Ambua Nest Realty"}
                 </h2>
                 {agency?.displayName && (
@@ -446,7 +446,7 @@ export default function SignVacateNoticePage() {
                   type="checkbox"
                   checked={agreed}
                   onChange={(e) => setAgreed(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded accent-[#064E3B]"
+                  className="mt-0.5 h-4 w-4 rounded accent-forest"
                 />
                 <span>
                   I confirm that I am <strong>{tenant?.fullName}</strong>{" "}
@@ -460,7 +460,7 @@ export default function SignVacateNoticePage() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#064E3B] px-5 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-[#047857] disabled:opacity-60"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-forest px-5 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-collected disabled:opacity-60"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 {submitting

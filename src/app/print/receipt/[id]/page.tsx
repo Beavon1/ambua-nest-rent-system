@@ -41,14 +41,14 @@ function PerformanceSparkline({ values }: { values: number[] }) {
     .join(" ");
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-label="Payment performance">
-      <polyline points={points} fill="none" stroke="#064E3B" strokeWidth="1.6" />
+      <polyline points={points} fill="none" stroke="#0F3D2E" strokeWidth="1.6" />
       {values.map((value, index) => (
         <circle
           key={index}
           cx={Math.round(index * step)}
           cy={Math.round(height - (value / max) * (height - 4) - 2)}
           r="1.8"
-          fill="#064E3B"
+          fill="#0F3D2E"
         />
       ))}
     </svg>
@@ -290,7 +290,7 @@ export default async function A4ReceiptPage({
               />
             ) : signatureSnapshot ? (
               <p
-                className="text-[15px] italic text-[#064E3B]"
+                className="text-[15px] italic text-forest"
                 style={{
                   fontFamily:
                     '"Brush Script MT", "Segoe Script", "Snell Roundhand", Georgia, serif',
@@ -383,9 +383,9 @@ export default async function A4ReceiptPage({
         )}
 
         {/* Letterhead */}
-        <header className="flex items-start justify-between gap-4 border-b-2 border-[#064E3B] pb-3">
+        <header className="flex items-start justify-between gap-4 border-b-2 border-forest pb-3">
           <div>
-            <p className="text-[20px] font-black tracking-tight text-[#064E3B]">
+            <p className="text-[20px] font-black tracking-tight text-forest">
               {(agency?.name || "Rent receipt").toUpperCase()}
             </p>
             <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-600">
@@ -405,8 +405,8 @@ export default async function A4ReceiptPage({
             )}
           </div>
           <div className="text-right">
-            <div className="inline-block rounded-full border-2 border-[#064E3B] px-3 py-1.5">
-              <p className="text-[9px] font-black uppercase tracking-widest text-[#064E3B]">
+            <div className="inline-block rounded-full border-2 border-forest px-3 py-1.5">
+              <p className="text-[9px] font-black uppercase tracking-widest text-forest">
                 {definition.stamp}
               </p>
             </div>
@@ -504,8 +504,8 @@ export default async function A4ReceiptPage({
               </p>
             </div>
             {showApprovalStamp && reviewerName && (
-              <div className="mt-2 rounded-md border border-[#064E3B]/30 bg-emerald-50/60 px-2 py-1.5">
-                <p className="text-[8.5px] font-black uppercase tracking-widest text-[#064E3B]">
+              <div className="mt-2 rounded-md border border-forest/30 bg-emerald-50/60 px-2 py-1.5">
+                <p className="text-[8.5px] font-black uppercase tracking-widest text-forest">
                   Approved by
                 </p>
                 <p className="text-[11px] font-extrabold text-slate-900">{reviewerName}</p>
@@ -531,7 +531,7 @@ export default async function A4ReceiptPage({
                         />
                       ) : signatureSnapshot ? (
                         <span
-                          className="text-xl italic text-[#064E3B]"
+                          className="text-xl italic text-forest"
                           style={{
                             fontFamily:
                               '"Brush Script MT", "Segoe Script", "Snell Roundhand", Georgia, serif',

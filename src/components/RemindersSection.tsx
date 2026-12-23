@@ -163,7 +163,7 @@ function RemindersSectionInner({
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-[#064E3B] via-[#065F46] to-[#047857] p-5 text-white shadow-sm">
+      <div className="rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-forest via-accent to-collected p-5 text-white shadow-sm">
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold uppercase">
@@ -236,7 +236,7 @@ function RemindersSectionInner({
               onClick={() => setSelectedSlot(card.slot)}
               className={`rounded-2xl border p-4 text-left transition ${
                 isSelected
-                  ? "border-[#064E3B] bg-emerald-50/60 ring-2 ring-[#064E3B]/20"
+                  ? "border-forest bg-emerald-50/60 ring-2 ring-forest/20"
                   : "border-slate-200 bg-white hover:border-emerald-300"
               }`}
             >
@@ -298,7 +298,7 @@ function RemindersSectionInner({
             type="button"
             disabled={running}
             onClick={() => void handleRunOrPreview(false)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white hover:bg-[#047857] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-4 py-2 text-xs font-bold text-white hover:bg-collected disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5" />
             {running ? "Running…" : "Trigger & Log Reminder Batch"}
@@ -454,7 +454,7 @@ function RemindersSectionInner({
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#047857]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3.5 py-1.5 text-xs font-bold text-white hover:bg-collected"
             >
               <Save className="h-3.5 w-3.5" />
               {saving ? "Saving…" : "Save Rules"}
@@ -469,7 +469,7 @@ function RemindersSectionInner({
                 onChange={(e) =>
                   setForm({ ...form, sendLastDay: e.target.checked })
                 }
-                className="accent-[#064E3B]"
+                className="accent-forest"
               />
               Last Day of Month
             </label>
@@ -480,7 +480,7 @@ function RemindersSectionInner({
                 onChange={(e) =>
                   setForm({ ...form, sendDay5: e.target.checked })
                 }
-                className="accent-[#064E3B]"
+                className="accent-forest"
               />
               5th of Month
             </label>
@@ -491,7 +491,7 @@ function RemindersSectionInner({
                 onChange={(e) =>
                   setForm({ ...form, sendDay10: e.target.checked })
                 }
-                className="accent-[#064E3B]"
+                className="accent-forest"
               />
               10th of Month
             </label>
@@ -502,7 +502,7 @@ function RemindersSectionInner({
                 onChange={(e) =>
                   setForm({ ...form, stopWhenPaid: e.target.checked })
                 }
-                className="accent-[#064E3B]"
+                className="accent-forest"
               />
               Auto-Stop Once Paid
             </label>

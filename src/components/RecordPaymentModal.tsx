@@ -471,7 +471,7 @@ function RecordPaymentModalInner({
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#047857] disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-collected disabled:opacity-60"
             >
               <CheckCircle2 className="h-4 w-4" />
               {submitting

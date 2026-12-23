@@ -35,7 +35,7 @@ export function OfficialStamp({
   compact = false,
   className = "",
 }: OfficialStampProps) {
-  const ink = config.stampColor || "#064E3B";
+  const ink = config.stampColor || "#0F3D2E";
   const title = (config.stampTitle || "AMBUA NEST REALTY").toUpperCase();
   const subtitle = (
     overrideSubtitle ||

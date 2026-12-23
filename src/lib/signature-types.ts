@@ -55,7 +55,7 @@ export const EMPTY_STAMP: StampSnapshot = {
   tagline: "",
   registration: "",
   boxText: "",
-  color: "#064E3B",
+  color: "#0F3D2E",
   rotation: -6,
   opacity: 0.9,
 };
@@ -92,7 +92,7 @@ export function isStampDataUrl(value: string | null | undefined): boolean {
   return raw.length <= MAX_STAMP_DATA_URL;
 }
 
-export function normalizeHexColor(raw: string | null | undefined, fallback = "#064E3B"): string {
+export function normalizeHexColor(raw: string | null | undefined, fallback = "#0F3D2E"): string {
   const value = (raw ?? "").trim();
   return /^#[0-9a-fA-F]{6}$/.test(value) ? value.toUpperCase() : fallback;
 }

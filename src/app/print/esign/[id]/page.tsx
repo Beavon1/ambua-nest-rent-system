@@ -232,7 +232,7 @@ export default async function A4EsignDocumentPage({
                       />
                     ) : (
                       <p
-                        className="mt-1 text-xl italic text-[#064E3B]"
+                        className="mt-1 text-xl italic text-forest"
                         style={{
                           fontFamily:
                             '"Brush Script MT", "Segoe Script", "Snell Roundhand", "Apple Chancery", Georgia, serif',

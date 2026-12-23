@@ -89,7 +89,7 @@ export function PortalMenu({ session }: { session: SessionInfo }) {
                 className="flex items-center justify-between gap-2 px-3 py-2 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
               >
                 <span className="flex items-center gap-2">
-                  <Icon className="h-3.5 w-3.5 text-[#064E3B]" />
+                  <Icon className="h-3.5 w-3.5 text-forest" />
                   {link.label}
                 </span>
                 <ExternalLink className="h-3 w-3 text-slate-300" />

@@ -71,10 +71,10 @@ export default async function PortalHubPage() {
         <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <Link
             href="/portal/landlord"
-            className="rounded-xl border border-slate-200 p-3 transition hover:border-[#064E3B]"
+            className="rounded-xl border border-slate-200 p-3 transition hover:border-forest"
           >
             <p className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
-              <Building2 className="h-3.5 w-3.5 text-[#064E3B]" /> Landlord
+              <Building2 className="h-3.5 w-3.5 text-forest" /> Landlord
             </p>
             <p className="mt-0.5 font-mono text-[10px] text-slate-500">
               /portal/landlord
@@ -82,10 +82,10 @@ export default async function PortalHubPage() {
           </Link>
           <Link
             href="/portal/caretaker"
-            className="rounded-xl border border-slate-200 p-3 transition hover:border-[#064E3B]"
+            className="rounded-xl border border-slate-200 p-3 transition hover:border-forest"
           >
             <p className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
-              <Wrench className="h-3.5 w-3.5 text-[#064E3B]" /> Caretaker
+              <Wrench className="h-3.5 w-3.5 text-forest" /> Caretaker
             </p>
             <p className="mt-0.5 font-mono text-[10px] text-slate-500">
               /portal/caretaker
@@ -93,10 +93,10 @@ export default async function PortalHubPage() {
           </Link>
           <Link
             href="/portal/tenant"
-            className="rounded-xl border border-slate-200 p-3 transition hover:border-[#064E3B]"
+            className="rounded-xl border border-slate-200 p-3 transition hover:border-forest"
           >
             <p className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
-              <Users className="h-3.5 w-3.5 text-[#064E3B]" /> Tenant
+              <Users className="h-3.5 w-3.5 text-forest" /> Tenant
             </p>
             <p className="mt-0.5 font-mono text-[10px] text-slate-500">
               /portal/tenant
@@ -104,10 +104,10 @@ export default async function PortalHubPage() {
           </Link>
           <Link
             href="/portal/workspace"
-            className="rounded-xl border border-slate-200 p-3 transition hover:border-[#064E3B]"
+            className="rounded-xl border border-slate-200 p-3 transition hover:border-forest"
           >
             <p className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
-              <KeyRound className="h-3.5 w-3.5 text-[#064E3B]" /> Workspaces
+              <KeyRound className="h-3.5 w-3.5 text-forest" /> Workspaces
             </p>
             <p className="mt-0.5 font-mono text-[10px] text-slate-500">
               /portal/workspace

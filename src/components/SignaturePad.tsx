@@ -235,7 +235,7 @@ export function SignaturePad({
           />
           <div className="flex min-h-[52px] items-end justify-center rounded-xl border border-slate-200 bg-slate-50/60 px-3">
             <span
-              className="text-2xl leading-tight text-[#064E3B] italic"
+              className="text-2xl leading-tight text-forest italic"
               style={{
                 fontFamily:
                   '"Brush Script MT", "Segoe Script", "Snell Roundhand", "Apple Chancery", Georgia, serif',

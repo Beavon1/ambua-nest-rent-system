@@ -269,7 +269,7 @@ export function LandlordApprovalsPanel({ token }: { token: string }) {
                       onClick={() => void decide(row, option.id)}
                       className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold shadow-sm transition disabled:opacity-60 ${
                         option.id === "approved" || option.id === "confirmed"
-                          ? "bg-[#064E3B] text-white hover:bg-[#053c2e]"
+                          ? "bg-forest text-white hover:bg-forest-deep"
                           : option.id === "rejected"
                             ? "bg-rose-600 text-white hover:bg-rose-700"
                             : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"

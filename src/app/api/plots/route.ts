@@ -37,6 +37,14 @@ const createPlotSchema = z.object({
   caretakerName: z.string().trim().max(160).optional().default(""),
   caretakerPhone: z.string().trim().max(40).optional().default(""),
   commissionRate: z.coerce.number().min(0).max(100).optional().default(5),
+  /** Day of the next month the landlord is paid (1-28). */
+  payoutDay: z.coerce.number().int().min(1).max(28).optional(),
+  remitUtilities: z.boolean().optional(),
+  /** KES per water unit; 0 = the rate is entered with each reading. */
+  waterRatePerUnit: z.coerce.number().min(0).max(100_000).optional(),
+  /** Flat monthly fee (garbage, security) added to each water bill. */
+  serviceFeeAmount: z.coerce.number().min(0).max(100_000).optional(),
+  serviceFeeLabel: z.string().trim().max(60).optional(),
   totalUnits: z.coerce.number().int().min(0).max(5000).optional().default(0),
   notes: z.string().trim().max(1000).optional().default(""),
   houseRules: z.string().trim().max(3000).optional().default(""),
@@ -156,6 +164,11 @@ export async function POST(request: NextRequest) {
           caretakerName: parsed.data.caretakerName,
           caretakerPhone: phoneForStorage(parsed.data.caretakerPhone),
           commissionRate: parsed.data.commissionRate,
+          payoutDay: parsed.data.payoutDay,
+          remitUtilities: parsed.data.remitUtilities,
+          waterRatePerUnit: parsed.data.waterRatePerUnit,
+          serviceFeeAmount: parsed.data.serviceFeeAmount,
+          serviceFeeLabel: parsed.data.serviceFeeLabel,
           totalUnits: parsed.data.totalUnits,
           notes: parsed.data.notes,
           houseRules: sanitizeMultilineText(parsed.data.houseRules, 3000),

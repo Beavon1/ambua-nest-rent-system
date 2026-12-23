@@ -271,7 +271,7 @@ function AgreementPrintModalInner({
             <button
               type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#047857]"
+              className="inline-flex items-center gap-2 rounded-xl bg-forest px-4 py-2 text-xs font-bold text-white transition hover:bg-collected"
             >
               <Printer className="h-4 w-4" />
               Print / PDF Copy
@@ -294,7 +294,7 @@ function AgreementPrintModalInner({
               onClick={() => setModalTab("agreement")}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition ${
                 modalTab === "agreement"
-                  ? "bg-[#064E3B] text-white shadow-xs"
+                  ? "bg-forest text-white shadow-xs"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -306,7 +306,7 @@ function AgreementPrintModalInner({
               onClick={() => setModalTab("inspection")}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition ${
                 modalTab === "inspection"
-                  ? "bg-[#064E3B] text-white shadow-xs"
+                  ? "bg-forest text-white shadow-xs"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -467,7 +467,7 @@ function AgreementPrintModalInner({
                           actorName: `${agency.name} Official Agent`,
                         })
                       }
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#047857] disabled:opacity-60"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3.5 py-2 text-xs font-bold text-white hover:bg-collected disabled:opacity-60"
                     >
                       <Stamp className="h-3.5 w-3.5" />
                       Step 2: Apply Official Agent Stamp
@@ -531,7 +531,7 @@ function AgreementPrintModalInner({
                           tenantSignatureName: signerName.trim(),
                         })
                       }
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#064E3B] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#047857] disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-forest px-3.5 py-2 text-xs font-bold text-white hover:bg-collected disabled:opacity-50"
                     >
                       <Lock className="h-3.5 w-3.5" />
                       Sign Online & Lock
@@ -620,11 +620,11 @@ function AgreementPrintModalInner({
             {/* Printable Document Body */}
             <div className="printable-sheet space-y-6 p-6 sm:p-10">
               {/* Header */}
-              <div className="flex flex-col justify-between gap-4 border-b-2 border-[#064E3B] pb-5 sm:flex-row sm:items-start">
+              <div className="flex flex-col justify-between gap-4 border-b-2 border-forest pb-5 sm:flex-row sm:items-start">
                 <div className="flex items-center gap-3.5">
                   <BrandLogo agency={agency} baseSizePx={54} />
                   <div>
-                    <h3 className="text-xl font-extrabold text-[#064E3B]">
+                    <h3 className="text-xl font-extrabold text-forest">
                       {agency.name}
                     </h3>
                     {agency.displayName && (

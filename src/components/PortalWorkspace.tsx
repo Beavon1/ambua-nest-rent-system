@@ -13,7 +13,6 @@ import { buildWhatsAppLink, formatPeriodLabel } from "@/lib/format";
 import { LandlordPortalView } from "./LandlordPortalView";
 import { CaretakerPortalView } from "./CaretakerPortalView";
 import { TenantPortalView } from "./TenantPortalView";
-import { LandlordStatementModal } from "./LandlordStatementModal";
 import { AgreementPrintModal } from "./AgreementPrintModal";
 import { ReceiptModal } from "./ReceiptModal";
 import { PortalShell } from "./PortalShell";
@@ -39,7 +38,6 @@ export function PortalWorkspace({
 }: PortalWorkspaceProps) {
   const [workspace, setWorkspace] = useState<WorkspacePayload>(initialWorkspace);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [statementPlot, setStatementPlot] = useState<PlotSummary | null>(null);
   const [printAgreementId, setPrintAgreementId] = useState<string | null>(null);
   const [receiptTarget, setReceiptTarget] = useState<{
     payment: PaymentItem;
@@ -190,7 +188,6 @@ export function PortalWorkspace({
         <LandlordPortalView
           workspace={workspace}
           billingPeriod={workspace.billingPeriod}
-          onOpenStatement={(plot) => setStatementPlot(plot)}
           onOpenAgreement={(agreement: AgreementItem) =>
             setPrintAgreementId(agreement.id)
           }
@@ -231,17 +228,6 @@ export function PortalWorkspace({
           onToast={pushToast}
         />
       )}
-
-      <LandlordStatementModal
-        open={Boolean(statementPlot)}
-        onClose={() => setStatementPlot(null)}
-        agency={workspace.agency}
-        plot={statementPlot}
-        tenants={workspace.tenants}
-        billingPeriod={workspace.billingPeriod}
-        remittances={workspace.remittances}
-        readOnly
-      />
 
       <AgreementPrintModal
         open={Boolean(printAgreement)}

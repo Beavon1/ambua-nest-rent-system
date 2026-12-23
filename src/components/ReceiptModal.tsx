@@ -350,7 +350,7 @@ ${agency.receiptThankYouNote}
           </div>`;
     const sigHtml = agency.agentSignatureUrl?.trim()
       ? `<img src="${agency.agentSignatureUrl}" alt="Agent Signature" style="max-height:44px;object-fit:contain;" />`
-      : `<div style="font-family:'Brush Script MT','Segoe Script',Georgia,serif;font-style:italic;font-size:24px;color:#064e3b;">${agency.agentSignatureName || agency.name}</div>`;
+      : `<div style="font-family:'Brush Script MT','Segoe Script',Georgia,serif;font-style:italic;font-size:24px;color:#0F3D2E;">${agency.agentSignatureName || agency.name}</div>`;
 
     const html = `<!doctype html>
 <html lang="en">
@@ -364,7 +364,7 @@ ${agency.receiptThankYouNote}
     .bg-watermark { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }
     .bg-watermark img { width: 320px; height: 320px; object-fit: contain; opacity: 0.08; }
     .layer { position: relative; z-index: 10; }
-    .header { display: flex; justify-content: space-between; border-bottom: 2px solid #064e3b; padding-bottom: 18px; gap: 16px; }
+    .header { display: flex; justify-content: space-between; border-bottom: 2px solid #0F3D2E; padding-bottom: 18px; gap: 16px; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 20px; background: rgba(248,250,252,0.82); padding: 16px; border-radius: 12px; }
     .amount-box { margin-top: 18px; background: rgba(236,253,245,0.86); border: 1px solid #a7f3d0; border-radius: 12px; padding: 16px; display: flex; justify-content: space-between; align-items: center; }
     .footer { margin-top: 24px; display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; border-top: 1px solid #e2e8f0; padding-top: 18px; }
@@ -378,15 +378,15 @@ ${agency.receiptThankYouNote}
     <div class="layer">
       <div class="header">
         <div style="display:flex;align-items:center;gap:14px;">
-          ${resolvedLogo ? `<img src="${resolvedLogo}" alt="Logo" style="width:52px;height:52px;object-fit:contain;border-radius:10px;" />` : `<div style="width:52px;height:52px;border-radius:10px;background:${agency.stampColor || "#064E3B"};color:#fff;font-weight:900;display:flex;align-items:center;justify-content:center;">${brandInitials(agency.name)}</div>`}
+          ${resolvedLogo ? `<img src="${resolvedLogo}" alt="Logo" style="width:52px;height:52px;object-fit:contain;border-radius:10px;" />` : `<div style="width:52px;height:52px;border-radius:10px;background:${agency.stampColor || "#0F3D2E"};color:#fff;font-weight:900;display:flex;align-items:center;justify-content:center;">${brandInitials(agency.name)}</div>`}
           <div>
-            <h1 style="margin:0;font-size:20px;color:#064e3b;">${agency.name}</h1>
+            <h1 style="margin:0;font-size:20px;color:#0F3D2E;">${agency.name}</h1>
             <div style="font-size:12px;color:#b45309;font-weight:700;">${agency.displayName || ""}</div>
             <div style="font-size:11px;color:#64748b;margin-top:2px;">${agency.address} · ${agency.phone}</div>
           </div>
         </div>
         <div style="text-align:right;">
-          <div style="display:inline-block;background:#064e3b;color:#fff;font-size:11px;font-weight:700;padding:4px 10px;border-radius:999px;">OFFICIAL RENT RECEIPT</div>
+          <div style="display:inline-block;background:#0F3D2E;color:#fff;font-size:11px;font-weight:700;padding:4px 10px;border-radius:999px;">OFFICIAL RENT RECEIPT</div>
           <div style="font-family:monospace;font-size:14px;font-weight:800;margin-top:6px;">${receiptNo}</div>
           <div style="font-size:11px;color:#334155;">Date of Payment: <strong>${formatShortDate(payment.paymentDate)}</strong></div>
           <div style="font-size:11px;color:#64748b;">Logged to System: <strong>${formatDateTimeKE(payment.createdAt)}</strong></div>
@@ -405,7 +405,7 @@ ${agency.receiptThankYouNote}
       <div class="amount-box">
         <div>
           <div style="font-size:11px;font-weight:700;color:#065f46;text-transform:uppercase;">Amount Received</div>
-          <div style="font-family:monospace;font-size:26px;font-weight:800;color:#064e3b;">${formatKES(payment.amount, agency.currency)}</div>
+          <div style="font-family:monospace;font-size:26px;font-weight:800;color:#0F3D2E;">${formatKES(payment.amount, agency.currency)}</div>
         </div>
         <div style="text-align:right;">
           <div style="font-size:11px;color:#475569;">Expected: <strong>${formatKES(expectedForPeriod, agency.currency)}</strong></div>
@@ -530,7 +530,7 @@ ${agency.receiptThankYouNote}
             <button
               type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#047857]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3.5 py-2 text-xs font-bold text-white transition hover:bg-collected"
             >
               <Printer className="h-3.5 w-3.5" />
               {printFormat === "thermal" ? "Print 80mm" : "Print / PDF"}
@@ -624,7 +624,7 @@ ${agency.receiptThankYouNote}
                 className="h-72 w-72 object-contain opacity-[0.08] sm:h-80 sm:w-80"
               />
             ) : (
-              <span className="font-numeric text-[190px] font-black leading-none text-[#064E3B] opacity-[0.06]">
+              <span className="font-numeric text-[190px] font-black leading-none text-forest opacity-[0.06]">
                 {brandInitials(agency.name)}
               </span>
             )}
@@ -640,13 +640,13 @@ ${agency.receiptThankYouNote}
           )}
 
           {/* Header */}
-          <div className="relative z-20 flex flex-col justify-between gap-4 border-b-2 border-[#064E3B] pb-5 sm:flex-row sm:items-start">
+          <div className="relative z-20 flex flex-col justify-between gap-4 border-b-2 border-forest pb-5 sm:flex-row sm:items-start">
             <div className="flex items-center gap-3.5">
               <span className="thermal-hide">
                 <BrandLogo agency={agency} baseSizePx={52} />
               </span>
               <div>
-                <h3 className="text-xl font-extrabold tracking-tight text-[#064E3B]">
+                <h3 className="text-xl font-extrabold tracking-tight text-forest">
                   {agency.name}
                 </h3>
                 {agency.displayName && (
@@ -665,7 +665,7 @@ ${agency.receiptThankYouNote}
             </div>
 
             <div className="text-left sm:text-right">
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#064E3B] px-3 py-1 text-[11px] font-bold tracking-wider text-white uppercase">
+              <span className="inline-flex items-center gap-1 rounded-full bg-forest px-3 py-1 text-[11px] font-bold tracking-wider text-white uppercase">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-300" />
                 Official Rent Receipt
               </span>
@@ -779,7 +779,7 @@ ${agency.receiptThankYouNote}
                 <p className="text-[11px] font-bold tracking-wider text-emerald-800 uppercase">
                   Amount Paid (This Receipt)
                 </p>
-                <p className="font-numeric mt-1 text-3xl font-extrabold tracking-tight text-[#064E3B]">
+                <p className="font-numeric mt-1 text-3xl font-extrabold tracking-tight text-forest">
                   {formatKES(payment.amount, agency.currency)}
                 </p>
                 {payment.notes && (
@@ -891,7 +891,7 @@ ${agency.receiptThankYouNote}
                       />
                     ) : signatureSnapshot ? (
                       <span
-                        className="text-2xl leading-none italic text-[#064E3B]"
+                        className="text-2xl leading-none italic text-forest"
                         style={{
                           fontFamily:
                             '"Brush Script MT", "Segoe Script", "Snell Roundhand", "Apple Chancery", Georgia, serif',
@@ -967,7 +967,7 @@ ${agency.receiptThankYouNote}
                       />
                     ) : (
                       <span
-                        className="text-base italic text-[#064E3B]"
+                        className="text-base italic text-forest"
                         style={{
                           fontFamily:
                             '"Brush Script MT", "Segoe Script", Georgia, serif',

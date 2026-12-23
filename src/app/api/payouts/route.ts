@@ -43,6 +43,9 @@ const actionSchema = z.object({
   referenceCode: z.string().trim().max(60).optional().default(""),
   payoutRail: z.enum(["paybill", "till", "bank", "cash"]).optional(),
   payoutDestination: z.string().trim().max(60).optional().default(""),
+  /** Net the CEO saw when approving; a changed figure must be seen first. */
+  expectedNet: z.coerce.number().optional(),
+  paidDate: z.string().trim().max(10).optional(),
   reason: z.string().trim().max(300).optional().default(""),
   note: z.string().trim().max(300).optional().default(""),
 });
@@ -158,6 +161,7 @@ export async function POST(request: NextRequest) {
             referenceCode: data.referenceCode,
             payoutRail: data.payoutRail,
             payoutDestination: data.payoutDestination,
+            paidDate: data.paidDate,
             actorName: actor.actorName,
           })
         );
@@ -166,13 +170,41 @@ export async function POST(request: NextRequest) {
           return Response.json({ error: result.error, code: result.code }, { status });
         }
       } else {
-        if (!data.batchId) {
+        let batchId = data.batchId;
+        if (data.action === "approve" && data.plotId) {
+          // Refresh the draft so approval always fixes the current figures.
+          const built = await withDatabaseReady(() =>
+            upsertPayoutBatch({
+              agencyId: actor.agencyId,
+              plotId: data.plotId,
+              billingPeriod: period,
+              actorName: actor.actorName,
+            })
+          );
+          if (!built.ok || !built.batch) {
+            return Response.json({ error: built.error, code: built.code }, { status: 409 });
+          }
+          if (
+            data.expectedNet !== undefined &&
+            Math.abs(built.batch.netLandlordPayable - data.expectedNet) > 0.005
+          ) {
+            return Response.json(
+              {
+                error: "New payments or expenses changed this payout. Check the new figures, then approve.",
+                code: "FIGURES_CHANGED",
+              },
+              { status: 409 }
+            );
+          }
+          batchId = built.batch.id;
+        }
+        if (!batchId) {
           return Response.json({ error: "A payout batch is required.", code: "INVALID_INPUT" }, { status: 400 });
         }
         const result = await withDatabaseReady(() =>
           approvePayoutBatch({
             agencyId: actor.agencyId,
-            batchId: data.batchId,
+            batchId,
             actorUserId: actor.userId ?? "",
             actorName: actor.actorName,
             approve: data.action === "approve",

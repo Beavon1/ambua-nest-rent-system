@@ -108,9 +108,9 @@ export default async function TickSheetPage({
       </div>
 
       <article className="printable-sheet rounded-2xl border border-slate-300 p-6">
-        <header className="flex items-start justify-between gap-4 border-b-2 border-[#064E3B] pb-3">
+        <header className="flex items-start justify-between gap-4 border-b-2 border-forest pb-3">
           <div>
-            <p className="text-[18px] font-black tracking-tight text-[#064E3B]">
+            <p className="text-[18px] font-black tracking-tight text-forest">
               {(agency?.name || "Tick sheet").toUpperCase()}
             </p>
             <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-600">

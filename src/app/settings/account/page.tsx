@@ -79,7 +79,7 @@ export default async function AccountSettingsPage() {
           {!session.userId && (
             <Link
               href="/settings/team"
-              className="text-[11px] font-bold text-[#064E3B] underline"
+              className="text-[11px] font-bold text-forest underline"
             >
               Office Team & Roles
             </Link>

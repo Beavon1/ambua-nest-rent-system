@@ -21,11 +21,11 @@ export default function DownloadPage() {
         <h1 className="text-3xl font-black tracking-tight">Download Ambua Nest Realty for Android</h1>
         <p className="mx-auto mt-4 max-w-md leading-7 text-slate-600">Landlords, caretakers, tenants, and agency staff all use the same app with their respective logins. An internet connection is required.</p>
         {apkUrl ? (
-          <a href={apkUrl} className="mt-8 inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-6 py-3 font-bold text-white hover:bg-emerald-800" rel="nofollow"><ArrowDownToLine size={19} aria-hidden="true" />Download for Android</a>
+          <a href={apkUrl} className="mt-8 inline-flex items-center gap-2 rounded-xl bg-forest px-6 py-3 font-bold text-white hover:bg-emerald-800" rel="nofollow"><ArrowDownToLine size={19} aria-hidden="true" />Download for Android</a>
         ) : (
           <p className="mt-8 rounded-xl bg-slate-50 p-4 text-sm text-slate-600">The Android app download will be available here soon.</p>
         )}
-        <p className="mt-6 text-sm text-slate-500">Already have an account? <Link href="/login" className="font-bold text-[#064E3B] underline">Sign in</Link></p>
+        <p className="mt-6 text-sm text-slate-500">Already have an account? <Link href="/login" className="font-bold text-forest underline">Sign in</Link></p>
       </section>
     </main>
   );

@@ -81,10 +81,10 @@ export interface CommissionLedger {
   };
 }
 
-/** Rates outside 5%–6% are refused; 5% is the house default. */
+/** Rates are set per plot (usually 5% or 6%); anything invalid uses the default. */
 export function normaliseCommissionRate(value: unknown, fallback = 5): number {
   const rate = Number(value);
-  if (!Number.isFinite(rate) || rate < 0 || rate > 6) return fallback;
+  if (!Number.isFinite(rate) || rate < 0 || rate > 100) return fallback;
   return Math.round(rate * 100) / 100;
 }
 

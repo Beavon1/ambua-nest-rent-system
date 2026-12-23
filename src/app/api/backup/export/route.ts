@@ -131,7 +131,7 @@ export async function GET(request: NextRequest) {
         stampTitle: "AMBUA NEST REALTY",
         stampSubtitle: "ELDORET • OFFICIAL",
         stampFooter: "PAID & VERIFIED",
-        stampColor: "#064E3B",
+        stampColor: "#0F3D2E",
         stampBorderStyle: "double-circle",
         stampRotation: -8,
         stampOpacity: 0.88,

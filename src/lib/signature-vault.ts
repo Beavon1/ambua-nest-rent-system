@@ -163,7 +163,7 @@ export async function saveVaultEntry(
     stampTagline: stamp.tagline,
     stampRegistration: stamp.registration,
     stampBoxText: stamp.boxText,
-    stampColor: normalizeHexColor(stamp.color, "#064E3B"),
+    stampColor: normalizeHexColor(stamp.color, "#0F3D2E"),
     stampRotation: stamp.rotation,
     stampOpacity: stamp.opacity,
     savedAt: now.toISOString(),

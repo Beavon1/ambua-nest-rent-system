@@ -21,6 +21,7 @@ import {
   whatsappAiLogs,
 } from "@/db/schema";
 import { DEFAULT_AGENCY_ID, withDatabaseReady } from "@/db/bootstrap";
+import { normaliseCommissionRate } from "./commissions";
 import { agencyUsers, pendingApprovals, portalAccessLinks } from "@/db/schema";
 import {
   STAFF_ROLE_LABELS,
@@ -366,7 +367,7 @@ export async function getWorkspacePayload(
       stampTitle: "AMBUA NEST REALTY",
       stampSubtitle: "ELDORET • OFFICIAL",
       stampFooter: "PAID & VERIFIED",
-      stampColor: "#064E3B",
+      stampColor: "#0F3D2E",
       stampBorderStyle: "double-circle",
       stampRotation: -8,
       stampOpacity: 0.88,
@@ -572,7 +573,7 @@ export async function getWorkspacePayload(
         0
       );
       const balanceArrears = Math.max(0, expectedRent - collectedRent);
-      const commissionRate = Number(plot.commissionRate) || 5;
+      const commissionRate = normaliseCommissionRate(plot.commissionRate);
       const commissionAmount = Number(
         ((collectedRent * commissionRate) / 100).toFixed(2)
       );
@@ -597,6 +598,11 @@ export async function getWorkspacePayload(
         caretakerName: plot.caretakerName || "",
         caretakerPhone: plot.caretakerPhone || "",
         commissionRate,
+        payoutDay: plot.payoutDay,
+        remitUtilities: plot.remitUtilities,
+        waterRatePerUnit: Number(plot.waterRatePerUnit) || 0,
+        serviceFeeAmount: Number(plot.serviceFeeAmount) || 0,
+        serviceFeeLabel: plot.serviceFeeLabel,
         totalUnits: Math.max(plot.totalUnits, activeTenantsList.length),
         notes: plot.notes,
         houseRules: plot.houseRules || "",
@@ -1654,7 +1660,7 @@ export async function getWorkspacePayload(
         stampTitle: resolvedAgency.stampTitle || "AMBUA NEST REALTY",
         stampSubtitle: resolvedAgency.stampSubtitle || "ELDORET • OFFICIAL",
         stampFooter: resolvedAgency.stampFooter || "PAID & VERIFIED",
-        stampColor: resolvedAgency.stampColor || "#064E3B",
+        stampColor: resolvedAgency.stampColor || "#0F3D2E",
         stampBorderStyle: normalizeBorderStyle(resolvedAgency.stampBorderStyle),
         stampRotation:
           typeof resolvedAgency.stampRotation === "number"

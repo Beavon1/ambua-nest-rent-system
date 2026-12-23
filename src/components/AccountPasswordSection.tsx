@@ -90,7 +90,7 @@ export function AccountPasswordSection({
       <section className="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50/70 via-white to-white p-5 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-2.5">
-            <span className="mt-0.5 flex h-9 w-9 items-center justify-center rounded-xl bg-[#064E3B] text-white">
+            <span className="mt-0.5 flex h-9 w-9 items-center justify-center rounded-xl bg-forest text-white">
               <ShieldCheck className="h-4.5 w-4.5" />
             </span>
             <div>
@@ -195,7 +195,7 @@ export function AccountPasswordSection({
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#064E3B] px-3.5 py-2 text-[11.5px] font-bold text-white hover:bg-[#047857] disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3.5 py-2 text-[11.5px] font-bold text-white hover:bg-collected disabled:opacity-60"
         >
           {saving ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />

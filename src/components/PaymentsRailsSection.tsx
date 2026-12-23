@@ -182,9 +182,6 @@ export function PaymentsRailsSection({ actorRole = "agency_owner" }: { actorRole
   const [intakeSummary, setIntakeSummary] = useState<Record<string, number>>({});
 
   const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
-  const [batches, setBatches] = useState<PayoutBatch[]>([]);
-  const [missingPlots, setMissingPlots] = useState<Array<{ id: string; name: string }>>([]);
-  const [canApprove, setCanApprove] = useState(false);
 
   const loadRails = useCallback(async () => {
     const [railsRes, stkRes, intakeRes] = await Promise.all([
@@ -229,26 +226,11 @@ export function PaymentsRailsSection({ actorRole = "agency_owner" }: { actorRole
     );
   }, []);
 
-  const loadPayouts = useCallback(async (value: string) => {
-    const response = await fetch(`/api/payouts?period=${encodeURIComponent(value)}`, {
-      cache: "no-store",
-    });
-    if (!response.ok) return;
-    const data = (await response.json()) as {
-      batches?: PayoutBatch[];
-      missingPlots?: Array<{ id: string; name: string }>;
-      canApprove?: boolean;
-    };
-    setBatches(data.batches ?? []);
-    setMissingPlots(data.missingPlots ?? []);
-    setCanApprove(Boolean(data.canApprove));
-  }, []);
-
   useEffect(() => {
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
-        await Promise.all([loadRails(), loadTenants(), loadPayouts(period)]);
+        await Promise.all([loadRails(), loadTenants()]);
       } catch {
         setError("Could not load the payments workspace.");
       } finally {
@@ -256,8 +238,7 @@ export function PaymentsRailsSection({ actorRole = "agency_owner" }: { actorRole
       }
     }, 0);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadRails, loadTenants, loadPayouts]);
+  }, [loadRails, loadTenants]);
 
   const say = (message: string) => {
     setNotice(message);
@@ -431,43 +412,6 @@ export function PaymentsRailsSection({ actorRole = "agency_owner" }: { actorRole
     }
   };
 
-  /* ---- payouts ------------------------------------------------------ */
-  const payoutAction = async (body: Record<string, unknown>, key: string) => {
-    setBusy(key);
-    try {
-      const response = await fetch("/api/payouts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, billingPeriod: period }),
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        batches?: PayoutBatch[];
-        missingPlots?: Array<{ id: string; name: string }>;
-        error?: string;
-      };
-      if (!response.ok) {
-        setError(data.error || "The payout action failed.");
-        return;
-      }
-      setBatches(data.batches ?? []);
-      setMissingPlots(data.missingPlots ?? []);
-      say("Payout updated.");
-    } finally {
-      setBusy("");
-    }
-  };
-
-  const markPaid = async (batch: PayoutBatch) => {
-    const reference = window.prompt(
-      `Reference number for the ${money(batch.netLandlordPayable)} payout to ${batch.landlordName} (M-Pesa code, bank ref or cheque no):`
-    );
-    if (!reference) return;
-    await payoutAction(
-      { action: "mark_paid", batchId: batch.id, referenceCode: reference, payoutRail: "bank" },
-      `paid-${batch.id}`
-    );
-  };
-
   // Plain derivation: the React Compiler memoises this itself, and an explicit
   // useMemo here would make it skip the component.
   const visibleIntake = intakeFilter
@@ -494,7 +438,6 @@ export function PaymentsRailsSection({ actorRole = "agency_owner" }: { actorRole
           type="button"
           onClick={() => {
             void loadRails();
-            void loadPayouts(period);
           }}
           disabled={loading}
           className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
@@ -958,143 +901,6 @@ export function PaymentsRailsSection({ actorRole = "agency_owner" }: { actorRole
         )}
       </div>
 
-      {/* ------------------------------------------------------ payouts */}
-      <div className={cardClass}>
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="flex items-center gap-1.5 text-[13px] font-bold text-slate-900">
-            <Landmark size={14} className="text-slate-500" /> Landlord payouts
-          </h2>
-          <div className="flex items-center gap-1.5">
-            <input
-              type="month"
-              className="rounded-lg border border-slate-300 px-2 py-1 text-[10.5px] font-semibold text-slate-700"
-              value={period}
-              onChange={(e) => {
-                setPeriod(e.target.value);
-                void loadPayouts(e.target.value);
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => void payoutAction({ action: "build_all" }, "build-all")}
-              disabled={busy === "build-all"}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[10.5px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-            >
-              {busy === "build-all" ? <Loader2 size={11} className="animate-spin" /> : <Layers size={11} />}
-              Build all
-            </button>
-          </div>
-        </div>
-
-        {batches.length ? (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] text-left text-[11px]">
-              <thead>
-                <tr className="border-b border-slate-200 text-[9.5px] uppercase tracking-wide text-slate-500">
-                  <th className="py-1.5 pr-2 font-bold">Landlord</th>
-                  <th className="py-1.5 pr-2 font-bold">Gross</th>
-                  <th className="py-1.5 pr-2 font-bold">Commission</th>
-                  <th className="py-1.5 pr-2 font-bold">Expenses</th>
-                  <th className="py-1.5 pr-2 font-bold">Net payable</th>
-                  <th className="py-1.5 pr-2 font-bold">Status</th>
-                  <th className="py-1.5 font-bold">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {batches.map((batch) => (
-                  <tr key={batch.id} className="border-b border-slate-100 last:border-0">
-                    <td className="py-1.5 pr-2 text-slate-800">
-                      {batch.landlordName}
-                      {batch.collectionMode === "direct_to_landlord" ? (
-                        <span className="ml-1 rounded bg-sky-100 px-1 text-[9px] font-bold text-sky-800">
-                          direct
-                        </span>
-                      ) : null}
-                    </td>
-                    <td className="py-1.5 pr-2 text-slate-700">{money(batch.grossCollected)}</td>
-                    <td className="py-1.5 pr-2 text-slate-700">
-                      {money(batch.commissionAmount)}
-                      <span className="ml-1 text-[9px] text-slate-400">{batch.commissionRate}%</span>
-                    </td>
-                    <td className="py-1.5 pr-2 text-slate-700">{money(batch.expensesAmount)}</td>
-                    <td className="py-1.5 pr-2 font-bold text-slate-900">
-                      {money(batch.netLandlordPayable)}
-                    </td>
-                    <td className="py-1.5 pr-2">
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
-                          STATUS_TONE[batch.status] ?? "bg-slate-100 text-slate-600"
-                        }`}
-                      >
-                        {batch.status}
-                      </span>
-                      {batch.referenceCode ? (
-                        <span className="ml-1 font-mono text-[9px] text-slate-500">{batch.referenceCode}</span>
-                      ) : null}
-                    </td>
-                    <td className="py-1.5">
-                      {canApprove && isOwner ? (
-                        <span className="flex flex-wrap gap-1">
-                          {batch.status === "draft" || batch.status === "rejected" ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void payoutAction({ action: "approve", batchId: batch.id }, `ap-${batch.id}`)
-                              }
-                              disabled={busy === `ap-${batch.id}`}
-                              className="rounded border border-emerald-300 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
-                            >
-                              Approve
-                            </button>
-                          ) : null}
-                          {batch.status === "approved" ? (
-                            <button
-                              type="button"
-                              onClick={() => void markPaid(batch)}
-                              disabled={busy === `paid-${batch.id}`}
-                              className="rounded border border-sky-300 px-1.5 py-0.5 text-[9.5px] font-bold text-sky-700 hover:bg-sky-50 disabled:opacity-50"
-                            >
-                              Mark paid
-                            </button>
-                          ) : null}
-                          {batch.status !== "paid" ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void payoutAction({ action: "reject", batchId: batch.id, reason: "Figures need review" }, `rj-${batch.id}`)
-                              }
-                              disabled={busy === `rj-${batch.id}`}
-                              className="rounded border border-slate-300 px-1.5 py-0.5 text-[9.5px] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                            >
-                              Reject
-                            </button>
-                          ) : null}
-                        </span>
-                      ) : (
-                        <span className="text-[9.5px] text-slate-400">
-                          {batch.approvedByName ? `by ${batch.approvedByName}` : "CEO approval"}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="rounded-lg border border-dashed border-slate-300 px-3 py-3 text-center text-[11px] text-slate-500">
-            No payout batches for {period}. Build them once the period&apos;s rent is in.
-          </p>
-        )}
-
-        {missingPlots.length ? (
-          <p className="mt-2 text-[10px] text-slate-500">
-            {missingPlots.length} plot(s) still without a batch:{" "}
-            {missingPlots.slice(0, 6).map((plot) => plot.name).join(", ")}
-            {missingPlots.length > 6 ? "…" : ""}
-          </p>
-        ) : null}
-      </div>
     </section>
   );
 }

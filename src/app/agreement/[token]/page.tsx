@@ -64,8 +64,8 @@ export default async function LandlordAgreementPage({
   return (
     <main className="mx-auto max-w-[210mm] bg-slate-50 px-4 py-6 print:bg-white print:px-0 print:py-0">
       <article className="printable-sheet rounded-2xl border border-slate-300 bg-white p-8 text-slate-900">
-        <header className="border-b-2 border-[#064E3B] pb-3">
-          <p className="text-[20px] font-black tracking-tight text-[#064E3B]">
+        <header className="border-b-2 border-forest pb-3">
+          <p className="text-[20px] font-black tracking-tight text-forest">
             {(agency?.name || "Management agreement").toUpperCase()}
           </p>
           <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-600">
@@ -110,7 +110,7 @@ export default async function LandlordAgreementPage({
           <div className="mt-1 space-y-1">
             {agreement.payoutRules.split("\n").filter(Boolean).map((line, index) => (
               <p key={index} className="flex gap-1.5">
-                <span className="font-black text-[#064E3B]">{index + 1}.</span>
+                <span className="font-black text-forest">{index + 1}.</span>
                 <span>{line}</span>
               </p>
             ))}

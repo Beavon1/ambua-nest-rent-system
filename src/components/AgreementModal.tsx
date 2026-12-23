@@ -278,7 +278,7 @@ function AgreementModalInner({
       <div className="max-h-[94vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#064E3B] text-white">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-forest text-white">
               {isLocked ? (
                 <Lock className="h-5 w-5" />
               ) : (
@@ -551,7 +551,7 @@ function AgreementModalInner({
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#047857] disabled:opacity-60"
+                className="inline-flex items-center gap-2 rounded-xl bg-forest px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-collected disabled:opacity-60"
               >
                 <Save className="h-4 w-4" />
                 {saving

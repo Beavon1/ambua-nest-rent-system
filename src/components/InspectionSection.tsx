@@ -484,7 +484,7 @@ function InspectionSectionInner({
     <div className="space-y-5">
       {/* Header / Unit Selector */}
       {!embedded && (
-        <div className="no-print flex flex-col justify-between gap-4 rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-[#064E3B] via-[#065F46] to-[#047857] p-5 text-white shadow-sm md:flex-row md:items-center">
+        <div className="no-print flex flex-col justify-between gap-4 rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-forest via-accent to-collected p-5 text-white shadow-sm md:flex-row md:items-center">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold uppercase">
               <Camera className="h-3.5 w-3.5 text-amber-300" />
@@ -651,7 +651,7 @@ function InspectionSectionInner({
               onClick={() => setUploadPhase("move_in")}
               className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 transition ${
                 uploadPhase === "move_in"
-                  ? "bg-[#064E3B] text-white shadow-xs"
+                  ? "bg-forest text-white shadow-xs"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -663,7 +663,7 @@ function InspectionSectionInner({
               onClick={() => setUploadPhase("move_out")}
               className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 transition ${
                 uploadPhase === "move_out"
-                  ? "bg-[#064E3B] text-white shadow-xs"
+                  ? "bg-forest text-white shadow-xs"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -728,7 +728,7 @@ function InspectionSectionInner({
                     onClick={() => setAreaLabel(area)}
                     className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                       areaLabel === area
-                        ? "bg-[#064E3B] text-white"
+                        ? "bg-forest text-white"
                         : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                     }`}
                   >
@@ -840,7 +840,7 @@ function InspectionSectionInner({
                   type="button"
                   disabled={!canUpload || uploading}
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#064E3B] px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#047857] disabled:opacity-60"
+                  className="inline-flex items-center gap-2 rounded-xl bg-forest px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-collected disabled:opacity-60"
                 >
                   <Upload className="h-4 w-4" />
                   {uploading ? "Uploading Photos…" : "Upload Condition Photo(s)"}
@@ -942,7 +942,7 @@ function InspectionSectionInner({
             <div className="flex items-center gap-3">
               <BrandLogo agency={agency} baseSizePx={42} />
               <div>
-                <p className="text-base font-extrabold text-[#064E3B]">
+                <p className="text-base font-extrabold text-forest">
                   {agency.name}
                 </p>
                 <p className="text-xs font-bold text-amber-700">

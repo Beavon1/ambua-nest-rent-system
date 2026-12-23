@@ -230,7 +230,7 @@ export function WhatsAppAiSection({
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-[#064E3B] via-[#065F46] to-[#047857] p-5 text-white shadow-sm">
+      <div className="rounded-2xl border border-emerald-900/15 bg-gradient-to-r from-forest via-accent to-collected p-5 text-white shadow-sm">
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold uppercase">
@@ -319,7 +319,7 @@ export function WhatsAppAiSection({
                       }}
                       className={`rounded-lg py-1.5 text-[11px] font-bold transition ${
                         simRole === r.id
-                          ? "bg-[#064E3B] text-white"
+                          ? "bg-forest text-white"
                           : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                       }`}
                     >
@@ -559,7 +559,7 @@ export function WhatsAppAiSection({
             <button
               type="submit"
               disabled={sending || !input.trim()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#075E54] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-[#064E3B] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#075E54] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-forest disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               {sending ? "Replying…" : "Send"}

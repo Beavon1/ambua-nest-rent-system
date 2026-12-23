@@ -645,7 +645,7 @@ export function ESignWorkspace({ onToast }: { onToast?: (type: "success" | "erro
                             />
                           ) : (
                             <span
-                              className="text-lg text-[#064E3B] italic"
+                              className="text-lg text-forest italic"
                               style={{
                                 fontFamily:
                                   '"Brush Script MT", "Segoe Script", Georgia, serif',

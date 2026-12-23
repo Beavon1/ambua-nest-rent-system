@@ -8,7 +8,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "check:ddl": "node scripts/check-ddl-idempotency.mjs",
-    "verify:bootstrap": "tsx scripts/verify-bootstrap.ts"
+    "verify:bootstrap": "tsx scripts/verify-bootstrap.ts",
+    "test:sms": "tsx --test scripts/test-sms-matching.ts"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.1",

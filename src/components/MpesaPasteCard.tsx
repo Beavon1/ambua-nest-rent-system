@@ -15,6 +15,7 @@ import type {
   TenantLedgerItem,
 } from "@/lib/types";
 import { formatKES, formatShortDate } from "@/lib/format";
+import { parseMpesaSms } from "@/lib/mpesa-parse";
 
 interface MpesaPasteCardProps {
   role: "admin" | "caretaker";
@@ -28,16 +29,8 @@ interface MpesaPasteCardProps {
 }
 
 function quickParsePreview(raw: string) {
-  const text = raw.trim().replace(/\s+/g, " ");
-  const codeMatch =
-    text.match(/\b([A-Z0-9]{8,12})\s+Confirmed\b/i) ??
-    text.match(/\b([A-Z]{2,4}[A-Z0-9]{5,9})\b/);
-  const code = codeMatch && /\d/.test(codeMatch[1]) ? codeMatch[1].toUpperCase() : "";
-  const amtMatch = text.match(
-    /(?:Kshs?|KES)\.?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i
-  );
-  const amount = amtMatch ? Number(amtMatch[1].replace(/,/g, "")) || 0 : 0;
-  return { code, amount };
+  const { mpesaCode, amount } = parseMpesaSms(raw);
+  return { code: mpesaCode, amount };
 }
 
 export function MpesaPasteCard({

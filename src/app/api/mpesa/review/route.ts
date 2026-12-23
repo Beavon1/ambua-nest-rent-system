@@ -12,7 +12,7 @@ import {
   resolveActorContext,
 } from "@/lib/rbac";
 import { parseReasons } from "@/lib/mpesa-reconcile";
-import { payerAliasKey } from "@/lib/payer-aliases";
+import { payerAliasKey } from "@/lib/payer-match";
 import { phoneVariants } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";

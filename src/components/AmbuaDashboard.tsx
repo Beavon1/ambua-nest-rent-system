@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   LayoutDashboard,
   Building2,
@@ -14,14 +14,10 @@ import {
   Settings,
   Plus,
   Search,
-  ChevronLeft,
-  ChevronRight,
-  Smartphone,
   Pencil,
   Trash2,
   CheckCircle2,
   AlertCircle,
-  Download,
   Phone,
   MapPin,
   Printer,
@@ -35,14 +31,11 @@ import {
   Stamp,
   ShieldCheck,
   KeyRound,
-  UserCheck,
-  Home,
   Wrench,
   Bell,
   Sparkles,
   Camera,
   Lock,
-  Unlock,
   FileEdit,
   Bot,
   ShieldAlert,
@@ -50,7 +43,6 @@ import {
   Gavel,
   Droplets,
   Link2,
-  ChevronDown,
   DoorOpen,
   ClipboardCheck,
   BadgeCheck,
@@ -69,15 +61,12 @@ import type {
   WorkspacePayload,
 } from "@/lib/types";
 import {
-  formatDateTimeKE,
   formatKES,
   formatKESDecimal,
   formatPeriodLabel,
-  formatPhoneDisplay,
   formatPlotName,
   formatShortDate,
   getCurrentPeriod,
-  shiftPeriod,
 } from "@/lib/format";
 import { collectionModeLabel, commissionLabel, ordinal, settlementLabel } from "@/lib/plot-terms";
 import { FieldWork } from "./FieldWork";
@@ -88,13 +77,15 @@ import { MoveOutPanel } from "./MoveOutPanel";
 import { SharedCodeBanner } from "./SharedCodeBanner";
 import { UnitDrawer, thermalReceiptHref } from "./UnitDrawer";
 import {
-  LEDGER_FILTERS,
   currentUnits,
   ledgerKpis,
   matchesFilter,
   type LedgerFilter,
 } from "@/lib/ledger-filter";
-import { SyncStatusBadge, type SyncState } from "./SyncStatusBadge";
+import { DashboardSidebar, type NavItem, type NavSection } from "./DashboardSidebar";
+import { DashboardTopBar, signOut, type SyncState } from "./DashboardTopBar";
+import { LedgerBoard } from "./LedgerBoard";
+import { LedgerDialog } from "./LedgerDialog";
 import { RecordPaymentModal } from "./RecordPaymentModal";
 import { PlotModal } from "./PlotModal";
 import { TenantModal, type TenantSavePayload } from "./TenantModal";
@@ -108,14 +99,14 @@ import { ManagementLetterSection } from "./ManagementLetterSection";
 import { WhatsAppAiSection } from "./WhatsAppAiSection";
 import { PayoutStatements } from "./PayoutStatements";
 import { buildApiHeaders } from "@/lib/role-headers";
-import { PortalMenu } from "./PortalMenu";
 import { BackupRestoreSection } from "./BackupRestoreSection";
-import { ReceiptModal, WhatsAppStatusBadge } from "./ReceiptModal";
+import { ReceiptModal } from "./ReceiptModal";
 import {
   DuplicatePaymentsCheck,
   EditPaymentModal,
   VoidPaymentModal,
   VoidedPaymentsList,
+  type EditPaymentTab,
 } from "./PaymentLedgerTools";
 import { DuplicateUnitsBanner, UnitCleanupModal, findDuplicateUnits } from "./UnitCleanupModal";
 import { PortalDeliveryBadge } from "./PortalLinkSecurityControls";
@@ -211,6 +202,7 @@ export function AmbuaDashboard({
 
   // Filters
   const [selectedPlotId, setSelectedPlotId] = useState<string>("all");
+  const ledgerRef = useRef<HTMLDivElement>(null);
   const [selectedLandlordFilter, setSelectedLandlordFilter] =
     useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -262,8 +254,12 @@ export function AmbuaDashboard({
       .then((data: { alerts?: unknown[] } | null) => setSettlementAlerts(data?.alerts?.length ?? 0))
       .catch(() => undefined);
   }, [officeStaff, workspace]);
-  const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [editPayment, setEditPayment] = useState<PaymentItem | null>(null);
+  const [editPaymentTab, setEditPaymentTab] = useState<EditPaymentTab>("split");
+  const openEditPayment = (payment: PaymentItem, tab: EditPaymentTab = "split") => {
+    setEditPaymentTab(tab);
+    setEditPayment(payment);
+  };
   const [voidTarget, setVoidTarget] = useState<PaymentItem | null>(null);
   const [cleanupUnit, setCleanupUnit] = useState<TenantLedgerItem | null>(null);
   const [sendingLinkId, setSendingLinkId] = useState("");
@@ -281,7 +277,7 @@ export function AmbuaDashboard({
    * hung deploy; this lets the operator see the failure and retry.
    */
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
 
   // Tenant Messaging & Reminders Drawer
   const [waterTarget, setWaterTarget] = useState<WaterTenantSummary | null>(null);
@@ -587,33 +583,32 @@ export function AmbuaDashboard({
     });
   }, [plotTenants, ledgerUnits, statusFilter, searchQuery, codesByTenant]);
 
-  // Group filtered tenants cleanly by plot while preserving natural room order within each plot
-  const groupedTenantsByPlot = useMemo(() => {
-    const groups: {
-      plotId: string;
-      plotName: string;
-      landlordName: string;
-      caretakerName: string;
-      tenants: TenantLedgerItem[];
-    }[] = [];
-    const map = new Map<string, (typeof groups)[number]>();
-    for (const t of filteredTenants) {
-      let grp = map.get(t.plotId);
-      if (!grp) {
-        grp = {
-          plotId: t.plotId,
-          plotName: t.plotName,
-          landlordName: t.landlordName,
-          caretakerName: t.caretakerName,
-          tenants: [],
-        };
-        map.set(t.plotId, grp);
-        groups.push(grp);
+  /** Each unit's payment for this month, or its newest one. */
+  const latestPayment = useMemo(() => {
+    const latest = new Map<string, PaymentItem>();
+    for (const payment of workspace?.payments ?? []) {
+      const known = latest.get(payment.tenantId);
+      if (!known || (known.billingPeriod !== billingPeriod && payment.billingPeriod === billingPeriod)) {
+        latest.set(payment.tenantId, payment);
       }
-      grp.tenants.push(t);
     }
-    return groups;
-  }, [filteredTenants]);
+    return latest;
+  }, [workspace, billingPeriod]);
+
+  /** Deposits stay apart from rent, so they are listed on their own. */
+  const depositsByPlot = selectedPlots.map((plot) => ({
+    plotId: plot.id,
+    plotName: plot.name,
+    amount: ledgerUnits
+      .filter((t) => t.plotId === plot.id && (t.status === "active" || t.status === "notice"))
+      .reduce((sum, t) => sum + t.depositOnFile, 0),
+    withLandlord: plot.terms.collectionMode === "direct_to_landlord",
+  }));
+
+  const showLedger = (filter: LedgerFilter) => {
+    setStatusFilter(filter);
+    ledgerRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
 
   const canManageLedger = Boolean(workspace) && workspace?.staffRole !== "field_agent";
   const duplicateUnits = useMemo(
@@ -682,21 +677,8 @@ export function AmbuaDashboard({
 
   const unreadNotifCount = roleNotifications.filter((n) => !n.isRead).length;
 
-  const latestPaymentOf = (tenant: TenantLedgerItem) =>
-    workspace?.payments.find(
-      (p) => p.tenantId === tenant.id && p.billingPeriod === billingPeriod
-    ) ?? workspace?.payments.find((p) => p.tenantId === tenant.id);
-
-  const openLatestReceiptForTenant = (tenant: TenantLedgerItem) => {
-    const match = latestPaymentOf(tenant);
-    if (match) {
-      setReceiptPayment(match);
-    } else {
-      pushToast("info", `No payment receipt found yet for ${tenant.fullName}.`);
-    }
-  };
-
   const closeDrawer = useCallback(() => setDrawerTenantId(""), []);
+  const closeNotifications = useCallback(() => setNotificationsOpen(false), []);
 
   const startMoveOut = (tenant: TenantLedgerItem) => {
     setDrawerTenantId("");
@@ -1264,6 +1246,7 @@ export function AmbuaDashboard({
     shortLabel: string;
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
+    alert?: boolean;
   }[] = [
     {
       id: "overview",
@@ -1288,6 +1271,7 @@ export function AmbuaDashboard({
           ? pendingMpesaCount
           : workspace?.payments.filter((p) => p.billingPeriod === billingPeriod)
               .length,
+      alert: pendingMpesaCount > 0,
     },
     {
       id: "payouts",
@@ -1295,6 +1279,7 @@ export function AmbuaDashboard({
       shortLabel: "Payouts",
       icon: Landmark,
       badge: settlementAlerts || undefined,
+      alert: settlementAlerts > 0,
     },
     {
       id: "review",
@@ -1302,6 +1287,7 @@ export function AmbuaDashboard({
       shortLabel: "Review",
       icon: ShieldAlert,
       badge: workspace?.suspenseCount || undefined,
+      alert: Boolean(workspace?.suspenseCount),
     },
     {
       id: "approvals",
@@ -1309,6 +1295,7 @@ export function AmbuaDashboard({
       shortLabel: "Approvals",
       icon: ClipboardCheck,
       badge: workspace?.pendingApprovalCount,
+      alert: Boolean(workspace?.pendingApprovalCount),
     },
     {
       id: "tenants",
@@ -1428,80 +1415,79 @@ export function AmbuaDashboard({
     },
   ];
 
-  /**
-   * Sidebar grouping. Keeps the 21 console tabs readable by giving them a
-   * hierarchy instead of one flat list.
-   */
-  const navSections: { label: string; ids: ActiveTab[] }[] = [
-    { label: "Operations", ids: ["overview", "plots", "tenants", "agreements", "inspections"] },
-    { label: "Payments & Arrears", ids: ["payments", "review", "payouts", "approvals", "water", "reminders", "bank", "phase2"] },
-    { label: "Notices & Field", ids: ["notices", "moveouts", "evictions", "letters", "submissions"] },
-    { label: "Agency & System", ids: ["ai", "audit", "backup", "portallinks", "settings"] },
-  ];
-
-  const visibleSections = navSections.map((section) => ({
-    label: section.label,
-    items: section.ids
-      .map((id) => navItems.find((item) => item.id === id))
-      .filter((item): item is (typeof navItems)[number] => Boolean(item))
-      // Field agents cannot change agency settings or settle a move-out.
-      .filter((item) => canManageLedger || (item.id !== "settings" && item.id !== "moveouts")),
-  }));
-
-  const renderStatusPill = (tenant: TenantLedgerItem) => {
-    switch (tenant.paymentStatus) {
-      case "due_soon":
-        return (
-          <span
-            title={`Rent is due on ${formatShortDate(tenant.rentDueDate)}`}
-            className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold whitespace-nowrap text-slate-700 ring-1 ring-slate-200"
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-            Due soon · {formatShortDate(tenant.rentDueDate).replace(/ \d{4}$/, "")}
-          </span>
-        );
-      case "paid":
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200/80">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-            Paid
-          </span>
-        );
-      case "overpaid":
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-0.5 text-[11px] font-bold text-teal-800 ring-1 ring-teal-200">
-            <span className="h-1.5 w-1.5 rounded-full bg-teal-500" />
-            Credit
-          </span>
-        );
-      case "partial":
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800 ring-1 ring-amber-200">
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-            Partial
-          </span>
-        );
-      case "arrears":
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-0.5 text-[11px] font-bold text-red-700 ring-1 ring-red-200">
-            <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
-            Arrears
-          </span>
-        );
-      case "vacant":
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-700 ring-1 ring-blue-200">
-            Vacant Unit
-          </span>
-        );
-      default:
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
-            Vacated
-          </span>
-        );
-    }
+  const openRecordPayment = () => {
+    setPaymentTargetTenantId(undefined);
+    setPaymentModalOpen(true);
   };
+  const selectNav = (id: string) => {
+    if (id === "new-agency") return setSaasModalOpen(true);
+    setActiveTab(id as ActiveTab);
+    window.scrollTo({ top: 0 });
+  };
+  const pickNav = (...ids: ActiveTab[]): NavItem[] =>
+    ids
+      // Field agents cannot change agency settings or settle a move-out.
+      .filter((id) => canManageLedger || (id !== "settings" && id !== "moveouts"))
+      .flatMap((id) => navItems.filter((item) => item.id === id));
+  const managerLink = (item: NavItem): NavItem[] => (canManageLedger ? [item] : []);
+  const platformOwner = Boolean(workspace?.agency.isPrimary);
+
+  /** `extra` holds the less used screens, which fold behind "More". */
+  const navSections: NavSection[] = [
+    {
+      id: "core",
+      label: "Core",
+      items: pickNav("overview", "payments", "review", "approvals"),
+      extra: pickNav("payouts", "reminders", "bank", "phase2"),
+    },
+    {
+      id: "tenancy",
+      label: "Tenancy",
+      items: pickNav("plots", "tenants", "agreements", "inspections", "water"),
+      extra: pickNav("notices", "moveouts", "evictions", "submissions", "letters"),
+    },
+    {
+      id: "documents",
+      label: "Documents",
+      items: [
+        ...managerLink({ id: "rails", label: "Payments & Rails", icon: Wallet, href: "/settings/payments" }),
+        ...managerLink({
+          id: "signatures",
+          label: "Signatures & Agreements",
+          icon: FileSignature,
+          href: "/settings/signatures",
+        }),
+        {
+          id: "tick-print",
+          label: "Thermal / Tick Print",
+          icon: Printer,
+          href: `/print/tick-sheet?${new URLSearchParams({
+            period: billingPeriod,
+            ...(selectedPlotId === "all" ? {} : { plotId: selectedPlotId }),
+          })}`,
+        },
+      ],
+      extra: [],
+    },
+    {
+      id: "settings",
+      label: "Settings",
+      items: [
+        // WhatsApp is owner/office-manager only, never a field agent.
+        ...managerLink({ id: "whatsapp", label: "WhatsApp Connection", icon: MessageCircle, href: "/settings/whatsapp" }),
+        { id: "team", label: "Office Team & Roles", icon: Users, href: "/settings/team" },
+        { id: "account", label: "Account & Password", icon: KeyRound, href: "/settings/account" },
+        // Platform-owner-only: partner agencies never see these.
+        ...(platformOwner
+          ? [{ id: "partners", label: "Partner Agencies", icon: Building2, href: "/super-admin" }]
+          : []),
+      ],
+      extra: [
+        ...pickNav("settings", "portallinks", "ai", "audit", "backup"),
+        ...(platformOwner ? [{ id: "new-agency", label: "New Agency", icon: Plus }] : []),
+      ],
+    },
+  ];
 
   if (!workspace) {
     return (
@@ -1589,533 +1575,135 @@ export function AmbuaDashboard({
 
   return (
     <>
-      <div className="app-shell-root min-h-screen bg-canvas pb-36 lg:flex lg:pb-0">
-        {/* Desktop Left Sidebar */}
-        <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-slate-200/90 bg-forest text-white lg:sticky lg:top-0 lg:flex lg:h-screen">
-          {/* Primary Top-Left Brand + Overview Anchor */}
-          <div className="border-b border-white/10 px-4 py-4">
-            <button
-              type="button"
-              onClick={() => {
-                setViewRole("admin");
-                setActiveTab("overview");
-              }}
-              className="flex w-full items-center gap-3 rounded-xl p-1 text-left transition hover:bg-white/10"
-            >
-              <BrandLogo
-                agency={workspace.agency}
-                baseSizePx={40}
-                className="bg-white/10 ring-white/25"
-              />
-              <div className="min-w-0">
-                <h1 className="truncate text-sm font-extrabold tracking-tight text-white">
-                  {workspace.agency.name}
-                </h1>
-                <p className="truncate text-[11px] font-medium text-amber-200/95">
-                  {workspace.agency.displayName || "Ambua Nest Realty"}
-                </p>
-              </div>
-            </button>
-
-            {/* Multi-Tenant Agency Workspace Switcher */}
-            {workspace.agenciesList.length > 1 && (
-              <select
-                value={workspace.agency.id}
-                onChange={(e) => void handleSwitchAgency(e.target.value)}
-                aria-label="Switch Agency Workspace"
-                className="mt-2.5 w-full rounded-lg border border-white/15 bg-black/20 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-50 focus:outline-none"
-              >
-                {workspace.agenciesList.map((ag) => (
-                  <option key={ag.id} value={ag.id} className="text-slate-900">
-                    {ag.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          {viewRole === "admin" ? (
-            <nav
-              className="flex-1 overflow-y-auto px-3 pt-1 pb-3"
-              aria-label="Primary Navigation"
-            >
-              {visibleSections.map((section) => {
-                const sectionItems = section.items;
-                if (sectionItems.length === 0) return null;
-                return (
-                  <div key={section.label} className="mb-1">
-                    <p className="nav-section-label">{section.label}</p>
-                    <div className="space-y-0.5">
-                      {sectionItems.map((item) => {
-                        const Icon = item.icon;
-                        const active = activeTab === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => setActiveTab(item.id)}
-                            aria-current={active ? "page" : undefined}
-                            title={item.label}
-                            className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold transition ${
-                              active
-                                ? "bg-accent text-white shadow-sm"
-                                : "text-emerald-100/85 hover:bg-white/10 hover:text-white"
-                            }`}
-                          >
-                            <span className="flex min-w-0 items-center gap-2.5">
-                              <Icon
-                                className={`h-4 w-4 shrink-0 ${
-                                  active ? "text-white" : "text-emerald-200"
-                                }`}
-                              />
-                              <span className="truncate">{item.label}</span>
-                            </span>
-                            {item.badge !== undefined && item.badge > 0 && (
-                              <span
-                                className={`num shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                                  active
-                                    ? "bg-white/20 text-white"
-                                    : "bg-white/15 text-emerald-100"
-                                }`}
-                              >
-                                {item.badge}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </nav>
-          ) : (
-            <div className="flex-1 space-y-3 px-4 py-5 text-xs text-emerald-100">
-              <div className="rounded-xl bg-white/10 p-3.5">
-                <p className="font-bold text-white uppercase">
-                  {viewRole === "caretaker"
-                    ? "Caretaker Console"
-                    : viewRole === "landlord"
-                    ? "Landlord Portal"
-                    : "Tenant Portal"}
-                </p>
-                <p className="mt-1 leading-relaxed text-emerald-100/85">
-                  {viewRole === "caretaker"
-                    ? "Natural room view, M-Pesa paste to Admin approval, 30-day notice dispatch & Step 1 lease approval (no payout exposure)."
-                    : viewRole === "landlord"
-                    ? "Portfolio collections, commission, bank message cross-checking, landlord lease stamping & remitted statements."
-                    : "Tenant balance, watermarked stamped receipts, 30-day notice submission & online/offline lease signing."}
-                </p>
-              </div>
+      <div className="app-shell-root min-h-screen bg-canvas pb-36 md:flex md:pb-0">
+        <DashboardSidebar
+          sections={viewRole === "admin" ? navSections : []}
+          active={activeTab}
+          onSelect={selectNav}
+          header={(rail) => (
+            <>
               <button
                 type="button"
                 onClick={() => {
                   setViewRole("admin");
-                  setActiveTab("overview");
+                  selectNav("overview");
                 }}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-white px-3 py-2.5 text-xs font-bold text-forest shadow-xs transition hover:bg-accent-soft"
+                aria-label={rail ? `${workspace.agency.name}, back to the ledger` : undefined}
+                className={`flex w-full items-center gap-2.5 rounded-lg text-left hover:bg-white/10 ${rail ? "justify-center py-1" : "p-1"}`}
               >
-                <ShieldCheck className="h-4 w-4" />
-                Return to Admin View
+                <BrandLogo agency={workspace.agency} baseSizePx={rail ? 32 : 36} className="bg-white/10 ring-white/25" />
+                {rail ? null : (
+                  <span className="min-w-0 text-sm leading-snug font-bold break-words text-white">
+                    {workspace.agency.name}
+                  </span>
+                )}
               </button>
-            </div>
+              {!rail && workspace.agenciesList.length > 1 ? (
+                <select
+                  value={workspace.agency.id}
+                  onChange={(e) => void handleSwitchAgency(e.target.value)}
+                  aria-label="Switch agency"
+                  className="mt-2.5 min-h-9 w-full rounded-lg border border-white/20 bg-forest-deep px-2 text-xs font-semibold text-white"
+                >
+                  {workspace.agenciesList.map((ag) => (
+                    <option key={ag.id} value={ag.id}>
+                      {ag.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+            </>
           )}
-
-          {/* Agency Quick Info & SaaS Footer */}
-          <div className="border-t border-white/10 p-3.5">
-            <div className="rounded-xl bg-black/20 p-3 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-emerald-200">Paybill</span>
-                <span className="font-numeric font-bold text-white">
-                  {workspace.agency.paybillNumber}
-                </span>
+          footer={
+            <>
+              {viewRole === "admin" ? <TrialHeaderPill className="mb-2" /> : null}
+              <div className="flex items-center justify-between gap-2 px-3 pb-1 text-xs text-emerald-100/90">
+                <span>Paybill</span>
+                <span className="num font-semibold text-white">{workspace.agency.paybillNumber || "Not set"}</span>
               </div>
-              <div className="mt-1.5 flex items-center justify-between">
-                <span className="text-emerald-200/80">Commission</span>
-                <span className="font-numeric rounded bg-amber-400/20 px-1.5 py-0.5 font-bold text-amber-200">
-                  {commissionLabel(workspace.agency.terms)}
-                </span>
-              </div>
-              {workspace.staffRole !== "field_agent" && (
-                <a
-                  href="/settings/payments"
-                  className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
-                >
-                  <Wallet className="h-3 w-3" />
-                  Payments &amp; Rails
-                </a>
-              )}
-              {workspace.staffRole !== "field_agent" && (
-                <a
-                  href="/settings/signatures"
-                  className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
-                >
-                  <FileSignature className="h-3 w-3" />
-                  Signatures &amp; Agreements
-                </a>
-              )}
-              <a
-                href="/settings/team"
-                className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
+              <button
+                type="button"
+                onClick={() => setNotificationsOpen(true)}
+                className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-3 text-left text-xs font-semibold text-emerald-100/90 hover:bg-white/10 hover:text-white"
               >
-                <Users className="h-3 w-3" />
-                Office Team &amp; Roles
-              </a>
-              {/* WhatsApp is owner/office-manager only — never a field agent. */}
-              {workspace.staffRole !== "field_agent" && (
-                <a
-                  href="/settings/whatsapp"
-                  className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
-                >
-                  <MessageCircle className="h-3 w-3" />
-                  WhatsApp Connection
-                </a>
-              )}
-              <a
-                href="/settings/account"
-                className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
-              >
-                <ShieldCheck className="h-3 w-3" />
-                My Account &amp; Password
-              </a>
-
-              {/* Platform-owner-only controls: partner agencies never see these. */}
-              {workspace.agency.isPrimary && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setSaasModalOpen(true)}
-                    className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 transition hover:bg-amber-500/30"
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    New Agency (30-Day Free)
-                  </button>
-                  <a
-                    href="/super-admin"
-                    className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition hover:bg-white/20"
-                  >
-                    <ShieldCheck className="h-3 w-3" />
-                    Partner Agencies &amp; Trials
-                  </a>
-                </>
-              )}
-            </div>
-            {/* Locked white-label credit — subtle, non-editable, links to the platform. */}
-            <PoweredByCredit tone="dark" className="mt-3 pb-0.5 text-center text-[9.5px]" />
+                <Bell className="h-[18px] w-[18px]" aria-hidden />
+                <span className="flex-1">Notifications</span>
+                {unreadNotifCount > 0 ? (
+                  <span className="num rounded-full bg-amber-400 px-1.5 text-[11px] font-bold text-forest-deep">
+                    {unreadNotifCount}
+                  </span>
+                ) : null}
+              </button>
+              <PoweredByCredit tone="dark" className="px-3 py-1 text-[10px]" />
+            </>
+          }
+          railFooter={
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(true)}
+              aria-label={`Notifications (${unreadNotifCount} new)`}
+              title="Notifications"
+              className="relative flex min-h-10 w-full items-center justify-center rounded-lg text-emerald-100/90 hover:bg-white/10 hover:text-white"
+            >
+              <Bell className="h-[18px] w-[18px]" aria-hidden />
+              {unreadNotifCount > 0 ? (
+                <span className="absolute top-1.5 right-2.5 h-2 w-2 rounded-full bg-amber-400" aria-hidden />
+              ) : null}
+            </button>
+          }
+        >
+          <div className="space-y-3 p-3 text-sm text-emerald-100">
+            <p>
+              You are looking at the workspace as a <strong className="text-white">{viewRole}</strong>.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setViewRole("admin");
+                selectNav("overview");
+              }}
+              className="min-h-10 w-full rounded-lg bg-white px-3 font-semibold text-forest hover:bg-emerald-50"
+            >
+              Back to Admin
+            </button>
           </div>
-        </aside>
+        </DashboardSidebar>
 
         {/* Main Content Area */}
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Top Sticky Header Bar — Anchored with "Overview & Ledger" at Very Top-Left */}
-          <header className="no-print sticky top-0 z-30 border-b border-hairline bg-white/95 backdrop-blur-md">
-            <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 sm:px-6">
-              {/* TOP-LEFT PRIMARY ANCHOR: Overview & Ledger + Quick Actions */}
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setViewRole("admin");
-                    setActiveTab("overview");
-                  }}
-                  className={`hidden items-center gap-2 rounded-xl px-3 py-2 text-xs font-extrabold transition sm:text-sm lg:inline-flex ${
-                    viewRole === "admin" && activeTab === "overview"
-                      ? "bg-forest text-white shadow-xs"
-                      : "border border-emerald-200 bg-emerald-50 text-forest hover:bg-emerald-100"
-                  }`}
-                >
-                  <LayoutDashboard className="h-4 w-4" />
-                  <span>Overview & Ledger</span>
-                </button>
-
-                {/* Period Picker */}
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handlePeriodChange(shiftPeriod(billingPeriod, -1))
-                    }
-                    className="rounded-lg border border-slate-200 p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
-                    aria-label="Previous month"
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                  </button>
-                  <select
-                    value={billingPeriod}
-                    onChange={(e) => handlePeriodChange(e.target.value)}
-                    aria-label="Select billing period"
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-bold text-slate-800 focus:border-emerald-600 focus:outline-none"
-                  >
-                    {workspace.availablePeriods.map((period) => (
-                      <option key={period} value={period}>
-                        {formatPeriodLabel(period)}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handlePeriodChange(shiftPeriod(billingPeriod, 1))
-                    }
-                    className="rounded-lg border border-slate-200 p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
-                    aria-label="Next month"
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-
-                {/* Secondary creation actions live in one compact menu so the
-                    top bar keeps a single primary CTA: + Record Payment. */}
-                {viewRole === "admin" && (
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setQuickAddOpen((open) => !open)}
-                      aria-haspopup="menu"
-                      aria-expanded={quickAddOpen}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-hairline bg-card px-2.5 py-2 text-xs font-bold text-slate-700 transition hover:bg-group"
-                    >
-                      <Plus className="h-3.5 w-3.5 text-accent" />
-                      <span className="hidden sm:inline">Quick Add</span>
-                      <ChevronDown
-                        className={`h-3 w-3 text-slate-400 transition ${
-                          quickAddOpen ? "rotate-180" : ""
-                        }`}
-                      />
-                    </button>
-
-                    {quickAddOpen && (
-                      <>
-                        <div
-                          className="fixed inset-0 z-40"
-                          aria-hidden="true"
-                          onClick={() => setQuickAddOpen(false)}
-                        />
-                        <div
-                          role="menu"
-                          aria-label="Quick add"
-                          className="absolute left-0 z-50 mt-1.5 w-52 overflow-hidden rounded-xl border border-hairline bg-card py-1 shadow-xl"
-                        >
-                          {[
-                            {
-                              label: "Add Plot",
-                              icon: Building2,
-                              onSelect: () => {
-                                setEditingPlot(null);
-                                setPlotModalOpen(true);
-                              },
-                            },
-                            {
-                              label: "Add Tenant",
-                              icon: Users,
-                              onSelect: () => {
-                                setEditingTenant(null);
-                                setTenantModalVacant(false);
-                                setTenantModalOpen(true);
-                              },
-                            },
-                            {
-                              label: "Add Vacant Unit",
-                              icon: DoorOpen,
-                              onSelect: () => {
-                                setEditingTenant(null);
-                                setTenantModalVacant(true);
-                                setTenantModalOpen(true);
-                              },
-                            },
-                            {
-                              label: "Paste M-Pesa",
-                              icon: Smartphone,
-                              onSelect: () => setActiveTab("payments"),
-                              badge: pendingMpesaCount,
-                            },
-                          ].map((action) => {
-                            const Icon = action.icon;
-                            return (
-                              <button
-                                key={action.label}
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  setQuickAddOpen(false);
-                                  action.onSelect();
-                                }}
-                                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold text-slate-700 transition hover:bg-accent-soft hover:text-forest"
-                              >
-                                <span className="inline-flex items-center gap-2">
-                                  <Icon className="h-3.5 w-3.5 text-accent" />
-                                  {action.label}
-                                </span>
-                                {action.badge !== undefined && action.badge > 0 && (
-                                  <span className="num rounded-full bg-arrears-soft px-1.5 text-[10px] font-bold text-arrears">
-                                    {action.badge}
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Right Cluster: Portals + 4-Role Preview + Notifications + Sync + Record Payment */}
-              <div className="flex flex-wrap items-center gap-2">
-                <PortalMenu session={session} />
-                {/* 4-Role View Switcher (Admin, Caretaker, Landlord, Tenant) */}
-                <div
-                  className={`items-center rounded-full border border-hairline bg-group p-0.5 text-[11px] font-bold lg:inline-flex ${
-                    viewRole === "admin" ? "hidden" : "inline-flex"
-                  }`}
-                  role="tablist"
-                  aria-label="Preview role view"
-                  title="Preview a role's view inside this console"
-                >
-                  {(
-                    [
-                      { id: "admin", label: "Admin", icon: ShieldCheck },
-                      { id: "caretaker", label: "Caretaker", icon: Wrench },
-                      { id: "landlord", label: "Landlord", icon: Home },
-                      { id: "tenant", label: "Tenant", icon: UserCheck },
-                    ] as {
-                      id: ViewRole;
-                      label: string;
-                      icon: React.ComponentType<{ className?: string }>;
-                    }[]
-                  ).map((role) => {
-                    const Icon = role.icon;
-                    const active = viewRole === role.id;
-                    return (
-                      <button
-                        key={role.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setViewRole(role.id)}
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-1.5 transition sm:px-2.5 ${
-                          active
-                            ? "bg-forest text-white shadow-xs"
-                            : "text-slate-600 hover:bg-white/70 hover:text-slate-900"
-                        }`}
-                      >
-                        <Icon className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline">{role.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Notifications Bell (Caretaker & Agent Dual Alerts) */}
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setNotifPopoverOpen((v) => !v)}
-                    className="relative rounded-xl border border-slate-200 bg-white p-2 text-slate-600 transition hover:bg-slate-50"
-                    aria-label="Notifications"
-                  >
-                    <Bell className="h-4 w-4" />
-                    {unreadNotifCount > 0 && (
-                      <span className="font-numeric absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-extrabold text-white">
-                        {unreadNotifCount}
-                      </span>
-                    )}
-                  </button>
-
-                  {notifPopoverOpen && (
-                    <div className="absolute right-0 mt-2 w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
-                      <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
-                        <span className="text-xs font-extrabold text-slate-900">
-                          {viewRole === "admin"
-                            ? "Agent / Admin Alerts"
-                            : `${viewRole.toUpperCase()} Alerts`}{" "}
-                          ({unreadNotifCount} new)
-                        </span>
-                        {unreadNotifCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => void handleMarkNotificationsRead()}
-                            className="text-[11px] font-bold text-emerald-700 hover:underline"
-                          >
-                            Mark all read
-                          </button>
-                        )}
-                      </div>
-                      <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
-                        {roleNotifications.length === 0 ? (
-                          <p className="p-5 text-center text-xs text-slate-400">
-                            All caught up — no alerts yet.
-                          </p>
-                        ) : (
-                          roleNotifications.slice(0, 10).map((n) => (
-                            <div
-                              key={n.id}
-                              className={`p-3 text-xs ${
-                                n.isRead ? "bg-white" : "bg-emerald-50/50"
-                              }`}
-                            >
-                              <p className="font-bold text-slate-900">
-                                {n.title}
-                              </p>
-                              <p className="mt-0.5 text-[11px] text-slate-600">
-                                {n.message}
-                              </p>
-                              <p className="mt-1 text-[10px] text-slate-400">
-                                {formatShortDate(n.createdAt)}
-                              </p>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {viewRole === "admin" && workspace.suspenseCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("review")}
-                    aria-label={`${workspace.suspenseCount} unmatched payments in suspense`}
-                    className="tap-target inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100"
-                  >
-                    <span className="hidden sm:inline">Suspense</span>
-                    <ShieldAlert className="h-4 w-4 sm:hidden" aria-hidden />
-                    <span className="num rounded-full bg-amber-700 px-1.5 text-white">
-                      {workspace.suspenseCount}
-                    </span>
-                  </button>
-                )}
-
-                {viewRole === "admin" && <TrialHeaderPill />}
-
-                <SyncStatusBadge
-                  syncState={syncState}
-                  isOnline={isOnline}
-                  lastSyncedAt={lastSyncedAt}
-                  pendingOfflineCount={offlineQueue.length}
-                  onSyncNow={() => void handleManualSync()}
-                />
-
-                {viewRole === "admin" && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaymentTargetTenantId(undefined);
-                      setPaymentModalOpen(true);
-                    }}
-                    className="hidden items-center gap-1.5 rounded-xl bg-forest px-3.5 py-2 text-xs font-bold text-white transition hover:bg-accent lg:inline-flex"
-                  >
-                    <Plus className="h-4 w-4" />
-                    Record Payment
-                  </button>
-                )}
-              </div>
-            </div>
-          </header>
+          <DashboardTopBar
+            period={billingPeriod}
+            periods={workspace.availablePeriods}
+            onPeriod={handlePeriodChange}
+            session={session}
+            viewRole={viewRole}
+            onViewRole={setViewRole}
+            syncState={syncState}
+            isOnline={isOnline}
+            lastSyncedAt={lastSyncedAt}
+            pendingOffline={offlineQueue.length}
+            onSync={() => void handleManualSync()}
+            pendingMpesa={pendingMpesaCount}
+            onAddPlot={() => {
+              setEditingPlot(null);
+              setPlotModalOpen(true);
+            }}
+            onAddTenant={() => {
+              setEditingTenant(null);
+              setTenantModalVacant(false);
+              setTenantModalOpen(true);
+            }}
+            onAddVacantUnit={() => {
+              setEditingTenant(null);
+              setTenantModalVacant(true);
+              setTenantModalOpen(true);
+            }}
+            onPasteMpesa={() => selectNav("payments")}
+            onRecordPayment={openRecordPayment}
+          />
 
           {/* Main Workspace Container */}
-          <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6">
+          <main className="mx-auto w-full max-w-[110rem] flex-1 space-y-5 px-4 py-5 sm:px-6">
             {offlineQueue.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
                 <div className="flex items-center gap-2.5">
@@ -2223,711 +1811,31 @@ export function AmbuaDashboard({
                       kpis={kpis}
                       period={billingPeriod}
                       currency={workspace.agency.currency}
-                      commission={{
-                        earned: selectedPlots.reduce((sum, plot) => sum + plot.commissionAmount, 0),
-                        fromLandlords: selectedPlots.reduce((sum, plot) => sum + plot.commissionReceivable, 0),
-                      }}
-                      onShowArrears={() => setStatusFilter("arrears")}
-                      onShowVacant={() => setStatusFilter("vacant")}
+                      commissionEarned={selectedPlots.reduce((sum, plot) => sum + plot.commissionAmount, 0)}
+                      deposits={depositsByPlot}
+                      onShowPayments={() => selectNav("payments")}
+                      onShowArrears={() => showLedger("arrears")}
+                      onShowVacant={() => showLedger("vacant")}
                     />
-
-                    {/* Plot Filter Pills Strip */}
-                    <section
-                      aria-label="Filter by Plot"
-                      className="rounded-2xl border border-hairline bg-card p-4 shadow-card"
-                    >
-                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h2 className="text-sm font-bold text-slate-900">
-                            Plot Portfolio Filter (Rooms in Natural Order)
-                          </h2>
-                          <p className="text-xs text-slate-500">
-                            Filter KPIs & plot-grouped rent ledger ·{" "}
-                            <strong className="text-slate-700">
-                              {workspace.agency.name}
-                            </strong>
-                          </p>
-                        </div>
-                        {/* Creation actions live in the header's Quick Add menu —
-                            no duplicates here. */}
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab("plots")}
-                          className="inline-flex items-center gap-1 self-start rounded-lg px-2 py-1 text-xs font-bold text-accent transition hover:bg-accent-soft"
-                        >
-                          Manage plots &amp; landlords
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPlotId("all")}
-                          className={`group relative flex shrink-0 flex-col items-start overflow-hidden rounded-xl border px-4 pt-2.5 pb-3.5 text-left transition ${
-                            selectedPlotId === "all"
-                              ? "border-forest bg-forest text-white shadow-xs"
-                              : "border-hairline bg-group/60 text-slate-700 hover:border-hairline-strong hover:bg-group"
-                          }`}
-                        >
-                          <span className="text-xs font-bold">
-                            All Plots ({workspace.plots.length})
-                          </span>
-                          <span
-                            className={`num mt-0.5 text-[11px] ${
-                              selectedPlotId === "all"
-                                ? "text-emerald-200"
-                                : "text-slate-500"
-                            }`}
-                          >
-                            {formatKES(workspace.kpis.totalCollected)} /{" "}
-                            {formatKES(workspace.kpis.totalExpected)}
-                          </span>
-                          {/* 4px collection progress rail along the bottom edge */}
-                          <span
-                            aria-hidden="true"
-                            className={`absolute inset-x-0 bottom-0 h-1 ${
-                              selectedPlotId === "all" ? "bg-white/20" : "bg-hairline"
-                            }`}
-                          >
-                            <span
-                              className={`block h-full ${
-                                selectedPlotId === "all" ? "bg-gold" : "bg-collected"
-                              }`}
-                              style={{
-                                width: `${Math.min(
-                                  100,
-                                  Math.max(
-                                    0,
-                                    workspace.kpis.totalExpected > 0
-                                      ? Math.round(
-                                          (workspace.kpis.totalCollected /
-                                            workspace.kpis.totalExpected) *
-                                            100
-                                        )
-                                      : 0
-                                  )
-                                )}%`,
-                              }}
-                            />
-                          </span>
-                        </button>
-
-                        {workspace.plots.map((plot) => {
-                          const active = selectedPlotId === plot.id;
-                          return (
-                            <button
-                              key={plot.id}
-                              type="button"
-                              onClick={() => setSelectedPlotId(plot.id)}
-                              title={plot.name}
-                              className={`group relative flex min-w-[195px] shrink-0 flex-col items-start overflow-hidden rounded-xl border px-4 pt-2.5 pb-3.5 text-left transition ${
-                                active
-                                  ? "border-forest bg-forest text-white shadow-xs"
-                                  : "border-hairline bg-card text-slate-800 hover:border-accent/50 hover:bg-accent-soft/40"
-                              }`}
-                            >
-                              <div className="flex w-full items-center justify-between gap-2">
-                                <span className="truncate text-xs font-bold">
-                                  {formatPlotName(plot.name)}
-                                </span>
-                                <span
-                                  className={`num shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                    active
-                                      ? "bg-white/15 text-emerald-100"
-                                      : "bg-collected-soft text-collected"
-                                  }`}
-                                >
-                                  {plot.collectionRate}%
-                                </span>
-                              </div>
-                              <span
-                                className={`mt-0.5 truncate text-[11px] ${
-                                  active
-                                    ? "text-emerald-200/90"
-                                    : "text-slate-500"
-                                }`}
-                              >
-                                {formatPlotName(plot.landlordName)} ·{" "}
-                                {commissionLabel(plot.terms)} fee
-                              </span>
-                              {/* 4px collection progress rail along the bottom edge */}
-                              <span
-                                aria-hidden="true"
-                                className={`absolute inset-x-0 bottom-0 h-1 ${
-                                  active ? "bg-white/20" : "bg-hairline"
-                                }`}
-                              >
-                                <span
-                                  className={`block h-full ${
-                                    active ? "bg-gold" : "bg-collected"
-                                  }`}
-                                  style={{
-                                    width: `${Math.min(
-                                      100,
-                                      Math.max(0, plot.collectionRate)
-                                    )}%`,
-                                  }}
-                                />
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </section>
-
-                    {/* Tenant Rent Ledger Card — Merged/Grouped Per Plot in Natural Room Order */}
-                    <section className="overflow-hidden rounded-2xl border border-hairline bg-card shadow-card">
-                      <div className="space-y-3 border-b border-hairline p-4 sm:px-5">
-                        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-                          <div>
-                            <h2 className="text-base font-bold text-slate-900">
-                              Rent Collection Ledger —{" "}
-                              {formatPeriodLabel(billingPeriod)}
-                            </h2>
-                            <p className="text-xs text-slate-500">
-                              Showing{" "}
-                              <strong className="text-slate-700">
-                                {filteredTenants.length}
-                              </strong>{" "}
-                              unit{filteredTenants.length === 1 ? "" : "s"}{" "}
-                              grouped by plot in natural order (A1, A2, …, A10)
-                            </p>
-                          </div>
-
-                          <div className="relative">
-                            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                            <input
-                              type="search"
-                              value={searchQuery}
-                              onChange={(e) => setSearchQuery(e.target.value)}
-                              placeholder="Unit, tenant, phone or M-Pesa code"
-                              aria-label="Search the ledger"
-                              className="min-h-11 w-full rounded-xl border border-hairline-strong bg-white py-2 pr-3 pl-9 text-sm text-slate-900 focus:border-accent focus:outline-none sm:w-80"
-                            />
-                          </div>
-                        </div>
-
-                        {/* Quick Status Filter Pills */}
-                        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                          {LEDGER_FILTERS.map((pill) => {
-                            const active = statusFilter === pill.id;
-                            return (
-                              <button
-                                key={pill.id}
-                                type="button"
-                                aria-pressed={active}
-                                onClick={() => setStatusFilter(pill.id)}
-                                className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-sm font-semibold sm:min-h-9 ${
-                                  active
-                                    ? "border-forest bg-forest text-white"
-                                    : "border-hairline-strong bg-white text-slate-700 hover:bg-group"
-                                }`}
-                              >
-                                {pill.label}
-                                <span className={`num ${active ? "text-emerald-100" : "text-slate-500"}`}>
-                                  {ledgerUnits.filter((t) => matchesFilter(t, pill.id)).length}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {/* Desktop Table Grouped Cleanly by Plot */}
-                      <div className="hidden overflow-x-auto md:block">
-                        <table className="w-full text-left text-sm">
-                          <thead className="border-b border-hairline bg-group text-[11px] font-bold tracking-wide text-slate-500 uppercase">
-                            <tr>
-                              <th className="px-5 py-3">Unit / Room</th>
-                              <th className="px-4 py-3">Tenant & Contact</th>
-                              <th className="px-4 py-3 text-right">
-                                Monthly Rent
-                              </th>
-                              <th className="px-4 py-3 text-right">Paid</th>
-                              <th className="px-4 py-3 text-right">Balance</th>
-                              <th className="px-4 py-3">M-Pesa Ref</th>
-                              <th className="px-4 py-3">Status</th>
-                              <th className="px-5 py-3 text-right">Actions</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {groupedTenantsByPlot.length === 0 ? (
-                              <tr>
-                                <td
-                                  colSpan={8}
-                                  className="px-6 py-12 text-center text-sm text-slate-400"
-                                >
-                                  No tenants match your search or filter.
-                                </td>
-                              </tr>
-                            ) : (
-                              groupedTenantsByPlot.map((group) => (
-                                <React.Fragment key={group.plotId}>
-                                  {/* Plot Group Divider Banner */}
-                                  <tr className="ledger-group-row">
-                                    <td
-                                      colSpan={8}
-                                      className="border-y border-hairline px-5 py-2.5 text-xs font-extrabold text-forest"
-                                    >
-                                      <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <span className="inline-flex items-center gap-2">
-                                          <Building2 className="h-3.5 w-3.5 text-accent" />
-                                          {formatPlotName(group.plotName)}
-                                          <span className="font-medium text-slate-600">
-                                            · Landlord:{" "}
-                                            {formatPlotName(group.landlordName)}
-                                            {group.caretakerName
-                                              ? ` · ${formatPlotName(
-                                                  group.caretakerName
-                                                )}`
-                                              : ""}
-                                          </span>
-                                        </span>
-                                        <span className="num text-[11px] font-bold text-slate-600">
-                                          {group.tenants.length} unit
-                                          {group.tenants.length === 1
-                                            ? ""
-                                            : "s"}
-                                        </span>
-                                      </div>
-                                    </td>
-                                  </tr>
-                                  {group.tenants.map((tenant) => (
-                                    <tr
-                                      key={tenant.id}
-                                      onClick={(event) => {
-                                        if (!(event.target as HTMLElement).closest("button, a")) {
-                                          setDrawerTenantId(tenant.id);
-                                        }
-                                      }}
-                                      className="cursor-pointer transition hover:bg-slate-50/80"
-                                    >
-                                      <td className="px-5 py-4">
-                                        <button
-                                          type="button"
-                                          onClick={() => setDrawerTenantId(tenant.id)}
-                                          aria-label={`Open unit ${tenant.unitNumber}`}
-                                          className="num inline-flex rounded-lg bg-group px-2.5 py-1 text-xs font-extrabold text-forest hover:bg-emerald-100"
-                                        >
-                                          {tenant.unitNumber}
-                                        </button>
-                                      </td>
-                                      <td className="px-4 py-4">
-                                        <p className="font-semibold text-slate-900">
-                                          {tenant.fullName}
-                                        </p>
-                                        {tenant.phone ? (
-                                          <a
-                                            href={`tel:${tenant.phone.replace(
-                                              /\s+/g,
-                                              ""
-                                            )}`}
-                                            className="font-numeric mt-0.5 inline-flex items-center gap-1 text-xs text-slate-500 hover:text-emerald-700"
-                                          >
-                                            <Phone className="h-3 w-3 text-emerald-600" />
-                                            {tenant.phone}
-                                          </a>
-                                        ) : (
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setEditingTenant(tenant);
-                                              setTenantModalVacant(false);
-                                              setTenantModalOpen(true);
-                                            }}
-                                            className="mt-0.5 inline-flex items-center gap-0.5 rounded text-xs font-semibold text-accent underline-offset-2 hover:underline"
-                                            title={`Add a phone number for ${tenant.fullName}`}
-                                          >
-                                            <Plus className="h-3 w-3" />
-                                            Add phone
-                                          </button>
-                                        )}
-                                      </td>
-                                      <td className="num px-4 py-4 text-right text-xs font-semibold text-slate-700">
-                                        {formatKES(tenant.monthlyRent)}
-                                        {tenant.arrearsBroughtForward > 0 && (
-                                          <span className="block text-[10px] font-medium text-red-600">
-                                            +
-                                            {formatKES(
-                                              tenant.arrearsBroughtForward
-                                            )}{" "}
-                                            B/F
-                                          </span>
-                                        )}
-                                        {tenant.lockoutActive && (
-                                          <span className="mt-0.5 inline-flex items-center gap-0.5 rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-extrabold text-red-800">
-                                            <Lock className="h-2.5 w-2.5" />
-                                            +{formatKES(tenant.lockoutPenaltyDue)}{" "}
-                                            Lockout
-                                          </span>
-                                        )}
-                                        <div className="mt-0.5 flex justify-end gap-1">
-                                          {tenant.depositAmount > 0 && (
-                                            <span className="rounded bg-slate-100 px-1 py-0.2 text-[9px] font-semibold text-slate-500">
-                                              Dep {formatKES(tenant.depositAmount)}
-                                            </span>
-                                          )}
-                                          {tenant.agreementFeePaid && (
-                                            <span className="rounded bg-emerald-50 px-1 py-0.2 text-[9px] font-bold text-emerald-700">
-                                              Fee ✓
-                                            </span>
-                                          )}
-                                        </div>
-                                      </td>
-                                      <td className="num px-4 py-4 text-right text-xs font-bold text-collected">
-                                        {formatKES(tenant.paidForPeriod)}
-                                      </td>
-                                      <td
-                                        className={`num px-4 py-4 text-right text-xs font-bold ${
-                                          tenant.balanceForPeriod > 0
-                                            ? "text-arrears"
-                                            : "text-collected"
-                                        }`}
-                                      >
-                                        {tenant.balanceForPeriod > 0
-                                          ? formatKES(tenant.balanceForPeriod)
-                                          : tenant.balanceForPeriod < 0
-                                          ? `CR ${formatKES(
-                                              Math.abs(tenant.balanceForPeriod)
-                                            )}`
-                                          : "KES 0"}
-                                      </td>
-                                      <td className="px-4 py-4">
-                                        {tenant.lastMpesaCode ? (
-                                          <div>
-                                            <span className="num rounded-md bg-collected-soft px-2 py-0.5 text-[11px] font-bold text-collected">
-                                              {tenant.lastMpesaCode}
-                                            </span>
-                                            <p className="mt-0.5 text-[10px] text-slate-400">
-                                              {formatShortDate(
-                                                tenant.lastPaymentDate
-                                              )}
-                                            </p>
-                                          </div>
-                                        ) : (
-                                          <span className="text-xs text-slate-400">
-                                            —
-                                          </span>
-                                        )}
-                                      </td>
-                                      <td className="px-4 py-4">
-                                        {renderStatusPill(tenant)}
-                                      </td>
-                                      <td className="px-5 py-4 text-right">
-                                        <div className="inline-flex items-center gap-1">
-                                          {tenant.balanceForPeriod > 0 ? (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                openQuickPaymentForTenant(
-                                                  tenant.id
-                                                )
-                                              }
-                                              className="inline-flex items-center gap-1 rounded-lg bg-forest px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-accent"
-                                            >
-                                              <Smartphone className="h-3.5 w-3.5" />
-                                              Pay
-                                            </button>
-                                          ) : tenant.paidForPeriod > 0 ? (
-                                            /* Settled unit: the receipt is the
-                                               useful action, so Pay steps back
-                                               to a secondary outline button. */
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                openLatestReceiptForTenant(
-                                                  tenant
-                                                )
-                                              }
-                                              title="View / Print Watermarked Stamped Receipt"
-                                              className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-semibold text-forest transition hover:bg-group"
-                                              aria-label={`Receipt for ${tenant.fullName}`}
-                                            >
-                                              <Receipt className="h-3.5 w-3.5" />
-                                              Receipt
-                                            </button>
-                                          ) : null}
-                                          {tenant.balanceForPeriod > 0 &&
-                                            tenant.paidForPeriod > 0 && (
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  openLatestReceiptForTenant(
-                                                    tenant
-                                                  )
-                                                }
-                                                title="View / Print Watermarked Stamped Receipt"
-                                                className="rounded-lg border border-hairline bg-card p-1.5 text-forest transition hover:bg-group"
-                                                aria-label={`Receipt for ${tenant.fullName}`}
-                                              >
-                                                <Receipt className="h-3.5 w-3.5" />
-                                              </button>
-                                            )}
-                                          {latestPaymentOf(tenant) && (
-                                            <a
-                                              href={thermalReceiptHref(latestPaymentOf(tenant)!.id)}
-                                              target="_blank"
-                                              rel="noopener"
-                                              title="80mm Thermal Receipt"
-                                              aria-label={`80mm thermal receipt for ${tenant.fullName}`}
-                                              className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-card px-2 py-1.5 text-xs font-semibold text-forest hover:bg-group"
-                                            >
-                                              <Printer className="h-3.5 w-3.5" />
-                                              80mm
-                                            </a>
-                                          )}
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setMessagingTarget({
-                                                tenant,
-                                                mode:
-                                                  tenant.balanceForPeriod <= 0
-                                                    ? "thank_you"
-                                                    : "reminder",
-                                              })
-                                            }
-                                            title="Send Reminder / Thank You Note"
-                                            className="rounded-lg border border-amber-200 bg-amber-50 p-1.5 text-amber-800 transition hover:bg-amber-100"
-                                            aria-label={`Message ${tenant.fullName}`}
-                                          >
-                                            <MessageSquare className="h-3.5 w-3.5" />
-                                          </button>
-                                          {(() => {
-                                            const tenantAgr =
-                                              workspace.agreements.find(
-                                                (a) => a.tenantId === tenant.id
-                                              );
-                                            return tenantAgr ? (
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  setPrintAgreementTargetId(
-                                                    tenantAgr.id
-                                                  )
-                                                }
-                                                title="Read Full Tenancy Agreement"
-                                                className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-emerald-900"
-                                                aria-label={`Read lease for ${tenant.fullName}`}
-                                              >
-                                                <FileText className="h-3.5 w-3.5" />
-                                              </button>
-                                            ) : null;
-                                          })()}
-                                          {tenant.status !== "vacant" &&
-                                            tenant.status !== "vacated" &&
-                                            (tenant.balanceForPeriod > 0 ||
-                                              tenant.lockoutActive) && (
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  void handleToggleLockout(
-                                                    tenant
-                                                  )
-                                                }
-                                                title={
-                                                  tenant.lockoutActive
-                                                    ? "Unlock Unit & Clear KES 1,000 Lockout Penalty"
-                                                    : "Apply Lockout + KES 1,000 Penalty to Ledger"
-                                                }
-                                                className={`rounded-lg border p-1.5 transition ${
-                                                  tenant.lockoutActive
-                                                    ? "border-red-300 bg-red-600 text-white hover:bg-red-700"
-                                                    : "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
-                                                }`}
-                                                aria-label={`Toggle lockout for ${tenant.fullName}`}
-                                              >
-                                                {tenant.lockoutActive ? (
-                                                  <Unlock className="h-3.5 w-3.5" />
-                                                ) : (
-                                                  <Lock className="h-3.5 w-3.5" />
-                                                )}
-                                              </button>
-                                            )}
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setEditingTenant(tenant);
-                                              setTenantModalVacant(false);
-                                              setTenantModalOpen(true);
-                                            }}
-                                            className="rounded-lg border border-slate-200 p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
-                                            aria-label={`Edit ${tenant.fullName}`}
-                                          >
-                                            <Pencil className="h-3.5 w-3.5" />
-                                          </button>
-                                        </div>
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </React.Fragment>
-                              ))
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-
-                      {/* Mobile Card Stack */}
-                      <div className="divide-y divide-slate-100 md:hidden">
-                        {filteredTenants.length === 0 ? (
-                          <div className="p-8 text-center text-xs text-slate-400">
-                            No tenants match your search or plot filter.
-                          </div>
-                        ) : (
-                          filteredTenants.map((tenant) => (
-                            <div key={tenant.id} className="space-y-3 p-4">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => setDrawerTenantId(tenant.id)}
-                                    className="block min-h-11 w-full text-left"
-                                  >
-                                  <span className="flex flex-wrap items-center gap-2">
-                                    <span className="num rounded-md bg-group px-2 py-0.5 text-xs font-bold text-forest">
-                                      {tenant.unitNumber}
-                                    </span>
-                                    <span className="truncate text-xs font-semibold text-slate-600">
-                                      {formatPlotName(tenant.plotName)}
-                                    </span>
-                                  </span>
-                                  <span className="mt-1 block text-base font-bold text-slate-900">
-                                    {tenant.fullName}
-                                  </span>
-                                  </button>
-                                  {tenant.phone ? (
-                                    <p className="num text-xs text-slate-500">
-                                      {formatPhoneDisplay(tenant.phone)}
-                                    </p>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingTenant(tenant);
-                                        setTenantModalVacant(false);
-                                        setTenantModalOpen(true);
-                                      }}
-                                      className="mt-0.5 inline-flex items-center gap-0.5 text-xs font-semibold text-accent"
-                                    >
-                                      <Plus className="h-3 w-3" />
-                                      Add phone
-                                    </button>
-                                  )}
-                                </div>
-                                {renderStatusPill(tenant)}
-                              </div>
-
-                              <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-2.5 text-xs">
-                                <div>
-                                  <p className="text-[10px] font-semibold text-slate-500 uppercase">
-                                    Expected
-                                  </p>
-                                  <p className="font-numeric font-bold text-slate-800">
-                                    {formatKES(tenant.expectedForPeriod)}
-                                  </p>
-                                </div>
-                                <div>
-                                  <p className="text-[10px] font-semibold text-slate-500 uppercase">
-                                    Paid
-                                  </p>
-                                  <p className="font-numeric font-bold text-emerald-700">
-                                    {formatKES(tenant.paidForPeriod)}
-                                  </p>
-                                </div>
-                                <div>
-                                  <p className="text-[10px] font-semibold text-slate-500 uppercase">
-                                    Balance
-                                  </p>
-                                  <p
-                                    className={`font-numeric font-bold ${
-                                      tenant.balanceForPeriod > 0
-                                        ? "text-red-600"
-                                        : "text-emerald-700"
-                                    }`}
-                                  >
-                                    {tenant.balanceForPeriod < 0 ? "CR " : ""}
-                                    {formatKES(Math.abs(tenant.balanceForPeriod))}
-                                  </p>
-                                </div>
-                              </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="num text-[11px] text-slate-500">
-                                  {tenant.lastMpesaCode
-                                    ? `M-Pesa: ${tenant.lastMpesaCode}`
-                                    : "No M-Pesa ref yet"}
-                                  {(tenant.createdByName || tenant.approvedByName) && (
-                                    <span className="ml-1.5 text-[9.5px] text-slate-400">
-                                      {tenant.createdByName
-                                        ? `· Created by ${tenant.createdByName}`
-                                        : ""}
-                                      {tenant.approvedByName
-                                        ? ` · Approved by ${tenant.approvedByName}`
-                                        : ""}
-                                    </span>
-                                  )}
-                                </span>
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {latestPaymentOf(tenant) && (
-                                    <a
-                                      href={thermalReceiptHref(latestPaymentOf(tenant)!.id)}
-                                      target="_blank"
-                                      rel="noopener"
-                                      title="80mm Thermal Receipt"
-                                      aria-label={`80mm thermal receipt for ${tenant.fullName}`}
-                                      className="tap-target inline-flex items-center gap-1 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-bold text-forest"
-                                    >
-                                      <Printer className="h-3.5 w-3.5" />
-                                      80mm
-                                    </a>
-                                  )}
-                                  {tenant.paidForPeriod > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        openLatestReceiptForTenant(tenant)
-                                      }
-                                      className="tap-target inline-flex items-center gap-1 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-bold text-forest"
-                                    >
-                                      <Receipt className="h-3.5 w-3.5" />
-                                      Receipt
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setMessagingTarget({
-                                        tenant,
-                                        mode:
-                                          tenant.balanceForPeriod <= 0
-                                            ? "thank_you"
-                                            : "reminder",
-                                      })
-                                    }
-                                    className="rounded-lg border border-amber-200 bg-amber-50 p-1.5 text-amber-800"
-                                  >
-                                    <MessageSquare className="h-3.5 w-3.5" />
-                                  </button>
-                                  {tenant.balanceForPeriod > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        openQuickPaymentForTenant(tenant.id)
-                                      }
-                                      className="tap-target inline-flex items-center gap-1 rounded-lg bg-forest px-3 py-1.5 text-xs font-bold text-white"
-                                    >
-                                      <Smartphone className="h-3.5 w-3.5" />
-                                      Pay
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </section>
+                    <div ref={ledgerRef} className="scroll-mt-14">
+                      <LedgerBoard
+                        plots={workspace.plots}
+                        selectedPlotId={selectedPlotId}
+                        onSelectPlot={setSelectedPlotId}
+                        units={ledgerUnits}
+                        rows={filteredTenants}
+                        filter={statusFilter}
+                        onFilter={setStatusFilter}
+                        search={searchQuery}
+                        onSearch={setSearchQuery}
+                        period={formatPeriodLabel(billingPeriod)}
+                        currency={workspace.agency.currency}
+                        latestPayment={latestPayment}
+                        onOpenUnit={setDrawerTenantId}
+                        onRecordPayment={openQuickPaymentForTenant}
+                        onReceipt={setReceiptPayment}
+                      />
+                    </div>
                   </>
                 )}
 
@@ -3447,7 +2355,7 @@ export function AmbuaDashboard({
                       <PaymentCards
                         payments={filteredPayments}
                         onReceipt={setReceiptPayment}
-                        onSplit={canManageLedger ? setEditPayment : undefined}
+                        onSplit={canManageLedger ? (payment) => openEditPayment(payment) : undefined}
                         onVoid={canManageLedger ? setVoidTarget : undefined}
                       />
                       <div className="hidden overflow-x-auto md:block">
@@ -3568,7 +2476,7 @@ export function AmbuaDashboard({
                                         <>
                                           <button
                                             type="button"
-                                            onClick={() => setEditPayment(pay)}
+                                            onClick={() => openEditPayment(pay)}
                                             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 whitespace-nowrap transition hover:bg-slate-100"
                                           >
                                             <Pencil className="h-3.5 w-3.5" />
@@ -4415,33 +3323,29 @@ export function AmbuaDashboard({
         </div>
 
         {viewRole === "admin" && (
-          <MobileNav
-            active={activeTab}
-            groups={visibleSections}
-            onSelect={(id) => setActiveTab(id as ActiveTab)}
-            onRecordPayment={() => {
-              setPaymentTargetTenantId(undefined);
-              setPaymentModalOpen(true);
-            }}
-          >
-            <div className="mt-4 grid grid-cols-2 gap-2 border-t border-hairline pt-4">
-              {(["caretaker", "landlord", "tenant"] as const).map((role) => (
+          <MobileNav active={activeTab} groups={navSections} onSelect={selectNav} onRecordPayment={openRecordPayment}>
+            {(close) => (
+              <div className="mt-4 grid grid-cols-2 gap-2 border-t border-hairline pt-4">
                 <button
-                  key={role}
                   type="button"
-                  onClick={() => setViewRole(role)}
-                  className="min-h-12 rounded-lg border border-hairline px-3 text-left text-sm font-semibold text-slate-800 capitalize"
+                  onClick={() => {
+                    close();
+                    setNotificationsOpen(true);
+                  }}
+                  className="flex min-h-12 items-center justify-between rounded-lg border border-hairline px-3 text-left text-sm font-semibold text-slate-800"
                 >
-                  {role} view
+                  Notifications
+                  {unreadNotifCount > 0 ? <span className="num text-xs font-bold">{unreadNotifCount}</span> : null}
                 </button>
-              ))}
-              <a
-                href="/settings/account"
-                className="inline-flex min-h-12 items-center rounded-lg border border-hairline px-3 text-sm font-semibold text-slate-800"
-              >
-                My account
-              </a>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => void signOut()}
+                  className="min-h-12 rounded-lg border border-hairline px-3 text-left text-sm font-semibold text-rose-700"
+                >
+                  Sign out
+                </button>
+              </div>
+            )}
           </MobileNav>
         )}
       </div>
@@ -4465,6 +3369,7 @@ export function AmbuaDashboard({
           payments={workspace.payments.filter((p) => p.tenantId === drawerTenant.id)}
           voidedPayments={workspace.voidedPayments.filter((p) => p.tenantId === drawerTenant.id)}
           inspection={workspace.inspections.find((i) => i.tenantId === drawerTenant.id) ?? null}
+          agreement={workspace.agreements.find((a) => a.tenantId === drawerTenant.id) ?? null}
           period={billingPeriod}
           canManage={canManageLedger}
           sendingLink={sendingLinkId === drawerTenant.id}
@@ -4487,8 +3392,14 @@ export function AmbuaDashboard({
           onMoveOut={() => startMoveOut(drawerTenant)}
           onLockout={() => void handleToggleLockout(drawerTenant)}
           onReceipt={setReceiptPayment}
-          onSplit={setEditPayment}
+          onSplit={(payment) => openEditPayment(payment)}
+          onReassign={(payment) => openEditPayment(payment, "reassign")}
           onVoid={setVoidTarget}
+          onOpenAgreement={setPrintAgreementTargetId}
+          onShowAgreements={() => {
+            setDrawerTenantId("");
+            selectNav("agreements");
+          }}
           onSendLink={() => void handleResendPortalLink(drawerTenant)}
           onManageLinks={() => {
             setDrawerTenantId("");
@@ -4496,6 +3407,33 @@ export function AmbuaDashboard({
           }}
         />
       )}
+
+      {notificationsOpen ? (
+        <LedgerDialog title="Notifications" onClose={closeNotifications}>
+          {unreadNotifCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => void handleMarkNotificationsRead()}
+              className="tap-target text-sm font-semibold text-forest underline-offset-2 hover:underline"
+            >
+              Mark {unreadNotifCount} as read
+            </button>
+          ) : null}
+          {roleNotifications.length === 0 ? (
+            <p className="text-sm text-slate-600">Nothing new.</p>
+          ) : (
+            <ul className="divide-y divide-hairline">
+              {roleNotifications.slice(0, 20).map((n) => (
+                <li key={n.id} className="py-3 text-sm">
+                  <p className={n.isRead ? "text-slate-700" : "font-semibold text-slate-900"}>{n.title}</p>
+                  <p className="mt-0.5 text-slate-600">{n.message}</p>
+                  <p className="mt-0.5 text-xs text-slate-500">{formatShortDate(n.createdAt)}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </LedgerDialog>
+      ) : null}
 
       <ReceiptModal
         open={Boolean(receiptPayment)}
@@ -4515,6 +3453,8 @@ export function AmbuaDashboard({
           key={editPayment.id}
           payment={editPayment}
           payments={workspace.payments}
+          tenants={workspace.tenants}
+          initialTab={editPaymentTab}
           onClose={() => setEditPayment(null)}
           onSaved={handleLedgerChanged}
         />
@@ -4567,6 +3507,7 @@ export function AmbuaDashboard({
         tenants={workspace.tenants}
         onOpenPhotos={openUnitPhotos}
         defaultPlotId={selectedPlotId}
+        defaultVacant={tenantModalVacant}
         onSave={handleSaveTenant}
       />
 
@@ -4678,7 +3619,7 @@ export function AmbuaDashboard({
       {/* Toast Stack */}
       <div
         aria-live="polite"
-        className="no-print fixed right-4 bottom-36 z-[60] flex flex-col gap-2 lg:bottom-5"
+        className="no-print fixed right-4 bottom-36 z-[60] flex flex-col gap-2 md:bottom-5"
       >
         {toasts.map((toast) => (
           <div

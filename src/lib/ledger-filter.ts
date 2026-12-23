@@ -2,16 +2,25 @@
 import type { TenantLedgerItem } from "./types";
 import { isLiveUnitStatus, unitKey } from "./unit-key";
 
-export type LedgerFilter = "all" | "paid" | "due_soon" | "arrears" | "credit" | "vacant" | "locked";
+export type LedgerFilter =
+  | "all"
+  | "paid"
+  | "due_soon"
+  | "arrears"
+  | "credit"
+  | "vacant"
+  | "locked"
+  | "link_unsent";
 
 export const LEDGER_FILTERS: Array<{ id: LedgerFilter; label: string }> = [
-  { id: "all", label: "All Units" },
+  { id: "all", label: "All" },
   { id: "paid", label: "Paid" },
-  { id: "due_soon", label: "Due soon" },
   { id: "arrears", label: "Arrears" },
+  { id: "due_soon", label: "Due soon" },
   { id: "credit", label: "Credit" },
   { id: "vacant", label: "Vacant" },
   { id: "locked", label: "Locked Out" },
+  { id: "link_unsent", label: "Link Not Sent" },
 ];
 
 const occupied = (row: TenantLedgerItem) => row.status === "active" || row.status === "notice";
@@ -32,6 +41,8 @@ export function matchesFilter(row: TenantLedgerItem, filter: LedgerFilter): bool
       return !occupied(row);
     case "locked":
       return occupied(row) && row.lockoutActive;
+    case "link_unsent":
+      return occupied(row) && row.portalLinkStatus !== "sent";
   }
 }
 
@@ -54,6 +65,8 @@ export function currentUnits(rows: TenantLedgerItem[]): TenantLedgerItem[] {
 export interface LedgerKpis {
   expected: number;
   collected: number;
+  /** The part of `collected` that tenants paid straight to landlords. */
+  collectedDirect: number;
   /** Unpaid rent past its due date and grace days. */
   arrears: number;
   overdueUnits: number;
@@ -61,6 +74,7 @@ export interface LedgerKpis {
   dueSoon: number;
   /** Deposits the agency holds; on direct plots the landlord holds them. */
   depositsHeld: number;
+  depositsWithLandlords: number;
   occupied: number;
   /** Units on the plot record without a tenant, listed on the ledger or not. */
   vacant: number;
@@ -80,21 +94,21 @@ export function ledgerKpis(
     0
   );
   const overdue = tenants.filter((row) => matchesFilter(row, "arrears"));
+  const direct = (row: TenantLedgerItem) => row.collectionMode === "direct_to_landlord";
   const sum = (list: TenantLedgerItem[], value: (row: TenantLedgerItem) => number) =>
     list.reduce((total, row) => total + value(row), 0);
   return {
     expected: sum(tenants, (row) => row.expectedForPeriod),
     collected: sum(allRows, (row) => row.paidForPeriod),
+    collectedDirect: sum(allRows.filter(direct), (row) => row.paidForPeriod),
     arrears: sum(overdue, (row) => row.balanceForPeriod),
     overdueUnits: overdue.length,
     dueSoon: sum(
       tenants.filter((row) => row.paymentStatus === "due_soon"),
       (row) => row.balanceForPeriod
     ),
-    depositsHeld: sum(
-      tenants.filter((row) => row.collectionMode !== "direct_to_landlord"),
-      (row) => row.depositOnFile
-    ),
+    depositsHeld: sum(tenants.filter((row) => !direct(row)), (row) => row.depositOnFile),
+    depositsWithLandlords: sum(tenants.filter(direct), (row) => row.depositOnFile),
     occupied: tenants.length,
     vacant: rows.length - tenants.length + unlistedVacant,
     unlistedVacant,

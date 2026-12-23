@@ -24,6 +24,7 @@ Useful scripts:
 | `npm start` | Serve the production build |
 | `npm run typecheck` | `tsc --noEmit` (must stay clean) |
 | `npm run lint` | ESLint |
+| `npm run test:sms` | M-Pesa SMS parser and payer matching (no database needed) |
 
 ## Signing in
 
@@ -799,21 +800,20 @@ use named utilities instead of hard-coded hex values.
 
 | Token | Value | Used for |
 | --- | --- | --- |
-| `forest` | `#143628` | sidebar, primary CTA, statement headers |
-| `accent` | `#1E6B4B` | active nav pill, hover state of the primary CTA |
-| `canvas` | `#F7F6F2` | page background |
+| `forest` | `#0F3D2E` | sidebar, dialog buttons, statement headers |
+| `accent` | `#14532D` | hover state of forest buttons, focus rings |
+| `canvas` | `#F8FAFC` | page background |
 | `card` | `#FFFFFF` | cards and sheets |
-| `group` | `#F1EFEA` | group/table headers, inert chips |
-| `hairline` / `hairline-strong` | `#E5E2DC` / `#D6D2C9` | borders and rules |
+| `group` | `#F1F5F9` | group/table headers, inert chips |
+| `hairline` / `hairline-strong` | `#E2E8F0` / `#CBD5E1` | borders and rules |
 | `collected` | `#047857` | paid / collected amounts |
-| `arrears` | `#B45309` | arrears, partial payments, "unpaid" states |
-| `gold` | `#9A6B1E` | management commission, collection-rate rail |
+| `arrears` | `#BE123C` | arrears, partial payments, "unpaid" states |
+| `gold` | `#B45309` | management commission, collection-rate rail |
 
 Utilities: `.num` (tabular figures for KES amounts, percentages, unit counts,
 phone numbers and M-Pesa codes), `.tap-target` (44px minimum hit area on the
-mobile portals), `.nav-section-label` (sidebar group captions),
-`.ledger-group-row` (sticky ledger group tint), `.no-print`, `.printable-sheet`,
-`.thermal-receipt`.
+mobile portals), `.nav-section-label` (sidebar group captions), `.no-print`,
+`.printable-sheet`, `.thermal-receipt`.
 
 **Plot names are display-only title-cased.** `formatPlotName()` /
 `toDisplayTitleCase()` in `src/lib/format.ts` turn `BENOM CHINESE`,
@@ -824,16 +824,41 @@ never modified — it still drives ids, search, M-Pesa matching and exports.
 
 ### Console layout
 
-- One primary CTA in the top bar — **+ Record Payment**. Plot, tenant, vacant
-  unit and M-Pesa paste live in the compact **+ Quick Add** menu.
-- Admin / Caretaker / Landlord / Tenant are a single segmented pill switcher.
-- Sidebar navigation is grouped: *Operations*, *Payments & Arrears*,
-  *Notices & Field*, *Agency & System*.
-- KPI cards carry a 4px semantic top border; plot filter cards carry a 4px
-  collection rail along the bottom edge.
-- Ledger rows: tinted plot group headers, taller rows, `+ Add phone` inline
-  trigger for missing numbers, and `Pay` only on unpaid/partial units — paid
-  units offer a secondary `Receipt` action instead.
+- **Sidebar** (`DashboardSidebar.tsx`, 768px and wider): *Core*, *Tenancy*,
+  *Documents* and *Settings*, each collapsible, with less used screens behind
+  "more". It folds from 240px to a 64px icon rail; the choice is kept in
+  `localStorage`. An amber dot or count means something is waiting for staff.
+- **Phones** (`MobileNav.tsx`): Ledger, Payments, Tenants, Inspect and More, plus
+  a floating **+ Record Payment**.
+- **Top bar** (`DashboardTopBar.tsx`): month, sync dot, *View Mode* (role
+  previews, portal pages, sign out), *Quick Add* and **+ Record Payment**.
+- **Four KPI cards** (`KpiStrip.tsx`): rent collected (split into landlord direct
+  and agency collected), active arrears, deposits in trust, occupancy with
+  commission. Deposits are never added to rent. Each card opens its detail.
+- **Ledger** (`LedgerBoard.tsx`): the search and filter bar stays in view, and
+  each plot is one collapsible card. Clicking a unit opens `UnitDrawer.tsx`:
+  Overview, Payments, Water, Agreement & photos.
+
+### Moving a payment to the right unit
+
+*Edit payment > Reassign plot / unit*, for owners and office managers only, calls
+`POST /api/payments/[id]/reassign` with `fromTenantId`, `toTenantId`, a `reason`
+(5 to 300 characters), and optionally `notifyOriginal` and `sendReceipt`.
+
+- The row and its M-Pesa code stay, so nothing is voided. Split lines on the
+  wrong unit move together.
+- Balances, credits, arrears and payouts follow at once, and draft landlord
+  statements are refreshed. An approved or paid statement keeps its figures and
+  the reply carries a warning instead.
+- Links to the old receipt stop working, and the move is audited as
+  `payment_reassigned`.
+
+### Matching a pasted SMS to a unit
+
+`src/lib/payer-match.ts` compares the payer with saved payer aliases, tenant
+phones, unit references and names. **Record Payment** selects the unit itself only
+when an alias, phone or reference points to exactly one unit. A name match is only
+offered as a suggestion, because names repeat.
 
 ### Printing
 

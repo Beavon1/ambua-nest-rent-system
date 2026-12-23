@@ -1,5 +1,6 @@
 import { hashRawMessage } from "./mpesa";
 import { getTodayISO, normalizeMpesaCode } from "./format";
+import { parseSmsAmount, parseSmsDate } from "./mpesa-parse";
 
 export interface ParsedBankMessage {
   bankName: string;
@@ -45,13 +46,7 @@ export function parseBankMessage(rawMessage: string): ParsedBankMessage {
   }
 
   // Extract Amount
-  let extractedAmount = 0;
-  const amtMatch = text.match(
-    /(?:KES|Kshs?|Shs?)\.?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i
-  );
-  if (amtMatch) {
-    extractedAmount = Number(amtMatch[1].replace(/,/g, "")) || 0;
-  }
+  const extractedAmount = parseSmsAmount(text);
 
   // Extract Reference / M-Pesa Code
   let extractedRef = "";
@@ -69,22 +64,7 @@ export function parseBankMessage(rawMessage: string): ParsedBankMessage {
   }
 
   // Extract Date
-  let extractedDate = getTodayISO();
-  const isoMatch = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
-  if (isoMatch) {
-    extractedDate = isoMatch[1];
-  } else {
-    const dmyMatch = text.match(/\b(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})\b/);
-    if (dmyMatch) {
-      const day = dmyMatch[1].padStart(2, "0");
-      const month = dmyMatch[2].padStart(2, "0");
-      const year =
-        dmyMatch[3].length === 2 ? `20${dmyMatch[3]}` : dmyMatch[3];
-      if (Number(month) >= 1 && Number(month) <= 12 && Number(day) <= 31) {
-        extractedDate = `${year}-${month}-${day}`;
-      }
-    }
-  }
+  const extractedDate = parseSmsDate(text) || getTodayISO();
 
   // Extract Sender / Narration
   let extractedSender = "";

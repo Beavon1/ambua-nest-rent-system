@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { X, Smartphone, CheckCircle2, CloudOff, AlertCircle, ClipboardPaste } from "lucide-react";
 import type { TenantLedgerItem } from "@/lib/types";
 import { formatKES, getTodayISO, normalizeMpesaCode } from "@/lib/format";
 import { kenyaDateTimeToIso, parseMpesaSms } from "@/lib/mpesa-parse";
+import { suggestPayers, type MatchAlias } from "@/lib/payer-match";
 
 /** Transaction details that travel with the payment when an SMS was pasted. */
 interface SmsTransactionFields {
@@ -63,19 +64,13 @@ function RecordPaymentModalInner({
 }: RecordPaymentModalProps) {
   const activeTenants = tenants.filter((t) => t.status !== "vacated");
   const selectableTenants = activeTenants.length > 0 ? activeTenants : tenants;
+  const plotNames = [...new Set(selectableTenants.map((t) => t.plotName))];
 
-  const initialTenantId = defaultTenantId || selectableTenants[0]?.id || "";
-  const initialMatch = selectableTenants.find((t) => t.id === initialTenantId);
-  const initialSuggested = initialMatch
-    ? initialMatch.balanceForPeriod > 0
-      ? initialMatch.balanceForPeriod
-      : initialMatch.monthlyRent
-    : 0;
-
-  const [tenantId, setTenantId] = useState(initialTenantId);
-  const [amount, setAmount] = useState(
-    initialSuggested > 0 ? String(initialSuggested) : ""
-  );
+  /** The unit the user chose, or opened this form from. Empty until then. */
+  const [pickedTenantId, setPickedTenantId] = useState(defaultTenantId ?? "");
+  /** What the user typed; null while the amount follows the message or the balance. */
+  const [typedAmount, setTypedAmount] = useState<string | null>(null);
+  const [aliases, setAliases] = useState<MatchAlias[]>([]);
   const [mpesaCode, setMpesaCode] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<
     "M-Pesa" | "Bank Transfer" | "Cash" | "Cheque"
@@ -91,11 +86,45 @@ function RecordPaymentModalInner({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    let live = true;
+    // Matching still works on phones, unit references and names without these.
+    fetch("/api/mpesa/aliases", { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: { aliases?: MatchAlias[] } | null) => {
+        if (live && data?.aliases) setAliases(data.aliases);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const parsedSms = useMemo(() => (smsText.trim() ? parseMpesaSms(smsText) : null), [smsText]);
+  const suggestions = useMemo(
+    () => (parsedSms ? suggestPayers(parsedSms, tenants, aliases) : []),
+    [parsedSms, tenants, aliases]
+  );
+  const certain = suggestions.find((item) => item.confidence === "high");
+  const tenantId = pickedTenantId || certain?.tenantId || "";
   const selectedTenant = selectableTenants.find((t) => t.id === tenantId);
+  const matched = suggestions.find((item) => item.tenantId === tenantId);
+  const offers = matched
+    ? []
+    : suggestions.flatMap((item) => {
+        const tenant = selectableTenants.find((t) => t.id === item.tenantId);
+        return tenant ? [{ ...item, tenant }] : [];
+      });
+
+  const parsedAmount = parsedSms?.amount ?? 0;
+  const rentDue = selectedTenant ? Math.max(0, selectedTenant.balanceForPeriod) : 0;
+  const usualAmount = selectedTenant ? rentDue || selectedTenant.monthlyRent : 0;
+  const amount = typedAmount ?? (parsedAmount > 0 ? String(parsedAmount) : usualAmount > 0 ? String(usualAmount) : "");
 
   /** Parses a pasted M-Pesa SMS and prefills every field it can read. */
   const handleSmsChange = (value: string) => {
     setSmsText(value);
+    setTypedAmount(null);
     if (!value.trim()) {
       setSmsNotice(null);
       return;
@@ -107,7 +136,6 @@ function RecordPaymentModalInner({
       found.push("code");
     }
     if (parsed.amount > 0) {
-      setAmount(String(parsed.amount));
       found.push("amount");
     }
     if (parsed.paymentDate) {
@@ -140,22 +168,12 @@ function RecordPaymentModalInner({
     };
   };
 
-  const handleTenantChange = (nextId: string) => {
-    setTenantId(nextId);
-    const match = selectableTenants.find((t) => t.id === nextId);
-    if (match) {
-      const suggested =
-        match.balanceForPeriod > 0 ? match.balanceForPeriod : match.monthlyRent;
-      setAmount(suggested > 0 ? String(suggested) : "");
-    }
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
     if (!selectedTenant) {
-      setError("Please select a tenant.");
+      setError("Choose the unit this payment is for.");
       return;
     }
 
@@ -280,6 +298,9 @@ function RecordPaymentModalInner({
             {smsNotice && (
               <p className="mt-1.5 text-[11px] text-emerald-900">{smsNotice}</p>
             )}
+            {parsedSms && suggestions.length === 0 && !tenantId ? (
+              <p className="mt-1.5 text-xs text-slate-700">No tenant matches this payer. Choose the unit below.</p>
+            ) : null}
             {(payerName || payerPhone) && smsText.trim() && (
               <p className="mt-1 text-[11px] text-slate-600">
                 Payer: <strong>{payerName || "—"}</strong>
@@ -288,6 +309,33 @@ function RecordPaymentModalInner({
             )}
           </div>
 
+          {offers.length > 0 ? (
+            <div className="rounded-xl border border-sky-200 bg-sky-50 p-3">
+              <p className="text-sm font-semibold text-sky-950">
+                {offers.length === 1 ? "Suggested match" : "Suggested matches"}
+              </p>
+              <ul className="mt-1 divide-y divide-sky-200">
+                {offers.map(({ tenant, reason }) => (
+                  <li key={tenant.id} className="flex items-center justify-between gap-3 py-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900">
+                        {tenant.plotName}, Unit {tenant.unitNumber}: {tenant.fullName}
+                      </p>
+                      <p className="text-xs text-slate-700">{reason}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPickedTenantId(tenant.id)}
+                      className="tap-target shrink-0 rounded-lg bg-sky-800 px-3 text-sm font-semibold text-white hover:bg-sky-900"
+                    >
+                      Use this
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
           {/* Tenant selector */}
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-700">
@@ -295,17 +343,30 @@ function RecordPaymentModalInner({
             </label>
             <select
               value={tenantId}
-              onChange={(e) => handleTenantChange(e.target.value)}
+              onChange={(e) => setPickedTenantId(e.target.value)}
+              aria-label="Tenant and unit"
               className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
               required
             >
-              {selectableTenants.map((t) => (
-                <option key={t.id} value={t.id}>
-                  [{t.plotName}] {t.unitNumber} — {t.fullName} (Rent:{" "}
-                  {formatKES(t.monthlyRent)})
-                </option>
+              <option value="">Choose a unit</option>
+              {plotNames.map((plotName) => (
+                <optgroup key={plotName} label={plotName}>
+                  {selectableTenants
+                    .filter((t) => t.plotName === plotName)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.unitNumber}, {t.fullName} (rent {formatKES(t.monthlyRent)})
+                      </option>
+                    ))}
+                </optgroup>
               ))}
             </select>
+            {matched ? (
+              <p className="mt-2 flex items-start gap-1.5 text-xs text-emerald-900">
+                <CheckCircle2 className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
+                {matched.reason}.
+              </p>
+            ) : null}
             {selectedTenant && (
               <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs">
                 <span className="text-slate-500">Expected:</span>
@@ -343,24 +404,36 @@ function RecordPaymentModalInner({
                 min="1"
                 step="any"
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => setTypedAmount(e.target.value)}
                 placeholder="e.g. 8500"
                 className="font-numeric w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
                 required
               />
-              {selectedTenant && selectedTenant.balanceForPeriod > 0 && (
-                <div className="mt-1.5 flex gap-1.5">
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {parsedAmount > 0 && selectedTenant && parsedAmount !== rentDue ? (
+                  <span className="num rounded-md bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-900 ring-1 ring-amber-200 ring-inset">
+                    Parsed {formatKES(parsedAmount)} from SMS
+                  </span>
+                ) : null}
+                {parsedAmount > 0 && Number(amount) !== parsedAmount ? (
                   <button
                     type="button"
-                    onClick={() =>
-                      setAmount(String(selectedTenant.balanceForPeriod))
-                    }
-                    className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                    onClick={() => setTypedAmount(null)}
+                    className="rounded-md bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                   >
-                    Fill Balance ({formatKES(selectedTenant.balanceForPeriod)})
+                    Use {formatKES(parsedAmount)}
                   </button>
-                </div>
-              )}
+                ) : null}
+                {rentDue > 0 && Number(amount) !== rentDue ? (
+                  <button
+                    type="button"
+                    onClick={() => setTypedAmount(String(rentDue))}
+                    className="rounded-md bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    Use balance {formatKES(rentDue)}
+                  </button>
+                ) : null}
+              </div>
             </div>
 
             <div>

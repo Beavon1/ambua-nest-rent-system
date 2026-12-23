@@ -1,3 +1,4 @@
+import { formatShortDate } from "@/lib/format";
 import React from "react";
 import Link from "next/link";
 import { CheckCircle2, ShieldAlert } from "lucide-react";
@@ -53,7 +54,7 @@ export default async function VerifyReceiptPage({
     ["Channel", receipt.paymentMethod],
     ["M-Pesa code", receipt.mpesaCode || "—"],
     ["Billing period", receipt.billingPeriodLabel || "—"],
-    ["Payment date", formatEAT(receipt.paymentDate)],
+    ["Payment date", formatShortDate(receipt.paymentDate)],
     ["Recorded", receipt.recordedAt],
     ["Stage", receipt.stageLabel],
     ["Verification code", receipt.verificationCode || "—"],

@@ -1,3 +1,4 @@
+import { formatShortDate } from "@/lib/format";
 import React from "react";
 import Link from "next/link";
 import { rentCredit } from "@/lib/payment-allocation";
@@ -249,7 +250,7 @@ export default async function A4ReceiptPage({
             ["M-Pesa code", row.payment.mpesaCode || "—"],
             ["Amount paid", formatKES(amount)],
             ["Billing period", row.payment.billingPeriod ? formatPeriodLabel(row.payment.billingPeriod) : "—"],
-            ["Payment date", formatEAT(row.payment.paymentDate)],
+            ["Payment date", formatShortDate(row.payment.paymentDate)],
             ["System entry", formatEAT(row.payment.createdAt)],
           ].map(([label, value]) => (
             <div key={label} className="flex justify-between gap-2 border-b border-dotted border-slate-300 pb-1">
@@ -375,7 +376,7 @@ export default async function A4ReceiptPage({
                   {showApprovalStamp && stampIsVisible(receiptStamp) && (
                     <DigitalStamp
                       stamp={receiptStamp}
-                      dateText={formatEAT(row.payment.paymentDate)}
+                      dateText={formatShortDate(row.payment.paymentDate)}
                       size={96}
                     />
                   )}

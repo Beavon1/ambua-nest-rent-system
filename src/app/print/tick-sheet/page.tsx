@@ -1,3 +1,4 @@
+import { formatShortDate } from "@/lib/format";
 import React from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -171,7 +172,7 @@ export default async function TickSheetPage({
                 <td className="border border-slate-300 px-1.5 py-1 text-right font-bold">
                   {formatKES(Number(row.payment.amount) || 0)}
                 </td>
-                <td className="border border-slate-300 px-1.5 py-1">{formatEAT(row.payment.paymentDate)}</td>
+                <td className="border border-slate-300 px-1.5 py-1">{formatShortDate(row.payment.paymentDate)}</td>
                 <td className="border border-slate-300 px-1.5 py-1">{formatEAT(row.payment.createdAt)}</td>
                 <td className="border border-slate-300 px-1.5 py-1">
                   {row.payment.approvalStage.replace("_", " ")}

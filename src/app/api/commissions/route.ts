@@ -81,18 +81,20 @@ const proofSchema = z.object({
     .string()
     .trim()
     .regex(/^\d{4}-\d{2}$/, "Use the YYYY-MM billing period"),
-  rawMessage: z.string().trim().min(10, "Paste the proof message").max(2000),
+  rawMessage: z.string().trim().min(10, "Paste the proof message").max(4000),
   overrideCode: z.string().trim().max(20).optional().default(""),
   overrideAmount: z.coerce.number().min(0).max(10_000_000).optional().default(0),
   overrideMessageAt: z.string().trim().max(30).optional().default(""),
 });
 
 /**
- * POST /api/commissions — paste the landlord's commission/remittance proof.
+ * POST /api/commissions — paste the landlord's commission payment message.
  *
- * Stores the proof text verbatim, counter-stamps the remittance
- * (COMMISSION PAID — VERIFIED BY AMBUA NEST REALTY) and writes the immutable
- * audit entry. Admin-only: commission figures are never edited from a portal.
+ * Records a COMMISSION_RECEIVED entry against the month's COMMISSION_DUE and
+ * stores the message verbatim. The month is marked settled only when the
+ * matched receipts cover the amount due. Part payments and overpayments are
+ * flagged for review. Replays are refused and written to the audit trail.
+ * Admin-only: commission figures are never edited from a portal.
  */
 export async function POST(request: NextRequest) {
   return withDatabaseReady(async () => {
@@ -143,16 +145,24 @@ export async function POST(request: NextRequest) {
     });
 
     if (!result.ok) {
-      const status = result.code === "PLOT_NOT_FOUND" ? 404 : 409;
+      const status =
+        result.code === "PLOT_NOT_FOUND"
+          ? 404
+          : result.code === "INVALID_PROOF"
+            ? 422
+            : 409;
       return Response.json({ error: result.error, code: result.code }, { status });
     }
 
+    const message =
+      result.balanceStatus === "SETTLED"
+        ? `Proof ${result.mpesaCode} recorded — commission settled in full.`
+        : result.balanceStatus === "OVERPAID"
+          ? `Proof ${result.mpesaCode} recorded — more than the amount due, flagged for review.`
+          : `Proof ${result.mpesaCode} recorded — part payment, balance still due.`;
+
     return Response.json(
-      {
-        ...result,
-        ok: true,
-        message: `Proof ${result.mpesaCode} verified — statement stamped.`,
-      },
+      { ...result, ok: true, message },
       { status: 201 }
     );
   });

@@ -3648,10 +3648,10 @@ $$ LANGUAGE plpgsql`,
     ];
     for (const statement of platformBillingHardeningDdl) await client.query(statement);
 
-    // Migration 0018 — remaining security controls: global CheckoutRequestID /
+// Migration 0018 — remaining security controls: global CheckoutRequestID /
     // MerchantRequestID uniqueness, hashed-phone C2B fallback, append-only
     // audit identity, refresh-token rotation columns and canonical branding.
-    // Mirrors drizzle/0018_platform_billing_security.sql exactly.
+    // Mirrors drizzle/0018_platform_billing_security.sql.
     const platformBillingSecurityDdl: string[] = [
       `CREATE UNIQUE INDEX IF NOT EXISTS "uq_payment_intents_checkout_global" ON "payment_intents"("checkout_request_id") WHERE "checkout_request_id" <> ''`,
       `CREATE UNIQUE INDEX IF NOT EXISTS "uq_payment_intents_merchant_global" ON "payment_intents"("merchant_request_id") WHERE "merchant_request_id" <> ''`,
@@ -3704,6 +3704,23 @@ $$ LANGUAGE plpgsql`,
       `UPDATE "agencies" SET "receipt_thank_you_note" = REPLACE("receipt_thank_you_note", ' (Eldoret House Finder)', '') WHERE "receipt_thank_you_note" ILIKE '%Eldoret House Finder%'`,
     ];
     for (const statement of platformBillingSecurityDdl) await client.query(statement);
+
+    // Migration 0019 (renumbered from branch's 0018) — commission receipts
+    // (COMMISSION_RECEIVED) with match status, review flags, landlord/property
+    // hints and replay hash. Mirrors drizzle/0019_commission_receipts.sql.
+    const commissionReceiptsDdl: string[] = [
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS entry_type TEXT NOT NULL DEFAULT 'COMMISSION_RECEIVED'`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS match_status TEXT NOT NULL DEFAULT 'matched'`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS needs_review BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS review_reason TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS due_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS landlord_hint TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS property_hint TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS message_hash TEXT NOT NULL DEFAULT ''`,
+      `CREATE INDEX IF NOT EXISTS idx_commission_proofs_plot_period ON commission_proofs(agency_id, plot_id, billing_period)`,
+      `CREATE INDEX IF NOT EXISTS idx_commission_proofs_hash ON commission_proofs(agency_id, message_hash)`,
+    ];
+    for (const statement of commissionReceiptsDdl) await client.query(statement);
 
     // Record which bootstrap build completed. Never fatal: the marker is a
     // diagnostic, not a functional dependency.

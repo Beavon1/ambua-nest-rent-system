@@ -1793,6 +1793,21 @@ export const commissionProofs = pgTable(
     stampLabel: text("stamp_label")
       .notNull()
       .default("COMMISSION PAID — VERIFIED BY AMBUA NEST REALTY"),
+    // ---- Ledger direction & receipt matching (migration 0018) --------------
+    /** `COMMISSION_RECEIVED`: money received into Till 9597373 against the month's COMMISSION_DUE. */
+    entryType: text("entry_type").notNull().default("COMMISSION_RECEIVED"),
+    /** `matched` (covers the balance) | `partial` (short) | `overpaid` (excess) | `duplicate`. */
+    matchStatus: text("match_status").notNull().default("matched"),
+    needsReview: boolean("needs_review").notNull().default(false),
+    reviewReason: text("review_reason").notNull().default(""),
+    /** COMMISSION_DUE snapshot (landlord's receivable) when this receipt was recorded. */
+    dueAmount: doublePrecision("due_amount").notNull().default(0),
+    /** Payer or greeting name from the message, never the agency's own Till holder. */
+    landlordHint: text("landlord_hint").notNull().default(""),
+    /** Account or unit typed in the message. */
+    propertyHint: text("property_hint").notNull().default(""),
+    /** SHA-256 of the normalised message, for replay detection. */
+    messageHash: text("message_hash").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -1801,6 +1816,8 @@ export const commissionProofs = pgTable(
     index("idx_commission_proofs_agency").on(table.agencyId),
     index("idx_commission_proofs_remittance").on(table.remittanceId),
     index("idx_commission_proofs_code").on(table.mpesaCode),
+    index("idx_commission_proofs_plot_period").on(table.agencyId, table.plotId, table.billingPeriod),
+    index("idx_commission_proofs_hash").on(table.agencyId, table.messageHash),
   ]
 );
 

@@ -20,6 +20,7 @@ import { and, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/db";
 import {
   agencies,
+  commissionProofs,
   landlordPayoutBatches,
   payments,
   plotExpenses,
@@ -33,6 +34,7 @@ import { dispatchWhatsApp } from "./whatsapp-dispatch";
 import { eatDateISO } from "./time-eat";
 import { roundMoney } from "./payment-allocation";
 import { depositsHeldForPlot } from "./deposits-held";
+import { commissionBalance, countableReceipts } from "./commission-balance";
 import {
   commissionLabel,
   commissionOn,
@@ -224,7 +226,7 @@ export async function buildSettlements(input: {
   ]);
   if (plotRows.length === 0 || !agency) return [];
   const ids = plotRows.map((plot) => plot.id);
-  const [paymentRows, expenseRows, batchRows, remittanceRows] = await Promise.all([
+  const [paymentRows, expenseRows, batchRows, remittanceRows, proofRows] = await Promise.all([
     db
       .select()
       .from(payments)
@@ -272,6 +274,18 @@ export async function buildSettlements(input: {
           eq(remittances.status, "remitted")
         )
       ),
+    // Commission receipts (COMMISSION_RECEIVED) for direct-to-landlord plots.
+    db
+      .select()
+      .from(commissionProofs)
+      .where(
+        and(
+          eq(commissionProofs.agencyId, agencyId),
+          inArray(commissionProofs.plotId, ids),
+          inArray(commissionProofs.billingPeriod, periods)
+        )
+      )
+      .orderBy(commissionProofs.createdAt),
   ]);
   const today = eatDateISO();
 
@@ -330,19 +344,38 @@ export async function buildSettlements(input: {
         : live;
 
       const amount = amountToSettle(payable);
-      const elsewhere = mine(remittanceRows).filter((row) =>
-        direct ? row.proofCode !== "" : row.proofCode === "" && row.netRemitted > 0
+      // Direct plots: the landlord owes the agency (COMMISSION_DUE). Money counts
+      // only from matched receipts and the payout screen, and the month closes
+      // only when those cover the amount. Agency plots keep the remittance rules.
+      const receipts = direct
+        ? countableReceipts(proofRows.filter((row) => row.plotId === plot.id && row.billingPeriod === billingPeriod), {
+            agencyId,
+            plotId: plot.id,
+            billingPeriod,
+          })
+        : [];
+      const balance = direct
+        ? commissionBalance({
+            due: amount,
+            receipts: [
+              ...(batch?.settledAmount ? [{ amount: batch.settledAmount }] : []),
+              ...receipts.map((row) => ({ amount: Number(row.amount) || 0 })),
+            ],
+          })
+        : null;
+      const elsewhere = mine(remittanceRows).filter(
+        (row) => row.proofCode === "" && row.netRemitted > 0
       );
-      // An older remittance record closes the month whatever its figure was;
-      // a commission proof counts for the amount in its message.
-      const settledElsewhere = direct
-        ? elsewhere.reduce((sum, row) => sum + row.proofAmount, 0)
-        : elsewhere.length > 0
-          ? amount
-          : 0;
-      const settledAmount = roundMoney((batch?.settledAmount ?? 0) + settledElsewhere);
-      const outstanding = Math.max(roundMoney(amount - settledAmount), 0);
-      const settled = batch?.status === "paid" || (elsewhere.length > 0 && outstanding === 0);
+      const settledElsewhere = !direct && elsewhere.length > 0 ? amount : 0;
+      const settledAmount = balance
+        ? balance.receivedAmount
+        : roundMoney((batch?.settledAmount ?? 0) + settledElsewhere);
+      const outstanding = balance
+        ? balance.outstanding
+        : Math.max(roundMoney(amount - settledAmount), 0);
+      const settled =
+        batch?.status === "paid" ||
+        (balance ? balance.settled : elsewhere.length > 0 && outstanding === 0);
       const window = settlementWindow(billingPeriod, terms);
       const windowStart = fixed?.payoutDueDate || window.start;
       const windowEnd = fixed ? fixed.settlementEndDate || windowStart : window.end;
@@ -360,11 +393,20 @@ export async function buildSettlements(input: {
         batch,
         payoutStatus: settled ? "paid" : (batch?.status ?? "draft"),
         payoutBatchId: batch?.id ?? "",
-        referenceCode: [batch?.referenceCode ?? "", ...elsewhere.map((row) => row.referenceCode)]
+        referenceCode: [
+          batch?.referenceCode ?? "",
+          ...elsewhere.map((row) => row.referenceCode),
+          ...receipts.map((row) => row.mpesaCode),
+        ]
           .filter(Boolean)
           .join(", "),
         settledDate: settled
-          ? (batch?.paidAt || (elsewhere.at(-1)?.remittanceDate ?? "")).slice(0, 10)
+          ? (
+              batch?.paidAt ||
+              receipts.at(-1)?.messageAt ||
+              elsewhere.at(-1)?.remittanceDate ||
+              ""
+            ).slice(0, 10)
           : "",
         approvedByName: fixed?.approvedByName ?? "",
         waterCollected: fixed ? fixed.waterCollected : roundMoney(water),

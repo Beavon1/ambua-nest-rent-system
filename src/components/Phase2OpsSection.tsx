@@ -20,6 +20,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { formatKESDecimal } from "@/lib/format";
+import { parseMpesaSms } from "@/lib/mpesa-parse";
 
 interface AlertRow {
   key: string;
@@ -45,6 +46,12 @@ interface LedgerRow {
   daysToDue: number;
   proofCode: string;
   stampLabel: string;
+  dueAmount?: number;
+  receivedAmount?: number;
+  outstandingAmount?: number;
+  balanceStatus?: "OPEN" | "PARTIAL" | "SETTLED" | "OVERPAID" | "NOTHING_DUE" | "";
+  needsReview?: boolean;
+  reviewReasons?: string[];
 }
 
 interface AgreementRow {
@@ -92,6 +99,17 @@ const field =
   "w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-[12px] text-slate-900 focus:border-emerald-600 focus:outline-none";
 const primary =
   "inline-flex items-center justify-center gap-1.5 rounded-xl bg-forest px-3 py-2 text-[12px] font-bold text-white shadow-sm hover:bg-forest-deep disabled:opacity-60";
+
+/** What the paste box will extract, shown live before anything is saved. */
+function proofPreview(raw: string) {
+  const parsed = parseMpesaSms(raw);
+  return {
+    code: parsed.mpesaCode,
+    amount: parsed.amount,
+    landlordHint: parsed.senderName || parsed.greetingName,
+    propertyHint: parsed.accountReference,
+  };
+}
 
 /**
  * Phase-2 operations console: health banner, commission ledger with proof
@@ -242,7 +260,11 @@ export function Phase2OpsSection({
         onToast("error", data?.error || "Could not verify the proof.");
         return;
       }
-      onToast("success", data?.message || "Proof verified and stamped.");
+      onToast("success", data?.message || "Proof recorded.");
+      const recorded = data as { needsReview?: boolean; reviewReasons?: string[] } | null;
+      if (recorded?.needsReview) {
+        onToast("info", `Flagged for review: ${(recorded.reviewReasons ?? []).join(" ")}`);
+      }
       setProofText("");
       await loadLedger();
     } finally {
@@ -546,6 +568,24 @@ export function Phase2OpsSection({
                     >
                       {row.status}
                     </span>
+                    {row.balanceStatus === "PARTIAL" && (
+                      <span className="ml-1 rounded-full bg-sky-50 px-1.5 py-0.5 text-[9px] font-black text-sky-800 ring-1 ring-sky-200">
+                        PART-PAID
+                      </span>
+                    )}
+                    {row.needsReview && (
+                      <span
+                        title={(row.reviewReasons ?? []).join(" ")}
+                        className="ml-1 rounded-full bg-rose-50 px-1.5 py-0.5 text-[9px] font-black text-rose-800 ring-1 ring-rose-200"
+                      >
+                        REVIEW
+                      </span>
+                    )}
+                    {!!row.outstandingAmount && row.outstandingAmount > 0 && (
+                      <p className="mt-0.5 text-[10px] text-slate-500">
+                        Balance {formatKESDecimal(row.outstandingAmount)}
+                      </p>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -590,6 +630,21 @@ export function Phase2OpsSection({
               onChange={(e) => setProofText(e.target.value)}
               placeholder="SJK29L1P0M Confirmed. Ksh 12,000.00 received from BENEDICT NYATANGI…"
             />
+            {proofText.trim().length > 0 && (
+              <p className="mt-0.5 text-[10.5px] text-slate-500">
+                {(() => {
+                  const preview = proofPreview(proofText);
+                  return (
+                    <>
+                      Code <b>{preview.code || "—"}</b> · Amount <b>{preview.amount ? formatKESDecimal(preview.amount) : "—"}</b>
+                      {preview.landlordHint && <> · Payer <b>{preview.landlordHint}</b></>}
+                      {preview.propertyHint && <> · Account <b>{preview.propertyHint}</b></>}
+                      {" "}· The full message is stored as pasted.
+                    </>
+                  );
+                })()}
+              </p>
+            )}
           </div>
           <div className="flex items-end">
             <button type="button" className={primary} disabled={proofBusy || proofText.trim().length < 10} onClick={() => void submitProof()}>

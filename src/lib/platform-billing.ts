@@ -32,20 +32,26 @@
  */
 import crypto from "crypto";
 import type { NextRequest } from "next/server";
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
+import { withDatabaseReady } from "@/db/bootstrap";
 import {
   agencies,
+  agencyEntitlements,
+  agencyFeatureUsage,
   agencyInvoices,
+  billingReminders,
   mpesaCallbacks,
   mpesaTransactions,
   paymentIntents,
+  reconciliationAuditLog,
   type AgencyInvoiceRow,
   type MpesaTransactionRow,
   type PaymentIntentRow,
+  type ReconciliationAuditLogRow,
 } from "@/db/schema";
 import { writeAuditLog } from "./audit";
-import { formatKES } from "./format";
+import { buildSmsLink, formatKES } from "./format";
 import {
   darajaAccessToken,
   darajaTimestamp,
@@ -53,8 +59,7 @@ import {
   stkPassword,
 } from "./mpesa-stk";
 import { normalizeKenyanPhone, samePhone, toWhatsAppMsisdn } from "./phone";
-import { clientIpFromRequest } from "./rate-limit";
-import { sha256 } from "./session";
+import { dispatchWhatsApp } from "./whatsapp-dispatch";
 import {
   INTENT_EXPIRY_MS,
   PLAN_MONTHLY_PRICE_KES,
@@ -66,14 +71,38 @@ import {
   generateInvoiceReference,
   generatePaymentReference,
   generateReceiptNumber,
-  ipMatchesAllowlist,
   normalizeReceiptNumber,
   normalizeReference,
   roundMoney,
-  timingSafeStringEqual,
   type ParsedC2bPayload,
   type ParsedStkCallback,
 } from "./platform-billing-core";
+import {
+  callbackEnvFromProcess,
+  hashCallbackIp,
+  rawBodyHash,
+  verifyCallbackGuard,
+  type CallbackVerification,
+  type VerificationStatus,
+} from "./platform-billing-guard";
+import {
+  BILLING_DUE_DAY_DEFAULT,
+  BILLING_GRACE_DAYS_DEFAULT,
+  DAY_MS,
+  DEFAULT_INTENT_EXPIRY_POLICY,
+  buildBillingReminderMessage,
+  computeEntitlements,
+  computeInvoiceSchedule,
+  billingPeriodFor,
+  monthlySubscriptionAmount,
+  normalizePlanTier,
+  resolveIntentExpiry,
+  selectReminderStage,
+  type EntitlementSnapshot,
+  type FeatureKey,
+  type IntentExpiryPolicy,
+  type ReminderStage,
+} from "./platform-billing-policies";
 
 type TxClient = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -165,7 +194,11 @@ export function platformBillingPublicConfig(): PlatformBillingPublicConfig {
 
 /* --------------------------------------------------------------- webhooks */
 
-/** Logs every webhook payload before it is acted on (evidence + replay). */
+/**
+ * Logs every webhook payload BEFORE it is acted on (evidence + replay),
+ * including rejected/spoofed/malformed requests so security events are
+ * observable without ever mutating `agency_invoices`.
+ */
 export interface LogCallbackInput {
   kind: "stk_callback" | "c2b_validation" | "c2b_confirmation";
   tokenValid: boolean;
@@ -180,6 +213,13 @@ export interface LogCallbackInput {
   resultCode?: string;
   resultDesc?: string;
   businessShortCode?: string;
+  rejected?: boolean;
+  verificationStatus?: VerificationStatus | string;
+  rejectionReason?: string;
+  httpsValid?: boolean;
+  requestMethod?: string;
+  rawBodySha256?: string;
+  schemaValid?: boolean;
 }
 
 export async function logMpesaCallback(input: LogCallbackInput) {
@@ -200,6 +240,13 @@ export async function logMpesaCallback(input: LogCallbackInput) {
       rawPayload: input.rawPayload.slice(0, 20000),
       ipHash: input.ipHash,
       tokenValid: input.tokenValid,
+      rejected: Boolean(input.rejected),
+      verificationStatus: (input.verificationStatus ?? "verified").slice(0, 40),
+      rejectionReason: (input.rejectionReason ?? "").slice(0, 300),
+      httpsValid: input.httpsValid ?? true,
+      requestMethod: (input.requestMethod ?? "POST").slice(0, 12),
+      rawBodySha256: (input.rawBodySha256 ?? rawBodyHash(input.rawPayload)).slice(0, 64),
+      schemaValid: input.schemaValid ?? true,
       createdAt: new Date(),
     })
     .returning();
@@ -232,51 +279,155 @@ export async function updateCallbackLog(
     .catch(() => undefined);
 }
 
-export interface CallbackGuard {
-  ok: boolean;
-  status: number;
+export interface CallbackGuard extends CallbackVerification {
   error: string;
-  tokenValid: boolean;
-  ip: string;
-  ipHash: string;
 }
 
 /**
- * Webhook guard, applied before any payload is trusted or logged:
- *   1. Optional IP allowlist (`MPESA_CALLBACK_ALLOWED_IPS`, exact/CIDR) —
- *      off by default because Safaricom egress ranges rotate; see docs.
- *   2. Shared-secret callback token (`?token=` or `x-ambua-callback-token`),
- *      timing-safe compared. Safaricom does not sign callbacks, so the
- *      secret-bearing callback URL registered on the Daraja app IS the
- *      signature. Unset token = accepted (backward-compatible local dev),
- *      and `tokenValid` on the log row records which mode handled it.
+ * Webhook guard applied before any payload is trusted. Checks HTTPS transport,
+ * optional IP allowlist (`MPESA_CALLBACK_ALLOWED_IPS`) + proxy-spoof headers,
+ * optional shared secret (`MPESA_CALLBACK_TOKEN` as `?token=` or
+ * `x-ambua-callback-token`, timing-safe compared), and JSON Content-Type.
+ *
+ * The caller logs the raw body + `verificationStatus` on BOTH outcomes; a
+ * rejected guard NEVER reaches settlement.
  */
 export function verifyPlatformCallback(request: NextRequest): CallbackGuard {
-  const ip = clientIpFromRequest(request);
-  const ipHash = ip ? sha256(ip) : "";
-  const allowlist = (process.env.MPESA_CALLBACK_ALLOWED_IPS ?? "")
+  const verification = verifyCallbackGuard(
+    {
+      method: request.method,
+      protocol: request.nextUrl.protocol,
+      host: request.nextUrl.host,
+      forwardedProto: request.headers.get("x-forwarded-proto"),
+      forwardedFor: request.headers.get("x-forwarded-for"),
+      realIp: request.headers.get("x-real-ip"),
+      queryToken: request.nextUrl.searchParams.get("token"),
+      headerToken: request.headers.get("x-ambua-callback-token"),
+      contentType: request.headers.get("content-type"),
+    },
+    callbackEnvFromProcess()
+  );
+  return { ...verification, error: verification.rejectionReason };
+}
+
+/** Best-effort callback metadata extractor for logging rejected payloads. */
+export function rejectedCallbackHints(rawBody: string, kind: string) {
+  try {
+    const body = JSON.parse(rawBody) as Record<string, unknown>;
+    const stk = (body?.Body as Record<string, unknown> | undefined)?.stkCallback as
+      | Record<string, unknown>
+      | undefined;
+    if (kind === "stk_callback" && stk) {
+      const items = (
+        (stk.CallbackMetadata as Record<string, unknown> | undefined)?.Item as Array<
+          Record<string, unknown>
+        >
+      ) ?? [];
+      const read = (name: string) =>
+        String(items.find((item) => item?.Name === name)?.Value ?? "").trim();
+      return {
+        checkoutRequestId: String(stk.CheckoutRequestID ?? "").slice(0, 120),
+        merchantRequestId: String(stk.MerchantRequestID ?? "").slice(0, 120),
+        mpesaReceiptNumber: normalizeReceiptNumber(read("MpesaReceiptNumber")),
+        phone: read("PhoneNumber"),
+        amount: roundMoney(Number(read("Amount")) || 0),
+        resultCode: String(stk.ResultCode ?? "").slice(0, 20),
+        resultDesc: String(stk.ResultDesc ?? "").slice(0, 300),
+      };
+    }
+    return {
+      mpesaReceiptNumber: normalizeReceiptNumber(String(body?.TransID ?? "")),
+      billRefNumber: String(body?.BillRefNumber ?? "").trim().slice(0, 60),
+      phone: String(body?.MSISDN ?? "").trim().slice(0, 40),
+      amount: roundMoney(Number(String(body?.TransAmount ?? "").replace(/,/g, "")) || 0),
+      businessShortCode: String(body?.BusinessShortCode ?? "").trim().slice(0, 30),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** Shared helper used by all three hardened webhook routes. */
+export async function logRejectedCallback(args: {
+  kind: "stk_callback" | "c2b_validation" | "c2b_confirmation";
+  guard: CallbackGuard;
+  status: VerificationStatus;
+  reason: string;
+  rawBody: string;
+  hints?: Record<string, unknown>;
+}): Promise<void> {
+  const { guard, status, reason, rawBody, hints = {} } = args;
+  await withDatabaseReady(() =>
+    logMpesaCallback({
+      kind: args.kind,
+      tokenValid: guard.tokenValid,
+      ipHash: guard.ipHash,
+      rawPayload: rawBody.slice(0, 20000),
+      rejected: true,
+      verificationStatus: status,
+      rejectionReason: reason.slice(0, 300),
+      httpsValid: guard.httpsValid,
+      requestMethod: "POST",
+      rawBodySha256: rawBodyHash(rawBody),
+      schemaValid: status !== "schema_invalid" && status !== "invalid_json",
+      ...(hints.checkoutRequestId ? { checkoutRequestId: String(hints.checkoutRequestId) } : {}),
+      ...(hints.merchantRequestId ? { merchantRequestId: String(hints.merchantRequestId) } : {}),
+      ...(hints.mpesaReceiptNumber ? { mpesaReceiptNumber: String(hints.mpesaReceiptNumber) } : {}),
+      ...(hints.billRefNumber ? { billRefNumber: String(hints.billRefNumber) } : {}),
+      ...(hints.phone ? { phone: String(hints.phone) } : {}),
+      ...(hints.businessShortCode ? { businessShortCode: String(hints.businessShortCode) } : {}),
+      ...(hints.resultCode ? { resultCode: String(hints.resultCode) } : {}),
+      ...(hints.resultDesc ? { resultDesc: String(hints.resultDesc) } : {}),
+      ...(typeof hints.amount === "number" ? { amount: hints.amount } : {}),
+      resultDesc: reason.slice(0, 300),
+    })
+  ).catch((error) => {
+    console.error(`[platform-billing] Failed to log rejected ${args.kind}:`, error);
+  });
+}
+
+/* --------------------------------------------------------------- lifecycle config */
+
+export interface BillingLifecycleConfig {
+  till: string;
+  tillOwner: string;
+  dueDay: number;
+  graceDays: number;
+  portalUrl: string;
+  reminderChannels: Array<"sms" | "whatsapp" | "email">;
+  smsGatewayUrl: string;
+  smsGatewayToken: string;
+  emailGatewayUrl: string;
+  emailGatewayToken: string;
+  intentExpiryPolicy: IntentExpiryPolicy;
+}
+
+export function billingLifecycleConfig(): BillingLifecycleConfig {
+  const dueDay = Number(process.env.BILLING_DUE_DAY ?? BILLING_DUE_DAY_DEFAULT);
+  const graceDays = Number(process.env.BILLING_GRACE_DAYS ?? BILLING_GRACE_DAYS_DEFAULT);
+  const channels = (process.env.BILLING_REMINDER_CHANNELS ?? "sms,whatsapp,email")
     .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-  if (!ipMatchesAllowlist(ip, allowlist)) {
-    return { ok: false, status: 403, error: "Callback source is not allowlisted", tokenValid: false, ip, ipHash };
-  }
-  const configured = process.env.MPESA_CALLBACK_TOKEN?.trim() ?? "";
-  if (!configured) {
-    return { ok: true, status: 200, error: "", tokenValid: true, ip, ipHash };
-  }
-  const provided =
-    request.nextUrl.searchParams.get("token") ??
-    request.headers.get("x-ambua-callback-token") ??
-    "";
-  const valid = timingSafeStringEqual(provided, configured);
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry): entry is "sms" | "whatsapp" | "email" =>
+      entry === "sms" || entry === "whatsapp" || entry === "email"
+    );
   return {
-    ok: valid,
-    status: valid ? 200 : 401,
-    error: valid ? "" : "Invalid callback token",
-    tokenValid: valid,
-    ip,
-    ipHash,
+    till: process.env.MPESA_PLATFORM_TILL?.trim() || PLATFORM_TILL_DEFAULT,
+    tillOwner:
+      process.env.MPESA_PLATFORM_TILL_OWNER?.trim() || PLATFORM_TILL_OWNER_DEFAULT,
+    dueDay: Number.isFinite(dueDay) ? dueDay : BILLING_DUE_DAY_DEFAULT,
+    graceDays: Number.isFinite(graceDays) ? graceDays : BILLING_GRACE_DAYS_DEFAULT,
+    portalUrl:
+      (process.env.NEXT_PUBLIC_APP_URL ?? "https://portal.ambuanestrealty.co.ke").replace(
+        /\/+$/,
+        ""
+      ),
+    reminderChannels: channels.length ? channels : ["sms", "whatsapp", "email"],
+    smsGatewayUrl: process.env.BILLING_REMINDER_SMS_URL?.trim() ?? "",
+    smsGatewayToken: process.env.BILLING_REMINDER_SMS_TOKEN?.trim() ?? "",
+    emailGatewayUrl: process.env.BILLING_REMINDER_EMAIL_URL?.trim() ?? "",
+    emailGatewayToken: process.env.BILLING_REMINDER_EMAIL_TOKEN?.trim() ?? "",
+    intentExpiryPolicy: { ...DEFAULT_INTENT_EXPIRY_POLICY },
   };
 }
 
@@ -292,6 +443,8 @@ export interface CreateInvoiceInput {
   amount?: number;
   billingPeriod?: string;
   dueAt?: Date | null;
+  graceEndsAt?: Date | null;
+  autoGenerated?: boolean;
   notes?: string;
   createdByName: string;
 }
@@ -343,10 +496,16 @@ export async function createAgencyInvoice(
   }
 
   const now = new Date();
+  const lifecycle = billingLifecycleConfig();
   const dueAt =
     input.dueAt !== undefined
       ? input.dueAt
-      : new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
+      : new Date(now.getTime() + 3 * DAY_MS);
+  const resolvedDueAt = dueAt ?? new Date(now.getTime() + 3 * DAY_MS);
+  const graceEndsAt =
+    input.graceEndsAt !== undefined
+      ? input.graceEndsAt
+      : new Date(resolvedDueAt.getTime() + lifecycle.graceDays * DAY_MS);
   const description =
     (input.description ?? "").trim() ||
     (input.kind === "subscription"
@@ -371,7 +530,9 @@ export async function createAgencyInvoice(
           amount,
           currency: "KES",
           status: "PENDING",
-          dueAt,
+          dueAt: resolvedDueAt,
+          graceEndsAt,
+          autoGenerated: Boolean(input.autoGenerated),
           createdByName: input.createdByName.slice(0, 160),
           notes: (input.notes ?? "").trim().slice(0, 500),
           createdAt: now,
@@ -499,9 +660,13 @@ export async function initiatePlatformStkPush(
       .from(agencyInvoices)
       .where(eq(agencyInvoices.id, replay.invoiceId))
       .limit(1);
+    const terminal = replay.status === "FAILED" || replay.status === "EXPIRED" || replay.status === "TIMED_OUT";
     return {
-      ok: replay.status !== "FAILED" && replay.status !== "EXPIRED",
+      ok: !terminal,
       code: "DUPLICATE",
+      error: terminal
+        ? "That payment attempt already ended. A fresh STK Push will be sent on retry, or pay manually to the Till."
+        : undefined,
       intent: replay,
       invoice: invoice ?? undefined,
       fallbackMode: replay.checkoutRequestId ? "stk" : "manual_till",
@@ -721,7 +886,7 @@ async function activatePlanWithinTx(
   now: Date
 ): Promise<void> {
   if (invoice.kind !== "subscription" || !invoice.planTier) return;
-  const tier = invoice.planTier;
+  const tier = normalizePlanTier(invoice.planTier);
   if (!PLAN_UNIT_LIMITS[tier]) return;
   const [agency] = await tx
     .select()
@@ -738,11 +903,68 @@ async function activatePlanWithinTx(
     .set({
       planTier: tier,
       subscriptionStatus: "active",
-      subscriptionEndsAt: new Date(base.getTime() + months * 30 * 24 * 60 * 60 * 1000),
+      subscriptionEndsAt: new Date(base.getTime() + months * 30 * DAY_MS),
       maxUnitsLimit: PLAN_UNIT_LIMITS[tier],
       updatedAt: now,
     })
     .where(eq(agencies.id, invoice.agencyId));
+}
+
+/**
+ * Grants feature entitlements from a PAID invoice inside the settlement
+ * transaction. Boost invoices grant listing boosts (1 per KES 500); explicit
+ * `feature:<key>:<qty>` tokens in invoice notes can grant either feature.
+ * Idempotent on `(agency_id, invoice_id, feature_key)`.
+ */
+export function parseEntitlementGrants(
+  invoice: Pick<AgencyInvoiceRow, "kind" | "amount" | "notes">
+): Array<{ featureKey: FeatureKey; quantity: number }> {
+  const grants = new Map<FeatureKey, number>();
+  if (invoice.kind === "boost") {
+    grants.set("listing_boost", Math.max(1, Math.floor(invoice.amount / 500)));
+  }
+  for (const match of invoice.notes.matchAll(/feature:(listing_boost|extra_caretaker_seats):(\d{1,3})/g)) {
+    const key = match[1] as FeatureKey;
+    grants.set(key, (grants.get(key) ?? 0) + Math.max(0, Number(match[2])));
+  }
+  return [...grants.entries()]
+    .filter(([, quantity]) => quantity > 0)
+    .map(([featureKey, quantity]) => ({ featureKey, quantity }));
+}
+
+async function grantEntitlementsWithinTx(
+  tx: TxClient,
+  invoice: AgencyInvoiceRow,
+  now: Date
+): Promise<void> {
+  const grants = parseEntitlementGrants(invoice);
+  if (grants.length === 0) return;
+  const endsAt = invoice.graceEndsAt
+    ? new Date(invoice.graceEndsAt.getTime() + 30 * DAY_MS)
+    : new Date(now.getTime() + 30 * DAY_MS);
+  for (const grant of grants) {
+    await tx
+      .insert(agencyEntitlements)
+      .values({
+        id: `ent-${crypto.randomUUID().slice(0, 12)}`,
+        agencyId: invoice.agencyId,
+        invoiceId: invoice.id,
+        featureKey: grant.featureKey,
+        quantity: grant.quantity,
+        startsAt: now,
+        endsAt,
+        status: "ACTIVE",
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoNothing({
+        target: [
+          agencyEntitlements.agencyId,
+          agencyEntitlements.invoiceId,
+          agencyEntitlements.featureKey,
+        ],
+      });
+  }
 }
 
 interface SettleArgs {
@@ -823,7 +1045,7 @@ async function settleWithinTx(
       resultDesc: "Payment confirmed by M-Pesa.",
       updatedAt: now,
     })
-    .where(eq(paymentIntents.id, args.intent.id));
+    .where(and(eq(paymentIntents.id, args.intent.id), ne(paymentIntents.status, "PAID")));
 
   const receiptNumber = args.invoice.receiptNumber || generateReceiptNumber(now);
   await tx
@@ -837,9 +1059,12 @@ async function settleWithinTx(
       paymentIntentId: args.intent.id,
       updatedAt: now,
     })
-    .where(eq(agencyInvoices.id, args.invoice.id));
+    .where(
+      and(eq(agencyInvoices.id, args.invoice.id), eq(agencyInvoices.status, "PENDING"))
+    );
 
   await activatePlanWithinTx(tx, args.invoice, now);
+  await grantEntitlementsWithinTx(tx, args.invoice, now);
   const [settled] = await tx
     .select()
     .from(mpesaTransactions)
@@ -1137,6 +1362,119 @@ async function queryPlatformStkStatus(intent: PaymentIntentRow): Promise<void> {
       updatedAt: new Date(),
     })
     .where(and(eq(paymentIntents.id, intent.id), eq(paymentIntents.status, "PENDING")));
+}
+
+/**
+ * Scheduled + lazy sweep of stale PENDING intents. Uses `expires_at` plus the
+ * timeout grace from `resolveIntentExpiry`, and only updates rows still
+ * PENDING so a concurrent callback can never be overwritten by the sweep.
+ */
+export async function sweepExpiredPaymentIntents(
+  now: Date = new Date(),
+  policy: IntentExpiryPolicy = billingLifecycleConfig().intentExpiryPolicy
+): Promise<{ scanned: number; expired: number; timedOut: number; ids: string[] }> {
+  const candidates = await db
+    .select()
+    .from(paymentIntents)
+    .where(
+      and(
+        eq(paymentIntents.status, "PENDING"),
+        isNotNull(paymentIntents.expiresAt)
+      )
+    )
+    .orderBy(paymentIntents.expiresAt)
+    .limit(500);
+  let expired = 0;
+  let timedOut = 0;
+  const ids: string[] = [];
+  for (const intent of candidates) {
+    const decision = resolveIntentExpiry(intent, now, policy);
+    if (!decision.status) continue;
+    const [updated] = await db
+      .update(paymentIntents)
+      .set({
+        status: decision.status,
+        timedOutAt: decision.status === "TIMED_OUT" ? now : null,
+        timeoutReason: decision.reason,
+        resultDesc: decision.reason,
+        updatedAt: now,
+      })
+      .where(and(eq(paymentIntents.id, intent.id), eq(paymentIntents.status, "PENDING")))
+      .returning();
+    if (updated) {
+      ids.push(updated.id);
+      if (updated.status === "TIMED_OUT") timedOut += 1;
+      else expired += 1;
+    }
+  }
+  return { scanned: candidates.length, expired, timedOut, ids };
+}
+
+/**
+ * Server-side STK re-query for the modal's "Check Status / Re-query" control.
+ * Rate limiting is enforced by the route; this function never trusts client
+ * status fields, sweeps expiry and performs a fresh Daraja query when safe.
+ */
+export async function requeryPlatformStkStatus(
+  reference: string,
+  scopeAgencyId: string | null
+): Promise<{
+  intent: PaymentIntentRow;
+  invoice: AgencyInvoiceRow;
+  requeried: boolean;
+  skipReason: string;
+} | null> {
+  const resolved = await resolveIntent(reference, scopeAgencyId);
+  if (!resolved) return null;
+  let { intent, invoice } = resolved;
+  const now = new Date();
+  const expiry = resolveIntentExpiry(intent, now);
+  if (expiry.status) {
+    const [updated] = await db
+      .update(paymentIntents)
+      .set({
+        status: expiry.status,
+        timedOutAt: expiry.status === "TIMED_OUT" ? now : null,
+        timeoutReason: expiry.reason,
+        resultDesc: expiry.reason,
+        updatedAt: now,
+      })
+      .where(and(eq(paymentIntents.id, intent.id), eq(paymentIntents.status, "PENDING")))
+      .returning();
+    if (updated) intent = updated;
+  }
+  if (intent.status !== "PENDING") {
+    return { intent, invoice, requeried: false, skipReason: "terminal_status" };
+  }
+  if (!intent.checkoutRequestId || !platformBillingConfig().configured) {
+    return { intent, invoice, requeried: false, skipReason: "no_stk_checkout" };
+  }
+  if (
+    intent.lastQueriedAt &&
+    now.getTime() - intent.lastQueriedAt.getTime() < 10_000
+  ) {
+    return { intent, invoice, requeried: false, skipReason: "recently_queried" };
+  }
+  try {
+    await queryPlatformStkStatus(intent);
+  } catch (error) {
+    await db
+      .update(paymentIntents)
+      .set({
+        lastQueriedAt: new Date(),
+        resultDesc: "Daraja status query was temporarily unavailable — try again shortly.",
+        updatedAt: new Date(),
+      })
+      .where(eq(paymentIntents.id, intent.id))
+      .catch(() => undefined);
+    console.error("[requeryPlatformStkStatus] Daraja query failed:", error);
+  }
+  const fresh = await resolveIntent(reference, scopeAgencyId);
+  if (fresh) {
+    intent = fresh.intent;
+    invoice = fresh.invoice;
+  }
+  return { intent, invoice, requeried: true, skipReason: "" };
 }
 
 /* -------------------------------------------------------------------- C2B */
@@ -1522,18 +1860,15 @@ export async function getPaymentStatus(
   let { intent, invoice } = resolved;
   const now = new Date();
 
-  if (
-    intent.status === "PENDING" &&
-    intent.expiresAt &&
-    intent.expiresAt.getTime() < now.getTime() &&
-    intent.method === "stk_push" &&
-    intent.checkoutRequestId
-  ) {
+  const expiry = resolveIntentExpiry(intent, now);
+  if (expiry.status) {
     const [expired] = await db
       .update(paymentIntents)
       .set({
-        status: "EXPIRED",
-        resultDesc: "STK Push expired without confirmation. Pay manually to the Till using the same reference.",
+        status: expiry.status,
+        timedOutAt: expiry.status === "TIMED_OUT" ? now : null,
+        timeoutReason: expiry.reason,
+        resultDesc: expiry.reason,
         updatedAt: now,
       })
       .where(
@@ -1731,13 +2066,84 @@ export async function listReconciliationQueue(args: {
   };
 }
 
-/** Manual settlement of an unmatched transaction (admin queue action). */
+/** Minimum length of a mandatory reconciliation note or audit reason. */
+export const RECONCILIATION_NOTE_MIN = 8;
+
+export function requireReconciliationNote(value: string, label = "Reconciliation note"): string {
+  const clean = (value ?? "").trim();
+  if (clean.length < RECONCILIATION_NOTE_MIN) {
+    throw new PlatformBillingError(
+      "NOTE_REQUIRED",
+      `${label} is required (at least ${RECONCILIATION_NOTE_MIN} characters) so every manual decision is auditable.`,
+      400
+    );
+  }
+  return clean.slice(0, 500);
+}
+
+async function insertReconciliationAuditWithinTx(
+  tx: TxClient,
+  entry: {
+    transaction: MpesaTransactionRow;
+    action: "MATCH" | "UNMATCH" | "REVERSAL" | "IGNORE";
+    matchedBy: string;
+    matchedAt: Date;
+    reconciliationNote: string;
+    auditReason?: string;
+    previousMatchStatus: string;
+    newMatchStatus: string;
+    invoiceId: string;
+    previousInvoiceId: string;
+    agencyId: string;
+  }
+): Promise<ReconciliationAuditLogRow> {
+  const [row] = await tx
+    .insert(reconciliationAuditLog)
+    .values({
+      id: `ra-${crypto.randomUUID().slice(0, 12)}`,
+      transactionId: entry.transaction.id,
+      mpesaReceiptNumber: entry.transaction.mpesaReceiptNumber,
+      action: entry.action,
+      matchedBy: entry.matchedBy.slice(0, 160),
+      matchedAt: entry.matchedAt,
+      reconciliationNote: entry.reconciliationNote,
+      auditReason: (entry.auditReason ?? "").slice(0, 500),
+      previousMatchStatus: entry.previousMatchStatus,
+      newMatchStatus: entry.newMatchStatus,
+      invoiceId: entry.invoiceId,
+      previousInvoiceId: entry.previousInvoiceId,
+      agencyId: entry.agencyId,
+      amount: entry.transaction.amount,
+      createdAt: entry.matchedAt,
+    })
+    .returning();
+  return row;
+}
+
+/**
+ * Manual settlement of an unmatched transaction (admin queue action).
+ * Requires `matchedBy`, `matchedAt` and a non-empty `reconciliationNote`, and
+ * writes an immutable `reconciliation_audit_log` row inside the SAME atomic
+ * transaction as the invoice settlement.
+ */
 export async function manualMatchTransaction(args: {
   transactionId: string;
   invoiceId: string;
-  actorName: string;
-  note?: string;
-}): Promise<{ transaction: MpesaTransactionRow; invoice: AgencyInvoiceRow }> {
+  matchedBy: string;
+  reconciliationNote: string;
+  matchedAt?: Date;
+}): Promise<{
+  transaction: MpesaTransactionRow;
+  invoice: AgencyInvoiceRow;
+  audit: ReconciliationAuditLogRow;
+}> {
+  const matchedBy = (args.matchedBy ?? "").trim();
+  if (!matchedBy) {
+    throw new PlatformBillingError("MATCHED_BY_REQUIRED", "matched_by is required.", 400);
+  }
+  const note = requireReconciliationNote(args.reconciliationNote);
+  const matchedAt = args.matchedAt ?? new Date();
+
   const outcome = await db.transaction(async (tx) => {
     const [transaction] = await tx
       .select()
@@ -1782,7 +2188,7 @@ export async function manualMatchTransaction(args: {
       .orderBy(desc(paymentIntents.createdAt))
       .limit(1);
     let intent = openIntent ?? null;
-    const now = new Date();
+    const now = matchedAt;
     if (!intent) {
       const [created] = await tx
         .insert(paymentIntents)
@@ -1815,13 +2221,21 @@ export async function manualMatchTransaction(args: {
         paymentIntentId: intent.id,
         matchStatus: "MATCHED",
         matchReason: "manual",
-        reconciledByName: args.actorName.slice(0, 160),
+        reconciledByName: matchedBy.slice(0, 160),
         reconciledAt: now,
-        notes: (args.note ?? "").trim().slice(0, 500),
+        matchedBy: matchedBy.slice(0, 160),
+        matchedAt: now,
+        reconciliationNote: note,
+        notes: note,
+        reversedAt: null,
+        reversalReason: "",
         updatedAt: now,
       })
-      .where(eq(mpesaTransactions.id, transaction.id))
+      .where(and(eq(mpesaTransactions.id, transaction.id), eq(mpesaTransactions.matchStatus, "UNMATCHED")))
       .returning();
+    if (!updatedTx) {
+      throw new PlatformBillingError("ALREADY_RECONCILED", "Transaction was reconciled concurrently.", 409);
+    }
 
     await tx
       .update(paymentIntents)
@@ -1848,22 +2262,40 @@ export async function manualMatchTransaction(args: {
         paymentIntentId: intent.id,
         updatedAt: now,
       })
-      .where(eq(agencyInvoices.id, invoice.id))
+      .where(and(eq(agencyInvoices.id, invoice.id), eq(agencyInvoices.status, "PENDING")))
       .returning();
 
     await activatePlanWithinTx(tx, invoice, now);
-    return { transaction: updatedTx, invoice: updatedInvoice };
+    await grantEntitlementsWithinTx(tx, invoice, now);
+    const audit = await insertReconciliationAuditWithinTx(tx, {
+      transaction: updatedTx,
+      action: "MATCH",
+      matchedBy,
+      matchedAt: now,
+      reconciliationNote: note,
+      previousMatchStatus: "UNMATCHED",
+      newMatchStatus: "MATCHED",
+      invoiceId: invoice.id,
+      previousInvoiceId: "",
+      agencyId: invoice.agencyId,
+    });
+    return { transaction: updatedTx, invoice: updatedInvoice, audit };
   });
 
   await writeAuditLog({
     agencyId: outcome.invoice.agencyId,
     actorRole: "admin",
-    actorName: args.actorName,
+    actorName: matchedBy,
     action: "platform_billing.manual_match",
     entityType: "mpesa_transaction",
     entityId: args.transactionId,
     summary: `Manually matched ${outcome.transaction.mpesaReceiptNumber} (${formatKES(outcome.transaction.amount)}) to invoice ${outcome.invoice.reference}.`,
-    metadata: { invoiceId: outcome.invoice.id, receiptNumber: outcome.invoice.receiptNumber },
+    metadata: {
+      invoiceId: outcome.invoice.id,
+      receiptNumber: outcome.invoice.receiptNumber,
+      reconciliationNote: note,
+      auditLogId: outcome.audit.id,
+    },
   });
   return outcome;
 }
@@ -1871,44 +2303,644 @@ export async function manualMatchTransaction(args: {
 /** Parks an unmatched transaction as IGNORED (not platform income). */
 export async function ignoreTransaction(args: {
   transactionId: string;
+  matchedBy: string;
+  reconciliationNote: string;
+  matchedAt?: Date;
+}): Promise<{ transaction: MpesaTransactionRow; audit: ReconciliationAuditLogRow }> {
+  const matchedBy = (args.matchedBy ?? "").trim();
+  if (!matchedBy) {
+    throw new PlatformBillingError("MATCHED_BY_REQUIRED", "matched_by is required.", 400);
+  }
+  const note = requireReconciliationNote(args.reconciliationNote);
+  const matchedAt = args.matchedAt ?? new Date();
+
+  return db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(mpesaTransactions)
+      .where(eq(mpesaTransactions.id, args.transactionId))
+      .limit(1);
+    if (!existing) {
+      throw new PlatformBillingError("NOT_FOUND", "Transaction not found.", 404);
+    }
+    if (existing.matchStatus !== "UNMATCHED") {
+      throw new PlatformBillingError(
+        "ALREADY_RECONCILED",
+        `This transaction is already ${existing.matchStatus.toLowerCase()}.`,
+        409
+      );
+    }
+    const [updated] = await tx
+      .update(mpesaTransactions)
+      .set({
+        matchStatus: "IGNORED",
+        reconciledByName: matchedBy.slice(0, 160),
+        reconciledAt: matchedAt,
+        matchedBy: matchedBy.slice(0, 160),
+        matchedAt,
+        reconciliationNote: note,
+        notes: note,
+        updatedAt: matchedAt,
+      })
+      .where(and(eq(mpesaTransactions.id, args.transactionId), eq(mpesaTransactions.matchStatus, "UNMATCHED")))
+      .returning();
+    if (!updated) {
+      throw new PlatformBillingError("ALREADY_RECONCILED", "Transaction was reconciled concurrently.", 409);
+    }
+    const audit = await insertReconciliationAuditWithinTx(tx, {
+      transaction: updated,
+      action: "IGNORE",
+      matchedBy,
+      matchedAt,
+      reconciliationNote: note,
+      previousMatchStatus: "UNMATCHED",
+      newMatchStatus: "IGNORED",
+      invoiceId: "",
+      previousInvoiceId: "",
+      agencyId: existing.agencyId ?? "",
+    });
+    await writeAuditLog({
+      agencyId: existing.agencyId ?? "",
+      actorRole: "admin",
+      actorName: matchedBy,
+      action: "platform_billing.transaction_ignored",
+      entityType: "mpesa_transaction",
+      entityId: args.transactionId,
+      summary: `Marked ${existing.mpesaReceiptNumber} (${formatKES(existing.amount)}) as ignored — not platform billing income.`,
+      metadata: { reconciliationNote: note, auditLogId: audit.id },
+    });
+    return { transaction: updated, audit };
+  });
+}
+
+/**
+ * Reversal / unmatch of a manually MATCHED transaction. Only permitted with a
+ * non-empty `auditReason`; appends a new immutable audit row (history is never
+ * edited or deleted) and returns the paid invoice to PENDING.
+ */
+export async function unmatchTransaction(args: {
+  transactionId: string;
+  matchedBy: string;
+  auditReason: string;
+  matchedAt?: Date;
+}): Promise<{ transaction: MpesaTransactionRow; invoice: AgencyInvoiceRow | null; audit: ReconciliationAuditLogRow }> {
+  const matchedBy = (args.matchedBy ?? "").trim();
+  if (!matchedBy) {
+    throw new PlatformBillingError("MATCHED_BY_REQUIRED", "matched_by is required.", 400);
+  }
+  const auditReason = requireReconciliationNote(args.auditReason, "Unmatch / reversal audit reason");
+  const matchedAt = args.matchedAt ?? new Date();
+
+  return db.transaction(async (tx) => {
+    const [transaction] = await tx
+      .select()
+      .from(mpesaTransactions)
+      .where(eq(mpesaTransactions.id, args.transactionId))
+      .limit(1);
+    if (!transaction) {
+      throw new PlatformBillingError("NOT_FOUND", "Transaction not found.", 404);
+    }
+    if (transaction.matchStatus !== "MATCHED") {
+      throw new PlatformBillingError(
+        "NOT_MATCHED",
+        `Only MATCHED transactions can be reversed (currently ${transaction.matchStatus.toLowerCase()}).`,
+        409
+      );
+    }
+    if (transaction.matchReason === "manual" && transaction.matchedBy) {
+      // Manual matches still require an audit reason, which is checked above.
+    }
+    let invoice: AgencyInvoiceRow | null = null;
+    const previousInvoiceId = transaction.invoiceId ?? "";
+    if (previousInvoiceId) {
+      const [found] = await tx
+        .select()
+        .from(agencyInvoices)
+        .where(eq(agencyInvoices.id, previousInvoiceId))
+        .limit(1);
+      if (
+        found &&
+        found.status === "PAID" &&
+        found.mpesaReceiptNumber === transaction.mpesaReceiptNumber
+      ) {
+        const [reverted] = await tx
+          .update(agencyInvoices)
+          .set({
+            status: "PENDING",
+            paidAt: null,
+            mpesaReceiptNumber: "",
+            receiptNumber: "",
+            receiptGeneratedAt: null,
+            paymentIntentId: "",
+            updatedAt: matchedAt,
+          })
+          .where(
+            and(
+              eq(agencyInvoices.id, found.id),
+              eq(agencyInvoices.status, "PAID"),
+              eq(agencyInvoices.mpesaReceiptNumber, transaction.mpesaReceiptNumber)
+            )
+          )
+          .returning();
+        invoice = reverted ?? null;
+        if (transaction.paymentIntentId) {
+          await tx
+            .update(paymentIntents)
+            .set({
+              status: "EXPIRED",
+              mpesaReceiptNumber: "",
+              paidAt: null,
+              resultDesc: "Reversed by reconciliation audit.",
+              updatedAt: matchedAt,
+            })
+            .where(eq(paymentIntents.id, transaction.paymentIntentId));
+        }
+        await tx
+          .update(agencyEntitlements)
+          .set({ status: "REVOKED", updatedAt: matchedAt })
+          .where(
+            and(
+              eq(agencyEntitlements.invoiceId, found.id),
+              eq(agencyEntitlements.status, "ACTIVE")
+            )
+          );
+      } else if (found && found.status === "PAID") {
+        throw new PlatformBillingError(
+          "INVOICE_STATE_CHANGED",
+          "The linked invoice is no longer settled by this receipt — reversal refused.",
+          409
+        );
+      }
+    }
+
+    const [updated] = await tx
+      .update(mpesaTransactions)
+      .set({
+        matchStatus: "UNMATCHED",
+        matchReason: "reversed",
+        invoiceId: null,
+        paymentIntentId: null,
+        matchedBy: "",
+        matchedAt: null,
+        reconciledByName: "",
+        reconciledAt: null,
+        reconciliationNote: "",
+        notes: "",
+        reversedAt: matchedAt,
+        reversalReason: auditReason,
+        updatedAt: matchedAt,
+      })
+      .where(
+        and(eq(mpesaTransactions.id, transaction.id), eq(mpesaTransactions.matchStatus, "MATCHED"))
+      )
+      .returning();
+    if (!updated) {
+      throw new PlatformBillingError("ALREADY_RECONCILED", "Transaction changed concurrently.", 409);
+    }
+    const audit = await insertReconciliationAuditWithinTx(tx, {
+      transaction: updated,
+      action: "UNMATCH",
+      matchedBy,
+      matchedAt,
+      reconciliationNote: "",
+      auditReason,
+      previousMatchStatus: "MATCHED",
+      newMatchStatus: "UNMATCHED",
+      invoiceId: "",
+      previousInvoiceId,
+      agencyId: transaction.agencyId ?? "",
+    });
+    await writeAuditLog({
+      agencyId: transaction.agencyId ?? "",
+      actorRole: "admin",
+      actorName: matchedBy,
+      action: "platform_billing.unmatch",
+      entityType: "mpesa_transaction",
+      entityId: transaction.id,
+      summary: `Reversed manual match of ${transaction.mpesaReceiptNumber} (${formatKES(transaction.amount)}).`,
+      metadata: { auditReason, previousInvoiceId, auditLogId: audit.id },
+    });
+    return { transaction: updated, invoice, audit };
+  });
+}
+
+/** Read-only view of the immutable reconciliation audit trail. */
+export async function listReconciliationAuditLog(limit = 50): Promise<ReconciliationAuditLogRow[]> {
+  return db
+    .select()
+    .from(reconciliationAuditLog)
+    .orderBy(desc(reconciliationAuditLog.createdAt))
+    .limit(Math.min(100, Math.max(1, limit)));
+}
+
+/* ------------------------------------------------------- monthly lifecycle */
+
+/**
+ * Idempotent recurring monthly subscription invoice generator.
+ *
+ * One PENDING invoice per partner agency per `YYYY-MM` billing period,
+ * protected by `uq_agency_invoices_agency_period` and an application check.
+ * Each invoice carries a due date and a grace period used by reminders and
+ * entitlement degradation. Safe to call repeatedly or concurrently.
+ */
+export async function generateMonthlyInvoices(
+  period?: string,
+  now: Date = new Date()
+): Promise<{ period: string; created: AgencyInvoiceRow[]; skipped: number }> {
+  const config = billingLifecycleConfig();
+  const targetPeriod = period ?? billingPeriodFor(now);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(targetPeriod)) {
+    throw new PlatformBillingError("INVALID_PERIOD", "Billing period must be YYYY-MM.", 400);
+  }
+  const schedule = computeInvoiceSchedule(targetPeriod, now, config);
+  const partnerAgencies = await db
+    .select()
+    .from(agencies)
+    .where(eq(agencies.isPlatformOwner, false));
+  const existing = await db
+    .select({ agencyId: agencyInvoices.agencyId })
+    .from(agencyInvoices)
+    .where(
+      and(
+        eq(agencyInvoices.kind, "subscription"),
+        eq(agencyInvoices.billingPeriod, targetPeriod)
+      )
+    );
+  const alreadyIssued = new Set(existing.map((row) => row.agencyId));
+  const created: AgencyInvoiceRow[] = [];
+  let skipped = 0;
+  for (const agency of partnerAgencies) {
+    if (agency.subscriptionStatus === "suspended") {
+      skipped += 1;
+      continue;
+    }
+    if (alreadyIssued.has(agency.id)) {
+      skipped += 1;
+      continue;
+    }
+    const tier = normalizePlanTier(agency.planTier);
+    const amount = monthlySubscriptionAmount(tier) || PLAN_MONTHLY_PRICE_KES.starter;
+    try {
+      const invoice = await createAgencyInvoice({
+        agencyId: agency.id,
+        kind: "subscription",
+        planTier: tier,
+        months: 1,
+        amount,
+        billingPeriod: targetPeriod,
+        dueAt: schedule.dueAt,
+        graceEndsAt: schedule.graceEndsAt,
+        autoGenerated: true,
+        description: `${tier[0].toUpperCase()}${tier.slice(1)} plan — ${targetPeriod}`,
+        notes: "Recurring monthly platform subscription invoice.",
+        createdByName: "Ambua Nest recurring billing",
+      });
+      created.push(invoice);
+      alreadyIssued.add(agency.id);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        skipped += 1;
+        continue;
+      }
+      throw error;
+    }
+  }
+  return { period: targetPeriod, created, skipped };
+}
+
+async function dispatchReminderHook(args: {
+  channel: "sms" | "whatsapp" | "email";
+  invoice: AgencyInvoiceRow;
+  agency: typeof agencies.$inferSelect;
+  stage: ReminderStage;
+  subject: string;
+  body: string;
+  config: BillingLifecycleConfig;
+}): Promise<{ status: string; providerRef: string; recipient: string; error: string }> {
+  const { channel, invoice, agency, stage, subject, body, config } = args;
+  if (channel === "sms") {
+    const recipient = agency.ownerPhone || "";
+    if (!recipient) return { status: "skipped", providerRef: "", recipient, error: "No owner phone" };
+    if (config.smsGatewayUrl) {
+      try {
+        const res = await fetch(config.smsGatewayUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(config.smsGatewayToken ? { Authorization: `Bearer ${config.smsGatewayToken}` } : {}),
+          },
+          cache: "no-store",
+          body: JSON.stringify({ to: recipient, message: body, subject, invoiceReference: invoice.reference, stage }),
+        });
+        const ref = await res.text().catch(() => "");
+        return {
+          status: res.ok ? "sent" : "failed",
+          providerRef: ref.slice(0, 200),
+          recipient,
+          error: res.ok ? "" : `SMS gateway HTTP ${res.status}`,
+        };
+      } catch (error) {
+        return { status: "failed", providerRef: "", recipient, error: String(error).slice(0, 200) };
+      }
+    }
+    // No SMS gateway configured: record the hand-off link for the billing desk.
+    return { status: "queued", providerRef: buildSmsLink(recipient, body), recipient, error: "" };
+  }
+  if (channel === "whatsapp") {
+    const recipient = agency.ownerPhone || "";
+    if (!recipient) return { status: "skipped", providerRef: "", recipient, error: "No owner phone" };
+    const outcome = await dispatchWhatsApp({
+      agencyId: agency.id,
+      to: recipient,
+      body,
+      idempotencyKey: `billing:${invoice.id}:${stage}`,
+      relatedType: "reminder",
+      urgent: stage === "final",
+    }).catch((error) => ({
+      outcome: "failed" as const,
+      messageId: "",
+      logId: "",
+      error: String(error).slice(0, 200),
+    }));
+    const status =
+      outcome.outcome === "sent" || outcome.outcome === "queued_quiet_hours"
+        ? "queued"
+        : outcome.outcome === "skipped_duplicate"
+          ? "sent"
+          : outcome.outcome;
+    return {
+      status,
+      providerRef: outcome.messageId || outcome.logId || outcome.outcome,
+      recipient,
+      error: outcome.error || (status === "failed" ? outcome.outcome : ""),
+    };
+  }
+  const recipient = agency.ownerEmail || agency.contactEmail || agency.email || "";
+  if (!recipient) return { status: "skipped", providerRef: "", recipient, error: "No email address" };
+  if (config.emailGatewayUrl) {
+    try {
+      const res = await fetch(config.emailGatewayUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(config.emailGatewayToken ? { Authorization: `Bearer ${config.emailGatewayToken}` } : {}),
+        },
+        cache: "no-store",
+        body: JSON.stringify({ to: recipient, subject, body, invoiceReference: invoice.reference, stage }),
+      });
+      const ref = await res.text().catch(() => "");
+      return {
+        status: res.ok ? "sent" : "failed",
+        providerRef: ref.slice(0, 200),
+        recipient,
+        error: res.ok ? "" : `Email gateway HTTP ${res.status}`,
+      };
+    } catch (error) {
+      return { status: "failed", providerRef: "", recipient, error: String(error).slice(0, 200) };
+    }
+  }
+  return {
+    status: "queued",
+    providerRef: `mailto:${recipient}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`.slice(0, 2000),
+    recipient,
+    error: "",
+  };
+}
+
+/**
+ * Sends due / overdue / final-grace reminders via SMS, WhatsApp and email
+ * hooks, idempotently per invoice + stage + channel (`billing_reminders`).
+ */
+export async function sendBillingReminders(now: Date = new Date()): Promise<{
+  processed: number;
+  hooksRecorded: number;
+}> {
+  const config = billingLifecycleConfig();
+  const pending = await db
+    .select()
+    .from(agencyInvoices)
+    .where(eq(agencyInvoices.status, "PENDING"))
+    .orderBy(agencyInvoices.dueAt)
+    .limit(200);
+  const agencyRows = await db.select().from(agencies);
+  const agencyById = new Map(agencyRows.map((row) => [row.id, row]));
+  let processed = 0;
+  let hooksRecorded = 0;
+
+  for (const invoice of pending) {
+    const stage = selectReminderStage(invoice, now, config.graceDays);
+    if (!stage) continue;
+    const agency = agencyById.get(invoice.agencyId);
+    if (!agency || agency.isPlatformOwner) continue;
+    const { subject, body } = buildBillingReminderMessage({
+      stage,
+      invoiceReference: invoice.reference,
+      amount: invoice.amount,
+      dueAt: invoice.dueAt ?? now,
+      graceEndsAt: invoice.graceEndsAt,
+      till: config.till,
+      tillOwner: config.tillOwner,
+      portalUrl: config.portalUrl,
+    });
+    for (const channel of config.reminderChannels) {
+      const [claim] = await db
+        .insert(billingReminders)
+        .values({
+          id: `brm-${crypto.randomUUID().slice(0, 12)}`,
+          invoiceId: invoice.id,
+          agencyId: invoice.agencyId,
+          stage,
+          channel,
+          status: "queued",
+          message: body.slice(0, 2000),
+        })
+        .onConflictDoNothing({
+          target: [billingReminders.invoiceId, billingReminders.stage, billingReminders.channel],
+        })
+        .returning();
+      if (!claim) continue; // this stage+channel already fired
+      const result = await dispatchReminderHook({
+        channel,
+        invoice,
+        agency,
+        stage,
+        subject,
+        body,
+        config,
+      });
+      await db
+        .update(billingReminders)
+        .set({
+          status: result.status,
+          providerRef: result.providerRef,
+          recipient: result.recipient,
+          error: result.error,
+        })
+        .where(eq(billingReminders.id, claim.id));
+      hooksRecorded += 1;
+    }
+    await db
+      .update(agencyInvoices)
+      .set({
+        reminderCount: (invoice.reminderCount ?? 0) + 1,
+        lastRemindedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(agencyInvoices.id, invoice.id));
+    processed += 1;
+  }
+  return { processed, hooksRecorded };
+}
+
+/** One-shot lifecycle sweep for the cron endpoint. */
+export async function runPlatformBillingLifecycle(options?: {
+  now?: Date;
+  sweepIntents?: boolean;
+  generateInvoices?: boolean;
+  sendReminders?: boolean;
+}): Promise<{
+  ok: true;
+  period: string;
+  intents: { scanned: number; expired: number; timedOut: number };
+  invoices: { created: number; skipped: number };
+  reminders: { processed: number; hooksRecorded: number };
+}> {
+  const now = options?.now ?? new Date();
+  const config = billingLifecycleConfig();
+  const intents = options?.sweepIntents === false
+    ? { scanned: 0, expired: 0, timedOut: 0 }
+    : await sweepExpiredPaymentIntents(now, config.intentExpiryPolicy);
+  const invoices = options?.generateInvoices === false
+    ? { created: 0, skipped: 0 }
+    : await (async () => {
+        const result = await generateMonthlyInvoices(billingPeriodFor(now), now);
+        return { created: result.created.length, skipped: result.skipped };
+      })();
+  const reminders = options?.sendReminders === false
+    ? { processed: 0, hooksRecorded: 0 }
+    : await sendBillingReminders(now);
+  return {
+    ok: true,
+    period: billingPeriodFor(now),
+    intents: { scanned: intents.scanned, expired: intents.expired, timedOut: intents.timedOut },
+    invoices,
+    reminders,
+  };
+}
+
+/* ------------------------------------------------------------- entitlements */
+
+export interface AgencyEntitlementsResult extends EntitlementSnapshot {
+  agencyId: string;
+  till: string;
+  tillOwner: string;
+}
+
+/**
+ * Feature entitlement snapshot tied to `agency_invoices.status = 'PAID'`.
+ * Graceful degradation only pauses new boost / extra-seat usage; it NEVER
+ * hides invoices, locks receipts or blocks the billing/payment screens.
+ */
+export async function getAgencyEntitlements(
+  agencyId: string,
+  now: Date = new Date()
+): Promise<AgencyEntitlementsResult | null> {
+  const [agency] = await db
+    .select({ id: agencies.id, planTier: agencies.planTier })
+    .from(agencies)
+    .where(eq(agencies.id, agencyId))
+    .limit(1);
+  if (!agency) return null;
+  const [invoices, grants, usageRows] = await Promise.all([
+    db
+      .select()
+      .from(agencyInvoices)
+      .where(eq(agencyInvoices.agencyId, agencyId))
+      .orderBy(desc(agencyInvoices.createdAt))
+      .limit(200),
+    db
+      .select()
+      .from(agencyEntitlements)
+      .where(eq(agencyEntitlements.agencyId, agencyId)),
+    db
+      .select({ featureKey: agencyFeatureUsage.featureKey })
+      .from(agencyFeatureUsage)
+      .where(eq(agencyFeatureUsage.agencyId, agencyId)),
+  ]);
+  const usage: Partial<Record<FeatureKey, number>> = {};
+  for (const row of usageRows) {
+    if (row.featureKey === "listing_boost" || row.featureKey === "extra_caretaker_seats") {
+      usage[row.featureKey] = (usage[row.featureKey] ?? 0) + 1;
+    }
+  }
+  const config = billingLifecycleConfig();
+  const snapshot = computeEntitlements({
+    now,
+    graceDays: config.graceDays,
+    agencyPlanTier: agency.planTier,
+    invoices,
+    grants,
+    usage,
+  });
+  return {
+    ...snapshot,
+    agencyId,
+    till: config.till,
+    tillOwner: config.tillOwner,
+  };
+}
+
+/** Enforces the PAID-invoice gate for a gated feature (402 when degraded). */
+export async function consumeAgencyFeature(args: {
+  agencyId: string;
+  featureKey: FeatureKey;
   actorName: string;
   note?: string;
-}): Promise<MpesaTransactionRow> {
-  const [existing] = await db
-    .select()
-    .from(mpesaTransactions)
-    .where(eq(mpesaTransactions.id, args.transactionId))
-    .limit(1);
-  if (!existing) {
-    throw new PlatformBillingError("NOT_FOUND", "Transaction not found.", 404);
+}): Promise<{ ok: true; entitlementId: string; remaining: number }> {
+  const snapshot = await getAgencyEntitlements(args.agencyId);
+  if (!snapshot) {
+    throw new PlatformBillingError("AGENCY_NOT_FOUND", "Agency not found.", 404);
   }
-  if (existing.matchStatus !== "UNMATCHED") {
+  const decision = snapshot.features[args.featureKey];
+  if (!decision.allowed) {
     throw new PlatformBillingError(
-      "ALREADY_RECONCILED",
-      `This transaction is already ${existing.matchStatus.toLowerCase()}.`,
-      409
+      "ENTITLEMENT_REQUIRED",
+      decision.reason || "A paid subscription in good standing is required for this feature.",
+      402
     );
   }
-  const now = new Date();
-  const [updated] = await db
-    .update(mpesaTransactions)
-    .set({
-      matchStatus: "IGNORED",
-      reconciledByName: args.actorName.slice(0, 160),
-      reconciledAt: now,
-      notes: (args.note ?? "").trim().slice(0, 500),
-      updatedAt: now,
+  const [grant] = await db
+    .select()
+    .from(agencyEntitlements)
+    .where(
+      and(
+        eq(agencyEntitlements.agencyId, args.agencyId),
+        eq(agencyEntitlements.featureKey, args.featureKey),
+        eq(agencyEntitlements.status, "ACTIVE")
+      )
+    )
+    .orderBy(desc(agencyEntitlements.createdAt))
+    .limit(1);
+  const [usage] = await db
+    .insert(agencyFeatureUsage)
+    .values({
+      id: `feu-${crypto.randomUUID().slice(0, 12)}`,
+      agencyId: args.agencyId,
+      featureKey: args.featureKey,
+      entitlementId: grant?.id ?? null,
+      actorName: args.actorName.slice(0, 160),
+      note: (args.note ?? "").trim().slice(0, 300),
     })
-    .where(eq(mpesaTransactions.id, args.transactionId))
     .returning();
   await writeAuditLog({
-    agencyId: existing.agencyId ?? "",
+    agencyId: args.agencyId,
     actorRole: "admin",
     actorName: args.actorName,
-    action: "platform_billing.transaction_ignored",
-    entityType: "mpesa_transaction",
-    entityId: args.transactionId,
-    summary: `Marked ${existing.mpesaReceiptNumber} (${formatKES(existing.amount)}) as ignored — not platform billing income.`,
+    action: "platform_billing.feature_used",
+    entityType: "agency_entitlement",
+    entityId: usage.id,
+    summary: `${args.featureKey} used (remaining quota ${Math.max(0, decision.remaining - 1)}).`,
+    metadata: { entitlementId: grant?.id ?? "", remaining: Math.max(0, decision.remaining - 1) },
   });
-  return updated;
+  return { ok: true, entitlementId: grant?.id ?? "", remaining: Math.max(0, decision.remaining - 1) };
 }

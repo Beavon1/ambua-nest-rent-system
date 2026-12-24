@@ -8,6 +8,7 @@ import {
   Loader2,
   Phone,
   Printer,
+  RefreshCw,
   Smartphone,
   X,
 } from "lucide-react";
@@ -28,6 +29,9 @@ interface StatusResponse {
   status?: string;
   mpesaReceiptNumber?: string;
   resultDesc?: string;
+  requeried?: boolean;
+  lastQueriedAt?: string;
+  error?: string;
   invoice?: { status?: string; receiptNumber?: string };
 }
 
@@ -64,11 +68,13 @@ export function AgencyCheckoutModal({
   const [mpesaCode, setMpesaCode] = useState(invoice.mpesaReceiptNumber || "");
   const [receiptNumber, setReceiptNumber] = useState(invoice.receiptNumber || "");
   const [copied, setCopied] = useState("");
-  const [idempotencyKey] = useState(() =>
+  const [requerying, setRequerying] = useState(false);
+  const [checkNote, setCheckNote] = useState("");
+  const freshIdempotencyKey = () =>
     typeof crypto !== "undefined" && "randomUUID" in crypto
       ? crypto.randomUUID()
-      : `idem-${Date.now()}`
-  );
+      : `idem-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const [idempotencyKey, setIdempotencyKey] = useState(freshIdempotencyKey);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const attemptsRef = useRef(0);
   const paidNotifiedRef = useRef(false);
@@ -123,6 +129,11 @@ export function AgencyCheckoutModal({
           } else if (json.status === "EXPIRED") {
             stopPolling();
             setPhase("expired");
+            setCheckNote(json.resultDesc || "The payment prompt expired.");
+          } else if (json.status === "TIMED_OUT") {
+            stopPolling();
+            setPhase("timeout");
+            setCheckNote(json.resultDesc || "The STK Push timed out without confirmation.");
           }
         } catch {
           // Transient network blip — the next tick retries.
@@ -132,6 +143,62 @@ export function AgencyCheckoutModal({
     [markPaid, stopPolling]
   );
 
+  /**
+   * Server-side "Check Status / Re-query". The server sweeps expiry and asks
+   * Daraja `stkpushquery` when appropriate; the client never supplies status.
+   */
+  const requery = async () => {
+    const ref = reference || invoice.latestIntent?.reference || invoice.reference;
+    if (!ref || requerying) return;
+    setRequerying(true);
+    setCheckNote("");
+    try {
+      const res = await fetch(`/api/payments/${encodeURIComponent(ref)}/requery`, {
+        method: "POST",
+        cache: "no-store",
+      });
+      const json = (await res.json().catch(() => ({}))) as StatusResponse;
+      if (res.status === 429) {
+        setCheckNote("Checked recently — please wait a moment before checking again.");
+        return;
+      }
+      if (!res.ok) {
+        setCheckNote(json.error || "Could not check M-Pesa right now — try again shortly.");
+        return;
+      }
+      if (json.status === "PAID" || json.invoice?.status === "PAID") {
+        markPaid(json);
+        return;
+      }
+      if (json.status === "FAILED") {
+        stopPolling();
+        setPhase("failed");
+        setError(json.resultDesc || "The M-Pesa prompt did not complete.");
+        setCheckNote("Daraja reports the prompt failed.");
+        return;
+      }
+      if (json.status === "TIMED_OUT") {
+        stopPolling();
+        setPhase("timeout");
+      } else if (json.status === "EXPIRED") {
+        stopPolling();
+        setPhase("expired");
+      } else if (phase === "expired" || phase === "timeout" || phase === "failed") {
+        setPhase("waiting");
+      }
+      setCheckNote(
+        json.resultDesc ||
+          (json.requeried
+            ? "Checked with M-Pesa — still awaiting PIN confirmation."
+            : "Status refreshed — still awaiting confirmation.")
+      );
+    } catch {
+      setCheckNote("Could not reach the server. Try again in a moment.");
+    } finally {
+      setRequerying(false);
+    }
+  };
+
   const sendStkPush = async () => {
     setError("");
     const cleaned = phone.replace(/[\s-]/g, "");
@@ -140,13 +207,20 @@ export function AgencyCheckoutModal({
       setError("Enter a valid Kenyan phone number, e.g. +254712345678.");
       return;
     }
+    // A timed-out / expired / failed attempt must get a fresh key so the
+    // server issues a new STK prompt instead of replaying the dead intent.
+    const key =
+      phase === "expired" || phase === "failed" || phase === "timeout"
+        ? freshIdempotencyKey()
+        : idempotencyKey;
+    if (key !== idempotencyKey) setIdempotencyKey(key);
     setPhase("sending");
     try {
       const res = await fetch("/api/payments/stk-push", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Idempotency-Key": idempotencyKey,
+          "Idempotency-Key": key,
         },
         body: JSON.stringify({ invoiceId: invoice.id, phone: cleaned }),
       });
@@ -297,6 +371,14 @@ export function AgencyCheckoutModal({
                 >
                   <Printer className="h-3.5 w-3.5" /> 80mm receipt
                 </a>
+                <a
+                  href={`/print/platform-receipt/${encodeURIComponent(payReference)}?thermal=58`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-[11px] font-bold text-emerald-800"
+                >
+                  <Printer className="h-3.5 w-3.5" /> 58mm receipt
+                </a>
                 <button
                   type="button"
                   onClick={() => {
@@ -351,6 +433,36 @@ export function AgencyCheckoutModal({
                   : `Send STK Push for ${formatKES(invoice.amount)}`}
               </button>
 
+              {(phase === "waiting" ||
+                phase === "timeout" ||
+                phase === "expired" ||
+                phase === "failed" ||
+                phase === "error" ||
+                phase === "idle") && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                  <p className="text-[10.5px] leading-relaxed text-slate-600">
+                    Already entered your PIN or paid at the Till? Check with M-Pesa now.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void requery()}
+                    disabled={requerying || busy || !payReference}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-50 disabled:opacity-50"
+                  >
+                    {requerying ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    Check Status / Re-query
+                  </button>
+                </div>
+              )}
+              {checkNote && (
+                <p className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-600">
+                  {checkNote}
+                </p>
+              )}
               {phase === "waiting" && (
                 <p className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-forest" />
@@ -366,8 +478,10 @@ export function AgencyCheckoutModal({
               )}
               {phase === "timeout" && (
                 <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                  Still waiting for M-Pesa to confirm. If you already paid, it will appear as
-                  PAID within a minute — or pay manually below and keep the M-Pesa message.
+                  The STK prompt timed out. If you already paid, use{" "}
+                  <strong>Check Status / Re-query</strong> above — it will confirm from M-Pesa.
+                  Otherwise pay manually below and keep the M-Pesa message. Your paid receipts stay
+                  available.
                 </p>
               )}
               {(phase === "failed" || phase === "error") && error && (

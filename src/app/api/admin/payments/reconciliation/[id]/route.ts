@@ -7,29 +7,75 @@ import {
   PlatformBillingError,
   ignoreTransaction,
   manualMatchTransaction,
+  unmatchTransaction,
 } from "@/lib/platform-billing";
 
 export const dynamic = "force-dynamic";
 
 /**
  * POST /api/admin/payments/reconciliation/:transactionId
- *   { action: "match", invoiceId, note? }  — settle the named invoice with
- *                                             this receipt (plan activates).
- *   { action: "ignore", note? }            — park as not platform income.
- * Platform owner only. Both actions are one-shot: a reconciled transaction
- * can never be re-matched (409), so the queue cannot double-credit.
+ *   { action: "match", invoiceId, reconciliationNote } — settle the invoice
+ *     (requires non-empty note; matched_by = session actor, matched_at = server
+ *     clock; writes an immutable reconciliation_audit_log entry).
+ *   { action: "ignore", reconciliationNote } — park as not platform income.
+ *   { action: "unmatch", auditReason } — reverse a MATCHED transaction ONLY
+ *     with an explicit audit reason; appends a new immutable audit entry.
+ *
+ * Platform owner only. Every action is atomic and append-only in the audit
+ * ledger so the queue cannot double-credit or silently rewrite history.
  */
 const actionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("match"),
     invoiceId: z.string().trim().min(1, "Choose the invoice to settle"),
-    note: z.string().trim().max(500).optional().default(""),
+    reconciliationNote: z
+      .string()
+      .trim()
+      .min(8, "A reconciliation note of at least 8 characters is required")
+      .max(500),
   }),
   z.object({
     action: z.literal("ignore"),
-    note: z.string().trim().max(500).optional().default(""),
+    reconciliationNote: z
+      .string()
+      .trim()
+      .min(8, "A reconciliation note of at least 8 characters is required")
+      .max(500),
+  }),
+  z.object({
+    action: z.literal("unmatch"),
+    auditReason: z
+      .string()
+      .trim()
+      .min(8, "An unmatch/reversal audit reason of at least 8 characters is required")
+      .max(500),
   }),
 ]);
+
+function transactionDto(row: {
+  id: string;
+  mpesaReceiptNumber: string;
+  matchStatus: string;
+  matchedBy: string;
+  matchedAt: Date | null;
+  reconciliationNote: string;
+  reversedAt: Date | null;
+  reversalReason: string;
+  transTime: Date | null;
+  reconciledAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  return {
+    ...row,
+    transTime: row.transTime?.toISOString() ?? "",
+    reconciledAt: row.reconciledAt?.toISOString() ?? "",
+    matchedAt: row.matchedAt?.toISOString() ?? "",
+    reversedAt: row.reversedAt?.toISOString() ?? "",
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
 
 export async function POST(
   request: NextRequest,
@@ -58,28 +104,24 @@ export async function POST(
       );
     }
 
-    const actorName = actor.actorName || "Platform owner";
+    const matchedBy = actor.actorName || "Platform owner";
+    const matchedAt = new Date();
     const data = parsed.data;
     if (data.action === "match") {
       const outcome = await withDatabaseReady(() =>
         manualMatchTransaction({
           transactionId,
           invoiceId: data.invoiceId,
-          actorName,
-          note: data.note,
+          matchedBy,
+          reconciliationNote: data.reconciliationNote,
+          matchedAt,
         })
       );
       return Response.json(
         {
           ok: true,
           message: `Invoice ${outcome.invoice.reference} marked PAID — receipt ${outcome.invoice.receiptNumber}.`,
-          transaction: {
-            ...outcome.transaction,
-            transTime: outcome.transaction.transTime?.toISOString() ?? "",
-            reconciledAt: outcome.transaction.reconciledAt?.toISOString() ?? "",
-            createdAt: outcome.transaction.createdAt.toISOString(),
-            updatedAt: outcome.transaction.updatedAt.toISOString(),
-          },
+          transaction: transactionDto(outcome.transaction),
           invoice: {
             id: outcome.invoice.id,
             reference: outcome.invoice.reference,
@@ -87,24 +129,68 @@ export async function POST(
             receiptNumber: outcome.invoice.receiptNumber,
             paidAt: outcome.invoice.paidAt?.toISOString() ?? "",
           },
+          audit: {
+            id: outcome.audit.id,
+            action: outcome.audit.action,
+            matchedBy: outcome.audit.matchedBy,
+            matchedAt: outcome.audit.matchedAt.toISOString(),
+          },
         },
         { headers: { "Cache-Control": "no-store" } }
       );
     }
 
-    const transaction = await withDatabaseReady(() =>
-      ignoreTransaction({ transactionId, actorName, note: parsed.data.note })
+    if (data.action === "unmatch") {
+      const outcome = await withDatabaseReady(() =>
+        unmatchTransaction({
+          transactionId,
+          matchedBy,
+          auditReason: data.auditReason,
+          matchedAt,
+        })
+      );
+      return Response.json(
+        {
+          ok: true,
+          message: `Reversed match for ${outcome.transaction.mpesaReceiptNumber} — logged in the reconciliation audit trail.`,
+          transaction: transactionDto(outcome.transaction),
+          invoice: outcome.invoice
+            ? {
+                id: outcome.invoice.id,
+                reference: outcome.invoice.reference,
+                status: outcome.invoice.status,
+              }
+            : null,
+          audit: {
+            id: outcome.audit.id,
+            action: outcome.audit.action,
+            matchedBy: outcome.audit.matchedBy,
+            matchedAt: outcome.audit.matchedAt.toISOString(),
+            auditReason: outcome.audit.auditReason,
+          },
+        },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    const outcome = await withDatabaseReady(() =>
+      ignoreTransaction({
+        transactionId,
+        matchedBy,
+        reconciliationNote: data.reconciliationNote,
+        matchedAt,
+      })
     );
     return Response.json(
       {
         ok: true,
-        message: `Transaction ${transaction.mpesaReceiptNumber} ignored.`,
-        transaction: {
-          ...transaction,
-          transTime: transaction.transTime?.toISOString() ?? "",
-          reconciledAt: transaction.reconciledAt?.toISOString() ?? "",
-          createdAt: transaction.createdAt.toISOString(),
-          updatedAt: transaction.updatedAt.toISOString(),
+        message: `Transaction ${outcome.transaction.mpesaReceiptNumber} ignored.`,
+        transaction: transactionDto(outcome.transaction),
+        audit: {
+          id: outcome.audit.id,
+          action: outcome.audit.action,
+          matchedBy: outcome.audit.matchedBy,
+          matchedAt: outcome.audit.matchedAt.toISOString(),
         },
       },
       { headers: { "Cache-Control": "no-store" } }

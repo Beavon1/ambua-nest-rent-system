@@ -31,13 +31,16 @@ export default async function PlatformReceiptPage({
   searchParams,
 }: {
   params: Promise<{ reference: string }>;
-  searchParams: Promise<{ thermal?: string }>;
+  searchParams: Promise<{ thermal?: string; paper?: string }>;
 }) {
   const session = await getServerSession();
   if (!session || session.role !== "admin") redirect("/agency-login");
 
-  const [{ reference }, { thermal }] = await Promise.all([params, searchParams]);
-  const isThermal = thermal === "1";
+  const [{ reference }, { thermal, paper }] = await Promise.all([params, searchParams]);
+  const is58mm = thermal === "58" || paper === "58";
+  const isThermal = thermal === "1" || thermal === "80" || paper === "80" || is58mm;
+  const variant = is58mm ? "thermal58" : isThermal ? "thermal80" : "a4";
+  const paperWidth = is58mm ? "58mm" : "80mm";
 
   const isPlatformOwner = await withDatabaseReady(async () => {
     if (session.userId || session.staffRole) return false;
@@ -79,14 +82,14 @@ export default async function PlatformReceiptPage({
     <main className="min-h-screen bg-slate-100 px-3 py-6">
       {isThermal && (
         <style>{`
-          @page { size: 80mm auto; margin: 2mm; }
+          @page { size: ${paperWidth} auto; margin: 2mm; }
           html, body { background: #fff !important; }
         `}</style>
       )}
-      <div className={isThermal ? "mx-auto w-[80mm] max-w-full" : "mx-auto w-full max-w-2xl"}>
+      <div className={isThermal ? "mx-auto w-[max-content] max-w-full" : "mx-auto w-full max-w-2xl"}>
         <div className="no-print mb-3 flex flex-wrap items-center justify-between gap-2">
           <PrintActions compact={isThermal} />
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             <Link
               href={basePath}
               className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${!isThermal ? "bg-forest text-white" : "border border-slate-300 bg-white text-slate-700"}`}
@@ -95,9 +98,15 @@ export default async function PlatformReceiptPage({
             </Link>
             <Link
               href={`${basePath}?thermal=1`}
-              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${isThermal ? "bg-forest text-white" : "border border-slate-300 bg-white text-slate-700"}`}
+              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${isThermal && !is58mm ? "bg-forest text-white" : "border border-slate-300 bg-white text-slate-700"}`}
             >
               80mm thermal
+            </Link>
+            <Link
+              href={`${basePath}?thermal=58`}
+              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${is58mm ? "bg-forest text-white" : "border border-slate-300 bg-white text-slate-700"}`}
+            >
+              58mm thermal
             </Link>
             <Link
               href="/settings/billing"
@@ -107,7 +116,7 @@ export default async function PlatformReceiptPage({
             </Link>
           </div>
         </div>
-        <PlatformReceipt receipt={receipt} variant={isThermal ? "thermal" : "a4"} />
+        <PlatformReceipt receipt={receipt} variant={variant} />
       </div>
     </main>
   );

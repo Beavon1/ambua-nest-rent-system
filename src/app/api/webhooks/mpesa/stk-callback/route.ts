@@ -1,25 +1,22 @@
 import { NextRequest } from "next/server";
 import { withDatabaseReady } from "@/db/bootstrap";
-import { parseStkCallbackBody } from "@/lib/platform-billing-core";
-import {
-  applyPlatformStkCallback,
-  logMpesaCallback,
-  updateCallbackLog,
-  verifyPlatformCallback,
-} from "@/lib/platform-billing";
+import { applyPlatformStkCallback, updateCallbackLog } from "@/lib/platform-billing";
+import { prepareStkWebhook } from "@/lib/platform-billing-webhook";
 import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
 /**
  * POST /api/webhooks/mpesa/stk-callback — Daraja result for a platform
- * billing STK Push (Till 9597373).
+ * billing STK Push (Till 9597373, Beavon Atambo).
  *
- * Guard: optional IP allowlist + `MPESA_CALLBACK_TOKEN` secret (`?token=` on
- * the registered CallBackURL or `x-ambua-callback-token`), timing-safe
- * compared. The raw payload is logged to `mpesa_callbacks` BEFORE anything
- * is acted on; settlement itself is one transaction keyed by the strictly
- * unique M-Pesa receipt, so Safaricom retries are harmless no-ops.
+ * Hardened pipeline (`prepareStkWebhook`): raw-body SHA-256 + HTTPS check +
+ * optional IP allowlist + optional timing-safe shared secret + strict zod
+ * schema & success-metadata invariants. Every request (including rejected
+ * spoofs/malformed payloads) is logged into `mpesa_callbacks` with
+ * `rejected` / `verification_status` before any settlement is considered.
+ * Settlement itself is one atomic DB transaction keyed on the strictly unique
+ * `mpesa_receipt_number`, so Safaricom retries are harmless no-ops.
  *
  * Answers 200 for understood outcomes (including unknown checkout ids and
  * duplicates) so Safaricom stops retrying; 500 only on processing failure.
@@ -42,39 +39,13 @@ export async function POST(request: NextRequest) {
   });
   if (!limit.ok) return rateLimitResponse(limit.retryAfterMs);
 
-  const guard = verifyPlatformCallback(request);
-  if (!guard.ok) {
-    return Response.json(
-      { ok: false, error: guard.error, code: "UNAUTHORIZED_CALLBACK" },
-      { status: guard.status }
-    );
-  }
+  const prepared = await prepareStkWebhook(request);
+  if (prepared.rejected) return prepared.response;
 
-  let callbackId = "";
+  const { parsed, rawBody, callbackId } = prepared;
   try {
-    const body = (await request.json().catch(() => ({}))) as unknown;
-    const rawPayload = JSON.stringify(body ?? {});
-    const parsed = parseStkCallbackBody(body);
-
-    const logged = await withDatabaseReady(() =>
-      logMpesaCallback({
-        kind: "stk_callback",
-        tokenValid: guard.tokenValid,
-        ipHash: guard.ipHash,
-        rawPayload,
-        checkoutRequestId: parsed.checkoutRequestId,
-        merchantRequestId: parsed.merchantRequestId,
-        mpesaReceiptNumber: parsed.mpesaReceiptNumber,
-        phone: parsed.phone,
-        amount: parsed.amount,
-        resultCode: parsed.resultCode,
-        resultDesc: parsed.resultDesc,
-      })
-    );
-    callbackId = logged.id;
-
     const result = await withDatabaseReady(() =>
-      applyPlatformStkCallback({ parsed, rawPayload, callbackLogId: callbackId })
+      applyPlatformStkCallback({ parsed, rawPayload: rawBody, callbackLogId: callbackId })
     );
 
     return Response.json({
@@ -89,12 +60,10 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error("[POST /api/webhooks/mpesa/stk-callback] Error:", error);
-    if (callbackId) {
-      await updateCallbackLog(callbackId, {
-        processed: false,
-        error: error instanceof Error ? error.message : "Processing failed",
-      }).catch(() => undefined);
-    }
+    await updateCallbackLog(callbackId, {
+      processed: false,
+      error: error instanceof Error ? error.message : "Processing failed",
+    }).catch(() => undefined);
     // 500 → Safaricom retries; settlement is idempotent by receipt number.
     return Response.json(
       { ok: false, error: "Temporary failure processing the STK callback" },

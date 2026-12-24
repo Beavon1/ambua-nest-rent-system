@@ -7,8 +7,8 @@
  * `platform-billing.ts`; the HTTP guard helpers live with it too, except the
  * pure string/IP comparisons below.
  *
- * Domain vocabulary (frozen by `drizzle/0016_platform_billing.sql`):
- *   payment_intents.status  PENDING | PAID | FAILED | EXPIRED
+ * Domain vocabulary (`drizzle/0016` + `drizzle/0017`):
+ *   payment_intents.status  PENDING | PAID | FAILED | EXPIRED | TIMED_OUT
  *   agency_invoices.status  PENDING | PAID | CANCELLED
  *   mpesa_transactions      MATCHED | UNMATCHED | IGNORED
  */
@@ -19,7 +19,7 @@ export const PLATFORM_TILL_DEFAULT = "9597373";
 /** Registered name of the Till holder; printed on receipts/instructions. */
 export const PLATFORM_TILL_OWNER_DEFAULT = "Beavon Atambo";
 
-export type PaymentIntentStatus = "PENDING" | "PAID" | "FAILED" | "EXPIRED";
+export type PaymentIntentStatus = "PENDING" | "PAID" | "FAILED" | "EXPIRED" | "TIMED_OUT";
 export type AgencyInvoiceStatus = "PENDING" | "PAID" | "CANCELLED";
 export type MpesaMatchStatus = "MATCHED" | "UNMATCHED" | "IGNORED";
 export type PaymentIntentMethod = "stk_push" | "c2b_manual";
@@ -30,6 +30,7 @@ export const PAYMENT_INTENT_STATUSES: PaymentIntentStatus[] = [
   "PAID",
   "FAILED",
   "EXPIRED",
+  "TIMED_OUT",
 ];
 
 /**
@@ -303,6 +304,8 @@ export function intentStatusLabel(status: string): string {
       return "Failed";
     case "EXPIRED":
       return "Expired";
+    case "TIMED_OUT":
+      return "Timed out";
     default:
       return "Pending";
   }

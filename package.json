@@ -9,7 +9,9 @@
     "typecheck": "tsc --noEmit",
     "check:ddl": "node scripts/check-ddl-idempotency.mjs",
     "verify:bootstrap": "tsx scripts/verify-bootstrap.ts",
-    "test:sms": "tsx --test scripts/test-sms-matching.ts"
+    "test:sms": "tsx --test scripts/test-sms-matching.ts",
+    "test:platform-billing": "tsx --test scripts/test-platform-billing.ts",
+    "simulate:mpesa-billing": "node scripts/simulate-platform-mpesa.mjs"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.1",

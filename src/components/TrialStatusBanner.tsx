@@ -286,6 +286,12 @@ export function TrialStatusBanner({
                 Platform billing support · {subscription.contactPhone}
               </p>
               <div className="mt-2 flex flex-wrap gap-1.5">
+                <Link
+                  href="/settings/billing"
+                  className="rounded-lg bg-forest px-2.5 py-1.5 text-[11px] font-bold text-white"
+                >
+                  Pay online · M-Pesa Till 9597373
+                </Link>
                 <a
                   href={`tel:${subscription.contactPhone.replace(/\s+/g, "")}`}
                   className="rounded-lg bg-forest px-2.5 py-1.5 text-[11px] font-bold text-white"

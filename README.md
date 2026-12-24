@@ -85,6 +85,9 @@ auto-submit the code.
 | `MPESA_STK_PASSKEY` | for STK Push | Lipa Na M-Pesa Online passkey. |
 | `MPESA_STK_SHORTCODE` / `MPESA_STK_SHORTCODE_TYPE` | for STK Push | The Till/Paybill that collects the prompt (`CustomerPayBillOnline` / `CustomerBuyGoodsOnline`). Defaults to `MPESA_SHORTCODE` / `MPESA_PAYBILL` when unset. |
 | `MPESA_STK_CALLBACK_URL` | for STK Push | Public HTTPS URL of the STK callback, e.g. `https://rent.example.co.ke/api/mpesa/stk-callback`. Append `?token=…` to use `MPESA_CALLBACK_TOKEN`. |
+| `MPESA_PLATFORM_TILL` / `MPESA_PLATFORM_TILL_OWNER` | optional | Platform-billing Till for agency subscription payments. Defaults to `9597373` / `Beavon Atambo`. See `docs/platform-billing.md`. |
+| `MPESA_PLATFORM_STK_CALLBACK_URL` / `MPESA_PLATFORM_C2B_VALIDATION_URL` / `MPESA_PLATFORM_C2B_CONFIRMATION_URL` | optional | Overrides for the platform-billing webhook URLs (default derived from `NEXT_PUBLIC_APP_URL` + `MPESA_CALLBACK_TOKEN`). Register the C2B pair on Till 9597373 in the Daraja portal. |
+| `MPESA_CALLBACK_ALLOWED_IPS` | optional | Exact-IP/CIDR allowlist for Daraja webhooks (tenant + platform billing). Off by default — Safaricom egress ranges rotate; keep `MPESA_CALLBACK_TOKEN` set regardless. |
 | `DARAJA_BASE_URL` / `MPESA_ENVIRONMENT` | optional | Defaults to `https://api.safaricom.co.ke`; `sandbox` switches to `https://sandbox.safaricom.co.ke`. |
 | `WHATSAPP_AI_API_KEY` etc. | optional | Outbound WhatsApp AI provider settings (unchanged) |
 | `DATABASE_SSL_CA` | optional | PEM CA bundle; enables certificate verification |

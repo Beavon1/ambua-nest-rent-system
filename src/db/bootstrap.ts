@@ -18,7 +18,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-25.2";
+export const BOOTSTRAP_VERSION = "2026-12-25.3";
 
 export interface BootstrapStatus {
   version: string;
@@ -3434,6 +3434,124 @@ WHERE amount_due_to_agency IS NULL`,
       `CREATE INDEX IF NOT EXISTS idx_tenants_water_current_mode ON tenants(water_current_mode)`,
     ];
     for (const statement of waterDualModeDdl) await client.query(statement);
+
+    // Migration 0016 — platform (agency) billing on Till 9597373: invoices
+    // owed by partner agencies, payment intents, strictly-unique received
+    // transactions and the raw callback log. Mirrors drizzle/0016 exactly;
+    // `agencies` itself is reused and untouched.
+    const platformBillingDdl: string[] = [
+      `CREATE TABLE IF NOT EXISTS agency_invoices (
+  id TEXT PRIMARY KEY,
+  reference TEXT NOT NULL,
+  agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'subscription',
+  description TEXT NOT NULL DEFAULT '',
+  plan_tier TEXT NOT NULL DEFAULT '',
+  months INTEGER NOT NULL DEFAULT 1,
+  billing_period TEXT NOT NULL DEFAULT '',
+  amount DOUBLE PRECISION NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'KES',
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  due_at TIMESTAMPTZ,
+  paid_at TIMESTAMPTZ,
+  mpesa_receipt_number TEXT NOT NULL DEFAULT '',
+  receipt_number TEXT NOT NULL DEFAULT '',
+  receipt_generated_at TIMESTAMPTZ,
+  payment_intent_id TEXT NOT NULL DEFAULT '',
+  created_by_name TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_agency_invoices_reference ON agency_invoices(reference)`,
+      `CREATE INDEX IF NOT EXISTS idx_agency_invoices_agency_status ON agency_invoices(agency_id, status)`,
+      `CREATE INDEX IF NOT EXISTS idx_agency_invoices_due ON agency_invoices(status, due_at)`,
+      `CREATE TABLE IF NOT EXISTS payment_intents (
+  id TEXT PRIMARY KEY,
+  reference TEXT NOT NULL,
+  agency_id TEXT NOT NULL REFERENCES agencies(id) ON DELETE CASCADE,
+  invoice_id TEXT NOT NULL REFERENCES agency_invoices(id) ON DELETE CASCADE,
+  amount DOUBLE PRECISION NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'KES',
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  method TEXT NOT NULL DEFAULT 'stk_push',
+  phone TEXT NOT NULL DEFAULT '',
+  payer_name TEXT NOT NULL DEFAULT '',
+  business_short_code TEXT NOT NULL DEFAULT '9597373',
+  bill_ref_number TEXT NOT NULL DEFAULT '',
+  checkout_request_id TEXT NOT NULL DEFAULT '',
+  merchant_request_id TEXT NOT NULL DEFAULT '',
+  mpesa_receipt_number TEXT NOT NULL DEFAULT '',
+  idempotency_key TEXT NOT NULL DEFAULT '',
+  result_code TEXT NOT NULL DEFAULT '',
+  result_desc TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ,
+  last_queried_at TIMESTAMPTZ,
+  paid_at TIMESTAMPTZ,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_intents_reference ON payment_intents(reference)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_intents_agency_idempotency ON payment_intents(agency_id, idempotency_key) WHERE idempotency_key <> ''`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_intents_agency_checkout ON payment_intents(agency_id, checkout_request_id) WHERE checkout_request_id <> ''`,
+      `CREATE INDEX IF NOT EXISTS idx_payment_intents_agency_status ON payment_intents(agency_id, status)`,
+      `CREATE INDEX IF NOT EXISTS idx_payment_intents_invoice ON payment_intents(invoice_id, created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_payment_intents_receipt ON payment_intents(agency_id, mpesa_receipt_number)`,
+      `CREATE TABLE IF NOT EXISTS mpesa_transactions (
+  id TEXT PRIMARY KEY,
+  mpesa_receipt_number TEXT NOT NULL,
+  agency_id TEXT REFERENCES agencies(id) ON DELETE SET NULL,
+  invoice_id TEXT REFERENCES agency_invoices(id) ON DELETE SET NULL,
+  payment_intent_id TEXT REFERENCES payment_intents(id) ON DELETE SET NULL,
+  amount DOUBLE PRECISION NOT NULL,
+  phone TEXT NOT NULL DEFAULT '',
+  sender_name TEXT NOT NULL DEFAULT '',
+  bill_ref_number TEXT NOT NULL DEFAULT '',
+  business_short_code TEXT NOT NULL DEFAULT '',
+  transaction_type TEXT NOT NULL DEFAULT 'c2b',
+  trans_time TIMESTAMPTZ,
+  match_status TEXT NOT NULL DEFAULT 'UNMATCHED',
+  match_reason TEXT NOT NULL DEFAULT '',
+  reconciled_by_name TEXT NOT NULL DEFAULT '',
+  reconciled_at TIMESTAMPTZ,
+  notes TEXT NOT NULL DEFAULT '',
+  raw_payload TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_mpesa_transactions_receipt ON mpesa_transactions(mpesa_receipt_number)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_transactions_status ON mpesa_transactions(match_status, created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_transactions_agency ON mpesa_transactions(agency_id, created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_transactions_phone ON mpesa_transactions(phone)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_transactions_billref ON mpesa_transactions(bill_ref_number)`,
+      `CREATE TABLE IF NOT EXISTS mpesa_callbacks (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT 'stk_callback',
+  checkout_request_id TEXT NOT NULL DEFAULT '',
+  merchant_request_id TEXT NOT NULL DEFAULT '',
+  mpesa_receipt_number TEXT NOT NULL DEFAULT '',
+  bill_ref_number TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+  result_code TEXT NOT NULL DEFAULT '',
+  result_desc TEXT NOT NULL DEFAULT '',
+  business_short_code TEXT NOT NULL DEFAULT '',
+  raw_payload TEXT NOT NULL,
+  ip_hash TEXT NOT NULL DEFAULT '',
+  token_valid BOOLEAN NOT NULL DEFAULT FALSE,
+  processed BOOLEAN NOT NULL DEFAULT FALSE,
+  payment_intent_id TEXT REFERENCES payment_intents(id) ON DELETE SET NULL,
+  mpesa_transaction_id TEXT REFERENCES mpesa_transactions(id) ON DELETE SET NULL,
+  error TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_callbacks_receipt ON mpesa_callbacks(mpesa_receipt_number)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_callbacks_checkout ON mpesa_callbacks(checkout_request_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_mpesa_callbacks_kind_created ON mpesa_callbacks(kind, created_at)`,
+    ];
+    for (const statement of platformBillingDdl) await client.query(statement);
 
     // Record which bootstrap build completed. Never fatal: the marker is a
     // diagnostic, not a functional dependency.

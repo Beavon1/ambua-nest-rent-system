@@ -1,5 +1,6 @@
 -- ---------------------------------------------------------------------------
--- 0018 — Commission ledger direction & receipt matching (Ambua Nest Realty).
+-- 0019 — Commission ledger direction & receipt matching (Ambua Nest Realty).
+-- Renumbered from 0018: 0018 is taken by 0018_platform_billing_security.sql.
 --
 -- Additive & replayable: every ALTER / CREATE uses IF NOT EXISTS, and the same
 -- DDL is mirrored by the boot-time bootstrap (`src/db/bootstrap.ts`) and

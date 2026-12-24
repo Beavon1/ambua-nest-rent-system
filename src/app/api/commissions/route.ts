@@ -151,7 +151,10 @@ export async function POST(request: NextRequest) {
           : result.code === "INVALID_PROOF"
             ? 422
             : 409;
-      return Response.json({ error: result.error, code: result.code }, { status });
+      return Response.json(
+        { error: result.error, code: result.code, collectionModeSource: result.collectionModeSource },
+        { status }
+      );
     }
 
     const message =

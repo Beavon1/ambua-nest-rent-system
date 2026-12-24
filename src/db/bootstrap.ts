@@ -3705,7 +3705,7 @@ $$ LANGUAGE plpgsql`,
     ];
     for (const statement of platformBillingSecurityDdl) await client.query(statement);
 
-    // Migration 0019 (renumbered from branch's 0018) — commission receipts
+    // Migration 0019 — commission receipts
     // (COMMISSION_RECEIVED) with match status, review flags, landlord/property
     // hints and replay hash. Mirrors drizzle/0019_commission_receipts.sql.
     const commissionReceiptsDdl: string[] = [

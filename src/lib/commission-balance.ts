@@ -70,7 +70,11 @@ export function commissionBalance(input: {
   if (dueAmount <= CENT) {
     // Money arriving against a month that owes nothing is never silently kept.
     const needsReview = receivedAmount > CENT;
-    if (needsReview) reviewReasons.push("Money received although nothing is due this month.");
+    if (needsReview) {
+      reviewReasons.push(
+        "Money received but no commission is calculated for this month (no approved rent is recorded). Check the rent records; the receipt is kept for review."
+      );
+    }
     return {
       dueAmount,
       receivedAmount,

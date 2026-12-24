@@ -19,7 +19,7 @@ import { and, eq, inArray, or } from "drizzle-orm";
 import { db } from "@/db";
 import { agencies, commissionProofs, plots, remittances, tenants } from "@/db/schema";
 import { buildSettlements } from "./collection-modes";
-import { commissionLabel, type CollectionMode } from "./plot-terms";
+import { commissionLabel, isCollectionMode, type CollectionMode } from "./plot-terms";
 import { formatKESDecimal, formatPeriodLabel, normalizeMpesaCode } from "./format";
 import { hashRawMessage, parseMpesaMessage } from "./mpesa";
 import { daysUntilEAT, eatDateISO, formatEAT } from "./time-eat";
@@ -230,8 +230,10 @@ export async function buildCommissionLedger(
       balanceStatus: balance ? balance.status : "",
       needsReview: balance ? balance.needsReview || receipts.some((r) => r.needsReview) : false,
       reviewReasons: [
-        ...(balance?.reviewReasons ?? []),
-        ...receipts.filter((r) => r.needsReview && r.reviewReason).map((r) => `${r.mpesaCode}: ${r.reviewReason}`),
+        ...new Set([
+          ...(balance?.reviewReasons ?? []),
+          ...receipts.filter((r) => r.needsReview && r.reviewReason).map((r) => `${r.mpesaCode}: ${r.reviewReason}`),
+        ]),
       ],
       dueDate: row.windowEnd,
       status: row.flag === "settled" ? "PAID" : row.flag === "overdue" ? "OVERDUE" : "PENDING",
@@ -290,6 +292,11 @@ export interface RecordCommissionProofResult {
     | "DUPLICATE_PROOF"
     | "AGENCY_COLLECTS"
     | "INVALID_PROOF";
+  /**
+   * Why an agency-collected plot was refused: the plot's own setting, or the
+   * agency default it inherits (a blank plot setting is the common case).
+   */
+  collectionModeSource?: "plot" | "agency_default";
   proofId?: string;
   remittanceId?: string;
   /** The receivable (COMMISSION_DUE) for the month. */
@@ -381,10 +388,16 @@ export async function recordCommissionProof(
   const row = ledger.rows[0];
   if (!row) return { ok: false, error: "Property not found in this agency.", code: "PLOT_NOT_FOUND" };
   if (row.collectionMode === "agency_collected_remit") {
+    // A blank plot setting follows the agency default. Say which one applied,
+    // because the fix differs: the plot's own setting, or the agency default.
+    const inherited = !isCollectionMode(plot.collectionMode);
     return {
       ok: false,
-      error: "The agency collects rent on this plot and has already kept its commission, so the landlord owes nothing.",
       code: "AGENCY_COLLECTS",
+      collectionModeSource: inherited ? "agency_default" : "plot",
+      error: inherited
+        ? `${plot.name} has no collection mode of its own, so it follows the agency default “Agency collects, then pays landlord”. If tenants pay the landlord directly, set this plot to “Tenants pay landlord directly” (or change the agency default), then paste the message again. Nothing was recorded.`
+        : `${plot.name} is set to “Agency collects, then pays landlord”, so the landlord owes no commission and nothing was recorded. If the landlord really pays the commission directly, change this plot’s collection mode first.`,
     };
   }
 

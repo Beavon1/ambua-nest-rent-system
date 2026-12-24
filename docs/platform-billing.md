@@ -77,6 +77,85 @@ acted on — including spoofed, insecure and malformed requests, which are marke
   `9597373` (Beavon Atambo), `mpesa_receipt_number`, invoice reference and the
   EAT payment timestamp on A4 and both thermal widths.
 
+## Security controls (migration 0018)
+
+Building on 0017's webhook observability, the remaining controls are:
+
+- **Server-side money integrity** — `POST /api/payments/stk-push` rejects any
+  client-supplied `amount`, `currency`, `till`, `businessShortCode`, `partyB`,
+  `accountReference`, `checkoutRequestId`, `merchantRequestId`, `status` or
+  `mpesaReceiptNumber` with `400 CLIENT_AMOUNT_REJECTED`. Amount is read from
+  `agency_invoices.amount`, currency is always `KES`, and the destination is
+  always the configured Till. Agency self-service invoices ignore client
+  amounts (server plan price list only).
+- **Exact-amount settlement & review queue** — auto-settlement happens only
+  when the received amount equals the invoice amount (≤1 cent tolerance).
+  Partial payments (`partial_payment`), overpayments (`overpayment_review`)
+  and kill-switch arrivals (`kill_switch`) are recorded as `UNMATCHED` for
+  platform-owner review; they never auto-close an invoice.
+- **Atomic binding / replay protection** — `CheckoutRequestID` and
+  `MerchantRequestID` are bound to `payment_intents` via global partial-unique
+  indexes; `callbackBindingMatches()` refuses conflicting IDs. `settleWithinTx`
+  takes `SELECT … FOR UPDATE` locks on the intent and invoice, checks the
+  binding and exact amount, and inserts the strictly unique
+  `mpesa_receipt_number` row in the same transaction. Replayed callbacks are
+  harmless no-ops.
+- **Kill switch** — setting `MPESA_BILLING_KILL_SWITCH=true` (also `1`, `yes`,
+  `on`, `paused`) immediately rejects STK Push initiation (`423
+  BILLING_PAUSED`) at the edge and in the service, and parks all C2B/STK
+  confirmations as `UNMATCHED (kill_switch)`. Manual reconciliation remains
+  available so money already received is never lost.
+- **Rate limits** — `/api/payments/*` (20 STK/min per agency+IP, 30 invoice
+  writes/min, 90 status & receipt reads/min, 12 re-queries/min) and
+  `/api/webhooks/mpesa/*` (120/min per IP) return `429 RATE_LIMITED` with
+  `Retry-After`.
+- **Fast 200 ACK + async settlement** — STK callback and C2B confirmation
+  acknowledge immediately with HTTP 200 and perform idempotent settlement in
+  Next.js `after()`, so Daraja never times out and retries are dedup-safe.
+- **Multi-agency isolation (anti-IDOR)** — every invoice, payment intent,
+  A4/thermal receipt and reconciliation read scopes by `agency_id` from the
+  session cookie (cross-agency references return 404; unscoped reads return
+  403). Admin C2B reconciliation and reversal routes require platform-owner
+  elevation plus a real session id; every append-only
+  `reconciliation_audit_log` row records immutable `actor_id`, `action`,
+  `reason`, `ip` and `timestamp` (0017 trigger blocks UPDATE/DELETE).
+- **Transport & CORS** — browser `Origin` is locked to
+  `https://portal.ambuanestrealty.co.ke` and
+  `https://www.ambuanestrealty.co.ke`; HSTS, `nosniff`, `Referrer-Policy`,
+  CSP with `frame-ancestors 'none'` are set in both `next.config.ts` and
+  `src/middleware.ts`. The env-configurable Safaricom IP allowlist
+  (`MPESA_CALLBACK_ALLOWED_IPS`) is enforced at the edge and in the webhook
+  guard. Outbound callback/gateway URLs pass an SSRF host allowlist
+  (`validateOutboundUrl`) before Daraja or any fetch sees them.
+- **Sessions** — short-lived access cookies (15 min admin / 60 min portal),
+  rotating HttpOnly `ambua_refresh` cookie (12h admin / 30d portal), automatic
+  client refresh on 401, family revocation on token reuse, and full revocation
+  on logout. All cookies are `HttpOnly`, `SameSite=Lax`, `Secure` in prod.
+- **Phones & PII** — Daraja MSISDNs must normalize strictly to
+  `254XXXXXXXXX`; C2B hashed-phone lookup falls back to
+  `agencies.owner_phone_hash` and `mpesa_transactions.phone_hash`
+  (SHA-256). Application logs and audit summaries mask phones/secrets via
+  `maskPii()` / `maskPhone()`. `purgeExpiredBillingPii()` and
+  `redactAgencyBillingPii()` redact plaintext phones, sender names and raw
+  payloads after 90 days or on workspace deletion while keeping financial
+  evidence (receipt numbers, hashes, amounts, timestamps, immutable audit).
+- **Branding** — all platform billing outputs use `Ambua Nest Realty`
+  exclusively, with Till `9597373` (Beavon Atambo), `+254 722 712 935` and
+  `eldorethousefinder.helpdesk@gmail.com`; the stale "Eldoret House Finder"
+  trading name is cleared from live agency rows by migration 0018.
+
+### B2C / refund separation
+
+Till **9597373** (Beavon Atambo) is a **collection-only** Buy Goods Till
+(`CustomerBuyGoodsOnline` / C2B). This module contains **no B2C disbursement,
+no payout API and no automated refund endpoint** against that Till or its
+Daraja shortcode. Refunds, if approved, are handled offline through the
+platform's finance process from a separate paying account with dual approval
+and a manually recorded M-Pesa refund reference — never by replaying or
+editing a settlement callback. `unmatch` (reversal) only reverts an
+*erroneous manual reconciliation match* of an unmatched receipt back to
+`PENDING`; it does not move money and always appends an immutable audit row.
+
 ## Schema (see also `drizzle/0016_platform_billing.sql`)
 
 | Table | Key guarantees |
@@ -121,6 +200,8 @@ acted on — including spoofed, insecure and malformed requests, which are marke
 | `MPESA_CALLBACK_ALLOWED_IPS` | optional | Comma list of exact IPv4/CIDR allowed to call webhooks. **Off by default on purpose**: Safaricom egress ranges rotate and are not published as a stable list; enable only with ranges confirmed in the Daraja portal, and keep the token on regardless. When set, disagreeing `x-forwarded-for` / `x-real-ip` headers are rejected as `ip_spoof_suspected`. |
 | `MPESA_REQUIRE_HTTPS` | optional | Explicit `true`/`false` override; defaults to `true` in production. Rejects non-TLS callbacks with `insecure_transport` and logs them. |
 | `MPESA_CALLBACK_TRUST_PROXY` | optional | Default `true` (first `x-forwarded-for` hop, cross-checked against `x-real-ip`). `false` trusts `x-real-ip` only. |
+| `MPESA_BILLING_KILL_SWITCH` | emergency | `true` / `1` / `yes` / `on` / `paused` immediately pauses STK Push and auto-settlement; confirmed money queues for manual review. |
+| `MPESA_ALLOWED_OUTBOUND_HOSTS` | optional | Comma-separated extra hostnames allowed by the SSRF guard for Daraja callback / reminder gateway URLs. |
 | `CRON_SECRET` | **recommended in production** | Bearer secret for `POST /api/cron/platform-billing` (shared with `/api/cron/rent-ladder`). Run daily from an external scheduler. |
 | `BILLING_DUE_DAY` / `BILLING_GRACE_DAYS` | optional | Recurring monthly invoice due day (default `5`) and grace days after due (default `7`). |
 | `BILLING_REMINDER_CHANNELS` | optional | `sms,whatsapp,email` by default; subset to enable only selected hooks. |
@@ -171,9 +252,9 @@ npm run test:platform-billing-hardening                                         
   retrying); processing failures answer 500 and are safe to retry.
   Validation answers `ResultCode 0` even if logging fails, so a customer
   prompt is never blocked by our bookkeeping.
-- **Amount mismatches**: underpayment never auto-settles (recorded
-  UNMATCHED `amount_mismatch` with hints); overpayment settles and notes
-  the excess as platform credit on the transaction row.
+- **Amount mismatches**: neither partial nor overpaid callbacks auto-settle —
+  both are recorded UNMATCHED (`partial_payment` / `overpayment_review`) with
+  hints for platform-owner review.
 - **Replay & spoof evidence**: every accepted and rejected callback has an
   append-only `mpesa_callbacks` row with the exact raw body and SHA-256 digest;
   `verification_status` distinguishes `token_invalid`, `ip_denied`,

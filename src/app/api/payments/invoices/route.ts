@@ -1,3 +1,4 @@
+import { maskPii } from "@/lib/platform-billing-security";
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
@@ -6,6 +7,8 @@ import { agencies } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { resolveActorContext, requireRoles } from "@/lib/rbac";
 import { requirePlatformOwner } from "@/lib/tenant-guard";
+import { applyBillingRateLimit } from "@/lib/platform-billing-rate-limit";
+import { clientIpFromRequest } from "@/lib/rate-limit";
 import {
   PlatformBillingError,
   createAgencyInvoice,
@@ -82,6 +85,13 @@ export async function GET(request: NextRequest) {
     const actor = await resolveActorContext(request);
     const roleErr = requireRoles(actor, ["admin"], "view platform billing invoices");
     if (roleErr) return roleErr;
+    const limited = applyBillingRateLimit({
+      bucket: "platform-invoices-read",
+      ip: clientIpFromRequest(request),
+      scope: actor.agencyId,
+      limit: 120,
+    });
+    if (limited) return limited;
 
     const isOwner = (await requirePlatformOwner(actor)) === null;
     const agencyParam = request.nextUrl.searchParams.get("agencyId") ?? "";
@@ -129,7 +139,7 @@ export async function GET(request: NextRequest) {
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (error) {
-    console.error("[GET /api/payments/invoices] Error:", error);
+    console.error("[GET /api/payments/invoices] Error:", maskPii(error instanceof Error ? error.message : String(error)));
     return Response.json(
       { error: "Failed to load billing invoices", code: "SERVER_ERROR" },
       { status: 500, headers: { "Cache-Control": "no-store" } }
@@ -143,6 +153,13 @@ export async function POST(request: NextRequest) {
     const actor = await resolveActorContext(request, body ?? undefined);
     const roleErr = requireRoles(actor, ["admin"], "create a platform billing invoice");
     if (roleErr) return roleErr;
+    const limited = applyBillingRateLimit({
+      bucket: "platform-invoices-write",
+      ip: clientIpFromRequest(request),
+      scope: actor.agencyId,
+      limit: 30,
+    });
+    if (limited) return limited;
 
     const parsed = createSchema.safeParse(body ?? {});
     if (!parsed.success) {
@@ -207,7 +224,7 @@ export async function POST(request: NextRequest) {
         { status: error.status, headers: { "Cache-Control": "no-store" } }
       );
     }
-    console.error("[POST /api/payments/invoices] Error:", error);
+    console.error("[POST /api/payments/invoices] Error:", maskPii(error instanceof Error ? error.message : String(error)));
     return Response.json(
       { error: "Failed to create the invoice", code: "SERVER_ERROR" },
       { status: 500, headers: { "Cache-Control": "no-store" } }

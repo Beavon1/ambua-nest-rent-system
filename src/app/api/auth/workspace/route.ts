@@ -99,7 +99,7 @@ export async function POST(request: NextRequest) {
 
     const previousToken = readSessionTokenFromRequest(request);
 
-    const { token, session } = await withDatabaseReady(() =>
+    const { token, refreshToken, refreshExpiresAt, session } = await withDatabaseReady(() =>
       createSession(
         {
           role: "admin",
@@ -144,7 +144,9 @@ export async function POST(request: NextRequest) {
         { headers: { "Cache-Control": "no-store" } }
       ),
       token,
-      session.expiresAt
+      session.expiresAt,
+      refreshToken,
+      refreshExpiresAt
     );
   } catch (error) {
     console.error("[POST /api/auth/workspace] Error:", error);

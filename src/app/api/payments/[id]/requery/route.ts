@@ -1,3 +1,4 @@
+import { maskPii } from "@/lib/platform-billing-security";
 import { NextRequest } from "next/server";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { resolveActorContext, requireRoles } from "@/lib/rbac";
@@ -92,7 +93,7 @@ export async function POST(
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (error) {
-    console.error("[POST /api/payments/:reference/requery] Error:", error);
+    console.error("[POST /api/payments/:reference/requery] Error:", maskPii(error instanceof Error ? error.message : String(error)));
     return Response.json(
       { error: "Failed to re-query the M-Pesa payment status", code: "SERVER_ERROR" },
       { status: 500, headers: { "Cache-Control": "no-store" } }

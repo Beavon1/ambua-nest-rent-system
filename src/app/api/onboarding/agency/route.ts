@@ -396,6 +396,12 @@ export async function POST(request: NextRequest) {
       { status: 201, headers: { "Cache-Control": "no-store" } }
     );
 
-    return withSessionCookie(response, session.token, session.session.expiresAt);
+    return withSessionCookie(
+      response,
+      session.token,
+      session.session.expiresAt,
+      session.refreshToken,
+      session.refreshExpiresAt
+    );
   });
 }

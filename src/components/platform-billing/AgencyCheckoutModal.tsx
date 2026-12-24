@@ -508,8 +508,10 @@ export function AgencyCheckoutModal({
                   <li>Enter your PIN and keep the M-Pesa confirmation SMS.</li>
                 </ol>
                 <p className="mt-2 text-[10px] text-slate-400">
-                  Manual Till payments reconcile automatically by reference; unmatched payments
-                  are matched by our billing desk from the confirmation.
+                  Manual Till payments reconcile automatically by exact reference and amount;
+                  partial or overpaid payments are held for billing-desk review.
+                  <br />
+                  Ambua Nest Realty · +254 722 712 935 · eldorethousefinder.helpdesk@gmail.com
                 </p>
               </div>
             </>

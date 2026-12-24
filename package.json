@@ -10,9 +10,14 @@
     "check:ddl": "node scripts/check-ddl-idempotency.mjs",
     "verify:bootstrap": "tsx scripts/verify-bootstrap.ts",
     "test:sms": "tsx --test scripts/test-sms-matching.ts",
-    "test:platform-billing": "tsx --test scripts/test-platform-billing.ts scripts/test-platform-billing-hardening.ts",
+    "test:platform-billing": "tsx --test scripts/test-platform-billing.ts scripts/test-platform-billing-hardening.ts scripts/test-platform-billing-security.ts",
     "test:platform-billing-hardening": "tsx --test scripts/test-platform-billing-hardening.ts",
+"test:platform-billing-hardening": "tsx --test scripts/test-platform-billing-hardening.ts",
+    "test:platform-billing-security": "tsx --test scripts/test-platform-billing-security.ts",
     "test:commissions": "tsx --test scripts/test-commission-ledger.ts",
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "check:audit": "npm audit --omit=dev --audit-level=high",
+    "simulate:mpesa-billing": "node scripts/simulate-platform-mpesa.mjs"
     "simulate:mpesa-billing": "node scripts/simulate-platform-mpesa.mjs"
   },
   "dependencies": {

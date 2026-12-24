@@ -1,6 +1,20 @@
 import { formatKES } from "@/lib/format";
 import { formatEAT } from "@/lib/time-eat";
+import { PLATFORM_COMPLIANCE } from "@/components/ComplianceFooter";
+import { PLATFORM_TILL_DEFAULT, PLATFORM_TILL_OWNER_DEFAULT } from "@/lib/platform-billing-core";
 import type { PlatformReceiptData } from "./types";
+
+/** Single canonical brand + contact line for every billing output. */
+export const PLATFORM_BILLING_IDENTITY = {
+  legalName: "Ambua Nest Realty",
+  till: PLATFORM_TILL_DEFAULT,
+  tillOwner: PLATFORM_TILL_OWNER_DEFAULT,
+  phone: PLATFORM_COMPLIANCE.phone,
+  email: PLATFORM_COMPLIANCE.contactEmail,
+  businessRegNo: PLATFORM_COMPLIANCE.businessRegNo,
+  kraPin: PLATFORM_COMPLIANCE.kraPin,
+  address: PLATFORM_COMPLIANCE.registeredAddress,
+} as const;
 
 export type PlatformReceiptVariant = "a4" | "thermal80" | "thermal58" | "thermal";
 
@@ -95,7 +109,11 @@ export function PlatformReceipt({
         <p className="mt-2 text-center text-[9px]">
           Confirmed server-side against the Safaricom Daraja callback.
           <br />
-          Thank you.
+          Till {receipt.till || PLATFORM_BILLING_IDENTITY.till} ({receipt.tillOwner || PLATFORM_BILLING_IDENTITY.tillOwner})
+          <br />
+          {PLATFORM_BILLING_IDENTITY.phone} · {PLATFORM_BILLING_IDENTITY.email}
+          <br />
+          {PLATFORM_BILLING_IDENTITY.legalName.toUpperCase()} · Reg: {PLATFORM_BILLING_IDENTITY.businessRegNo} · KRA PIN: {PLATFORM_BILLING_IDENTITY.kraPin}
         </p>
       </div>
     );
@@ -156,6 +174,15 @@ export function PlatformReceipt({
           <strong className="text-2xl font-black text-slate-900">{amount}</strong>
         </p>
       </div>
+      <p className="mt-4 border-t border-slate-200 pt-2.5 text-center text-[9.5px] leading-relaxed text-slate-500">
+        <strong className="text-slate-700">{PLATFORM_BILLING_IDENTITY.legalName.toUpperCase()}</strong>
+        {" · Reg: "}{PLATFORM_BILLING_IDENTITY.businessRegNo}
+        {" · KRA PIN: "}{PLATFORM_BILLING_IDENTITY.kraPin}
+        {" · "}{PLATFORM_BILLING_IDENTITY.address}
+        <br />
+        {PLATFORM_BILLING_IDENTITY.phone} · {PLATFORM_BILLING_IDENTITY.email}
+        {" · M-Pesa Till "}{receipt.till || PLATFORM_BILLING_IDENTITY.till} ({receipt.tillOwner || PLATFORM_BILLING_IDENTITY.tillOwner})
+      </p>
     </div>
   );
 }

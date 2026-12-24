@@ -5,12 +5,20 @@ verify, and the trade-offs that remain.
 
 ## 1. Identity: server-side sessions only
 
-* A session is a random 32-byte token in the cookie `ambua_session`
+* An access session is a random 32-byte token in the cookie `ambua_session`
   (`HttpOnly`, `SameSite=Lax`, `Secure` in production, `Path=/`).
 * The database stores **only** `sha256(token)` (`auth_sessions.token_hash`), so a
   database leak cannot be replayed against the app.
-* TTLs: admin 12 h, portal (landlord/caretaker/tenant) 30 days. Revoking a scope
-  (`revokeSessionsForScope`) deletes every session for it.
+* Short access TTLs: admin 15 min, portal (landlord/caretaker/tenant) 60 min.
+  The rotating refresh cookie `ambua_refresh` (HttpOnly, SameSite=Lax, Secure
+  in prod) lasts 12 h for admin and 30 days for portals.
+  `POST /api/auth/refresh` rotates both tokens on every use, keeps a
+  `family_id`, and revokes the entire family if an already-rotated refresh
+  token is replayed (theft detection). `SessionRefreshProvider` retries any
+  same-origin API 401 once after a successful refresh.
+* Logout (`DELETE /api/auth/session`) revokes the entire refresh family and
+  clears both cookies; revoking a scope (`revokeSessionsForScope`) revokes all
+  its families.
 * Sessions carry their scope: `agency_id`, `landlord_name`, `caretaker_name`,
   `tenant_id`.
 
@@ -74,6 +82,15 @@ portal never receives agency-wide collection totals.
 * `Referrer-Policy: strict-origin-when-cross-origin`
 * `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`
 * `Cache-Control: no-store` on `/api/*`
+
+`src/middleware.ts` also sets the HSTS/nosniff/Referrer-Policy/CSP headers on
+edge-generated responses, locks browser `Origin` on `/api/*` to
+`https://portal.ambuanestrealty.co.ke` and `https://www.ambuanestrealty.co.ke`,
+enforces the env-configured Safaricom callback IP allowlist
+(`MPESA_CALLBACK_ALLOWED_IPS`) at the edge, and rejects new STK Push requests
+immediately when `MPESA_BILLING_KILL_SWITCH` is on (423). Outbound URLs
+(Daraja callbacks, reminder gateways) pass the SSRF host allowlist in
+`src/lib/platform-billing-security.ts`.
 
 `src/middleware.ts` redirects anonymous visitors of `/` and `/portal*` to
 `/login?next=…`. It is a UX gate only — real checks happen per request.
@@ -173,6 +190,43 @@ per-unit accounts live on the tenant; only an admin may change them
 account for their own plots (`tenant_water_balance_updated`), and every reminder
 records the resolved business/account in its audit metadata so a payment dispute
 can be traced to the exact account the tenant was told to use.
+
+## 4d. Retention, deletion and incident response
+
+**Retention / deletion hooks** (`src/lib/platform-billing.ts` →
+`purgeExpiredBillingPii()` / `redactAgencyBillingPii()`, invoked by the daily
+`/api/cron/platform-billing` sweep): plaintext payer phones, sender names and
+raw callback payloads are redacted after 90 days or on workspace deletion,
+consistent with the platform's account-deletion policy. Financial evidence
+(amounts, M-Pesa receipt numbers, SHA-256 phone/digest hashes, timestamps and
+append-only reconciliation audit rows) is retained for dispute resolution and
+statutory record-keeping; no receipt or audit trail is silently erased.
+
+**Concise incident / breach runbook**
+
+1. **Contain money paths first** — set `MPESA_BILLING_KILL_SWITCH=true` in the
+   deploy environment (takes effect at the edge on the next request, no deploy
+   needed). STK Push stops (423) and C2B/STK confirmations queue as UNMATCHED
+   `kill_switch` instead of settling invoices. Keep manual review open for
+   funds already received.
+2. **Revoke credentials** — rotate `MPESA_CALLBACK_TOKEN`,
+   `MPESA_CONSUMER_SECRET`, `MPESA_STK_PASSKEY`, `CRON_SECRET` and any exposed
+   account passwords; revoke affected sessions in `auth_sessions`
+   (`revokeSessionsForScope` / `revokeSessionFamily`); re-register Daraja C2B
+   URLs with the new token.
+3. **Preserve evidence** — `mpesa_callbacks` and `reconciliation_audit_log`
+   are append-only; export their rows, `auth_events`, `audit_logs` and the
+   affected invoice/intent/receipt ids before any cleanup. Do NOT edit audit
+   rows (trigger blocks UPDATE/DELETE).
+4. **Assess scope** — cross-check `verification_status`, `ip_hash`,
+   `actor_id`/`ip`/`timestamp` on reconciliation actions, and any cross-agency
+   403/404 or CORS 403 spikes. Note that phone hashes allow PII-safe joins
+   without exposing raw numbers.
+5. **Notify & record** — follow the Kenya Data Protection Act breach-notification
+   duty to the Office of the Data Protection Commissioner and affected data
+   subjects where personal data was exposed; log the timeline and remediation
+   in the incident record. Only unset the kill switch after reconciliation
+   queue review and verification of a real KES 1 STK + C2B test payment.
 
 ## 5. Known limitations (tracked, not fixed here)
 

@@ -110,7 +110,7 @@ export async function POST(request: NextRequest) {
       const verified = await verifyAccessCode(parsed.data.code);
       if (!verified) return null;
 
-      const { token, session } = await createSession(
+      const { token, refreshToken, refreshExpiresAt, session } = await createSession(
         {
           role: verified.role,
           agencyId: verified.agencyId,
@@ -122,7 +122,7 @@ export async function POST(request: NextRequest) {
         { ip, userAgent }
       );
 
-      return { token, session, verified };
+      return { token, refreshToken, refreshExpiresAt, session, verified };
     });
 
     if (!result) {
@@ -177,7 +177,9 @@ export async function POST(request: NextRequest) {
     return withSessionCookie(
       response,
       result.token,
-      result.session.expiresAt
+      result.session.expiresAt,
+      result.refreshToken,
+      result.refreshExpiresAt
     );
   } catch (error) {
     console.error("[POST /api/auth/login] Error:", error);

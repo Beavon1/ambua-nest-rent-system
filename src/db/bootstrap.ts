@@ -3648,9 +3648,66 @@ $$ LANGUAGE plpgsql`,
     ];
     for (const statement of platformBillingHardeningDdl) await client.query(statement);
 
-    // Migration 0018 — commission receipts (COMMISSION_RECEIVED) with match
-    // status, review flags, landlord/property hints and replay hash. Mirrors
-    // drizzle/0018_commission_receipts.sql exactly.
+// Migration 0018 — remaining security controls: global CheckoutRequestID /
+    // MerchantRequestID uniqueness, hashed-phone C2B fallback, append-only
+    // audit identity, refresh-token rotation columns and canonical branding.
+    // Mirrors drizzle/0018_platform_billing_security.sql.
+    const platformBillingSecurityDdl: string[] = [
+      `CREATE UNIQUE INDEX IF NOT EXISTS "uq_payment_intents_checkout_global" ON "payment_intents"("checkout_request_id") WHERE "checkout_request_id" <> ''`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS "uq_payment_intents_merchant_global" ON "payment_intents"("merchant_request_id") WHERE "merchant_request_id" <> ''`,
+      `ALTER TABLE "mpesa_transactions" ADD COLUMN IF NOT EXISTS "phone_hash" TEXT NOT NULL DEFAULT ''`,
+      `CREATE INDEX IF NOT EXISTS "idx_mpesa_transactions_phone_hash" ON "mpesa_transactions"("phone_hash","match_status")`,
+      `ALTER TABLE "agencies" ADD COLUMN IF NOT EXISTS "owner_phone_hash" TEXT NOT NULL DEFAULT ''`,
+      `CREATE INDEX IF NOT EXISTS "idx_agencies_owner_phone_hash" ON "agencies"("owner_phone_hash")`,
+      `UPDATE "agencies" AS a
+  SET "owner_phone_hash" = encode(sha256(
+    (CASE
+      WHEN n.d ~ '^254[17][0-9]{8}$' THEN n.d
+      WHEN n.d ~ '^0[17][0-9]{8}$' THEN '254' || substring(n.d from 2)
+      WHEN n.d ~ '^[17][0-9]{8}$' THEN '254' || n.d
+      ELSE ''
+    END)::bytea
+  ), 'hex')
+  FROM (
+    SELECT id,
+      regexp_replace(regexp_replace(coalesce("owner_phone", ''), '[^0-9]', '', 'g'), '^00254', '254') AS d
+    FROM "agencies"
+  ) AS n
+  WHERE a.id = n.id AND a."owner_phone_hash" = ''`,
+      `UPDATE "mpesa_transactions" AS t
+  SET "phone_hash" = encode(sha256(
+    (CASE
+      WHEN n.d ~ '^254[17][0-9]{8}$' THEN n.d
+      WHEN n.d ~ '^0[17][0-9]{8}$' THEN '254' || substring(n.d from 2)
+      WHEN n.d ~ '^[17][0-9]{8}$' THEN '254' || n.d
+      ELSE ''
+    END)::bytea
+  ), 'hex')
+  FROM (
+    SELECT id,
+      regexp_replace(regexp_replace(coalesce("phone", ''), '[^0-9]', '', 'g'), '^00254', '254') AS d
+    FROM "mpesa_transactions"
+  ) AS n
+  WHERE t.id = n.id AND t."phone_hash" = ''`,
+      `ALTER TABLE "reconciliation_audit_log" ADD COLUMN IF NOT EXISTS "actor_id" TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE "reconciliation_audit_log" ADD COLUMN IF NOT EXISTS "reason" TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE "reconciliation_audit_log" ADD COLUMN IF NOT EXISTS "ip" TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE "reconciliation_audit_log" ADD COLUMN IF NOT EXISTS "timestamp" TIMESTAMPTZ NOT NULL DEFAULT NOW()`,
+      `CREATE INDEX IF NOT EXISTS "idx_reconciliation_audit_actor" ON "reconciliation_audit_log"("actor_id","timestamp")`,
+      `ALTER TABLE "auth_sessions" ADD COLUMN IF NOT EXISTS "refresh_token_hash" TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE "auth_sessions" ADD COLUMN IF NOT EXISTS "refresh_expires_at" TIMESTAMPTZ`,
+      `ALTER TABLE "auth_sessions" ADD COLUMN IF NOT EXISTS "refresh_rotated_at" TIMESTAMPTZ`,
+      `ALTER TABLE "auth_sessions" ADD COLUMN IF NOT EXISTS "family_id" TEXT NOT NULL DEFAULT ''`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS "uq_auth_sessions_refresh_hash" ON "auth_sessions"("refresh_token_hash") WHERE "refresh_token_hash" <> ''`,
+      `CREATE INDEX IF NOT EXISTS "idx_auth_sessions_family" ON "auth_sessions"("family_id")`,
+      `UPDATE "agencies" SET "display_name" = 'Ambua Nest Realty' WHERE "display_name" ILIKE '%Eldoret House Finder%'`,
+      `UPDATE "agencies" SET "receipt_thank_you_note" = REPLACE("receipt_thank_you_note", ' (Eldoret House Finder)', '') WHERE "receipt_thank_you_note" ILIKE '%Eldoret House Finder%'`,
+    ];
+    for (const statement of platformBillingSecurityDdl) await client.query(statement);
+
+    // Migration 0019 (renumbered from branch's 0018) — commission receipts
+    // (COMMISSION_RECEIVED) with match status, review flags, landlord/property
+    // hints and replay hash. Mirrors drizzle/0019_commission_receipts.sql.
     const commissionReceiptsDdl: string[] = [
       `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS entry_type TEXT NOT NULL DEFAULT 'COMMISSION_RECEIVED'`,
       `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS match_status TEXT NOT NULL DEFAULT 'matched'`,

@@ -19,6 +19,7 @@ import {
   Users,
 } from "lucide-react";
 import { PLATFORM_COMPLIANCE, formatYearEnd } from "./ComplianceFooter";
+import { PlatformBillingAdmin } from "./platform-billing/PlatformBillingAdmin";
 
 interface AgencyRow {
   id: string;
@@ -656,6 +657,9 @@ export function SuperAdminDashboard() {
           </ul>
         )}
       </section>
+
+      {/* Platform billing: Till 9597373 invoices + C2B reconciliation queue */}
+      <PlatformBillingAdmin />
     </div>
   );
 }

@@ -16,6 +16,7 @@ How schema changes reach a database in this project:
 | `drizzle/0009_signatures_esign.sql` | Signature & stamp vault, e-signed receipts and the e-signing module: `signature_vault` (unique per agency+signer), `esign_documents`, `esign_tokens` (hash-only signing links), `esign_signatures` (append-only audit trail, unique per document+party) + signed-receipt snapshot columns on `payments`. Additive, idempotent. |
 | `drizzle/0008_multi_rail_payments.sql` | Multi-rail payments: `agency_receiving_accounts`, `stk_push_requests` (partial-unique `(agency_id, checkout_request_id)`), `landlord_payout_batches`, `payment_intake_rows`, `receipt_stage_events` (+ `payment_mode` / `receiving_mode` / `charge_type` / split amounts / `collection_mode` columns). Additive, idempotent. |
 | `drizzle/0007_whatsapp_per_agency.sql` | Per-agency WhatsApp: `whatsapp_connections` (encrypted credentials + routing key), `whatsapp_automation`, `whatsapp_opt_outs`, `whatsapp_outbound_queue`, `whatsapp_templates`. Additive, idempotent. |
+| `drizzle/0016_platform_billing.sql` | Platform (agency) billing on Till 9597373: `agency_invoices`, `payment_intents` (unique reference, partial-unique idempotency/checkout), `mpesa_transactions` (strictly unique receipt), `mpesa_callbacks` (raw payload log). Additive, idempotent. See `docs/platform-billing.md`. |
 
 ## Rules
 

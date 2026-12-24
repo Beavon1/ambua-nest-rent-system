@@ -3086,6 +3086,223 @@ export type PlotExpenseRow = typeof plotExpenses.$inferSelect;
 export type PayerAliasRow = typeof payerAliases.$inferSelect;
 export type MoveOutSettlementRow = typeof moveOutSettlements.$inferSelect;
 
+/* ========================================================================== *
+ * Platform (agency) billing — Till 9597373 payment automation                 *
+ * ========================================================================== *
+ * Partner agencies owe Ambua Nest Realty subscription / boost / custom
+ * invoices; they pay into Buy Goods Till 9597373 (Beavon Atambo) and Daraja
+ * reconciles server-side. This is deliberately separate from the tenant
+ * rent rails (`stk_push_requests`, `mpesa_ingestion_events`): tenant rent
+ * and platform subscription money must never share an idempotency domain.
+ * The `agencies` table itself is reused (workspace + plan + owner identity).
+ * See `src/lib/platform-billing.ts` and `docs/platform-billing.md`.
+ */
+
+/**
+ * Money owed BY a partner agency TO the platform: one subscription period,
+ * one boost, or one custom invoice. `receiptNumber` is minted in the same
+ * transaction that marks the invoice PAID, so a printed receipt can never
+ * exist for an unpaid invoice.
+ */
+export const agencyInvoices = pgTable(
+  "agency_invoices",
+  {
+    id: text("id").primaryKey(),
+    /** Display reference, e.g. `ANR-INV-2612-8XK4P9`. Globally unique. */
+    reference: text("reference").notNull(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    /** `subscription` | `boost` | `custom` */
+    kind: text("kind").notNull().default("subscription"),
+    description: text("description").notNull().default(""),
+    /** Plan bought when kind = subscription (`starter|pro|unlimited`). */
+    planTier: text("plan_tier").notNull().default(""),
+    months: integer("months").notNull().default(1),
+    /** `YYYY-MM` the subscription period starts, when known. */
+    billingPeriod: text("billing_period").notNull().default(""),
+    amount: doublePrecision("amount").notNull(),
+    currency: text("currency").notNull().default("KES"),
+    /** `PENDING` | `PAID` | `CANCELLED` */
+    status: text("status").notNull().default("PENDING"),
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    /** Snapshot of the settling M-Pesa receipt ("" until paid). */
+    mpesaReceiptNumber: text("mpesa_receipt_number").notNull().default(""),
+    /** Printable receipt number, e.g. `ANR-RCT-2612-8XK4P9` ("" until paid). */
+    receiptNumber: text("receipt_number").notNull().default(""),
+    receiptGeneratedAt: timestamp("receipt_generated_at", { withTimezone: true }),
+    /** Settling `payment_intents.id` snapshot ("" until paid). */
+    paymentIntentId: text("payment_intent_id").notNull().default(""),
+    createdByName: text("created_by_name").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_agency_invoices_reference").on(table.reference),
+    index("idx_agency_invoices_agency_status").on(table.agencyId, table.status),
+    index("idx_agency_invoices_due").on(table.status, table.dueAt),
+  ]
+);
+
+/**
+ * One payable attempt against an `agency_invoices` row.
+ *
+ * `reference` (12 chars, e.g. `ANB2612K7X9Q`) is BOTH the Daraja
+ * AccountReference/BillRefNumber the payer quotes AND the portal polling
+ * key — short enough to type into an M-Pesa prompt, unique in the table.
+ * `idempotencyKey` (client-supplied) and `checkoutRequestId` are partial-
+ * unique per agency so a retried request/callback can never double-charge.
+ */
+export const paymentIntents = pgTable(
+  "payment_intents",
+  {
+    id: text("id").primaryKey(),
+    reference: text("reference").notNull(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    invoiceId: text("invoice_id")
+      .notNull()
+      .references(() => agencyInvoices.id, { onDelete: "cascade" }),
+    amount: doublePrecision("amount").notNull(),
+    currency: text("currency").notNull().default("KES"),
+    /** `PENDING` | `PAID` | `FAILED` | `EXPIRED` */
+    status: text("status").notNull().default("PENDING"),
+    /** `stk_push` | `c2b_manual` */
+    method: text("method").notNull().default("stk_push"),
+    /** Payer phone, canonically `254XXXXXXXXX`. */
+    phone: text("phone").notNull().default(""),
+    payerName: text("payer_name").notNull().default(""),
+    /** Always the platform Till (`9597373`) for this module. */
+    businessShortCode: text("business_short_code").notNull().default("9597373"),
+    /** Snapshot of the BillRefNumber expected from the payer (= reference). */
+    billRefNumber: text("bill_ref_number").notNull().default(""),
+    merchantRequestId: text("merchant_request_id").notNull().default(""),
+    checkoutRequestId: text("checkout_request_id").notNull().default(""),
+    mpesaReceiptNumber: text("mpesa_receipt_number").notNull().default(""),
+    idempotencyKey: text("idempotency_key").notNull().default(""),
+    resultCode: text("result_code").notNull().default(""),
+    resultDesc: text("result_desc").notNull().default(""),
+    attempts: integer("attempts").notNull().default(0),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    lastQueriedAt: timestamp("last_queried_at", { withTimezone: true }),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    createdByName: text("created_by_name").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_payment_intents_reference").on(table.reference),
+    // Partial: intents without a key / checkout id must not collide.
+    uniqueIndex("uq_payment_intents_agency_idempotency")
+      .on(table.agencyId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} <> ''`),
+    uniqueIndex("uq_payment_intents_agency_checkout")
+      .on(table.agencyId, table.checkoutRequestId)
+      .where(sql`${table.checkoutRequestId} <> ''`),
+    index("idx_payment_intents_agency_status").on(table.agencyId, table.status),
+    index("idx_payment_intents_invoice").on(table.invoiceId, table.createdAt),
+    index("idx_payment_intents_receipt").on(table.agencyId, table.mpesaReceiptNumber),
+  ]
+);
+
+/**
+ * Money actually received into Till 9597373.
+ *
+ * `mpesaReceiptNumber` is STRICTLY UNIQUE (no partial index): the same
+ * M-Pesa receipt can credit the platform exactly once, however many times
+ * Safaricom retries a callback. `agencyId/invoiceId/paymentIntentId` stay
+ * NULL while a C2B payment is unmatched — the admin queue matches it later.
+ */
+export const mpesaTransactions = pgTable(
+  "mpesa_transactions",
+  {
+    id: text("id").primaryKey(),
+    mpesaReceiptNumber: text("mpesa_receipt_number").notNull(),
+    agencyId: text("agency_id").references(() => agencies.id, { onDelete: "set null" }),
+    invoiceId: text("invoice_id").references(() => agencyInvoices.id, { onDelete: "set null" }),
+    paymentIntentId: text("payment_intent_id").references(() => paymentIntents.id, {
+      onDelete: "set null",
+    }),
+    amount: doublePrecision("amount").notNull(),
+    phone: text("phone").notNull().default(""),
+    senderName: text("sender_name").notNull().default(""),
+    billRefNumber: text("bill_ref_number").notNull().default(""),
+    businessShortCode: text("business_short_code").notNull().default(""),
+    /** `stk_push` | `c2b` */
+    transactionType: text("transaction_type").notNull().default("c2b"),
+    transTime: timestamp("trans_time", { withTimezone: true }),
+    /** `MATCHED` | `UNMATCHED` | `IGNORED` */
+    matchStatus: text("match_status").notNull().default("UNMATCHED"),
+    /** `reference` | `invoice_reference` | `phone_amount` | `manual` | `amount_mismatch` | `wrong_short_code` */
+    matchReason: text("match_reason").notNull().default(""),
+    reconciledByName: text("reconciled_by_name").notNull().default(""),
+    reconciledAt: timestamp("reconciled_at", { withTimezone: true }),
+    notes: text("notes").notNull().default(""),
+    rawPayload: text("raw_payload").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_mpesa_transactions_receipt").on(table.mpesaReceiptNumber),
+    index("idx_mpesa_transactions_status").on(table.matchStatus, table.createdAt),
+    index("idx_mpesa_transactions_agency").on(table.agencyId, table.createdAt),
+    index("idx_mpesa_transactions_phone").on(table.phone),
+    index("idx_mpesa_transactions_billref").on(table.billRefNumber),
+  ]
+);
+
+/**
+ * Append-only log of every raw Daraja webhook received by this module:
+ * STK callbacks, C2B validations and C2B confirmations. The settlement is
+ * applied separately and atomically; this row is the evidence (and the
+ * replay source) either way. `tokenValid` records the shared-secret guard;
+ * the optional IP allowlist is enforced before a row is written.
+ */
+export const mpesaCallbacks = pgTable(
+  "mpesa_callbacks",
+  {
+    id: text("id").primaryKey(),
+    /** `stk_callback` | `c2b_validation` | `c2b_confirmation` */
+    kind: text("kind").notNull().default("stk_callback"),
+    checkoutRequestId: text("checkout_request_id").notNull().default(""),
+    merchantRequestId: text("merchant_request_id").notNull().default(""),
+    mpesaReceiptNumber: text("mpesa_receipt_number").notNull().default(""),
+    billRefNumber: text("bill_ref_number").notNull().default(""),
+    phone: text("phone").notNull().default(""),
+    amount: doublePrecision("amount").notNull().default(0),
+    resultCode: text("result_code").notNull().default(""),
+    resultDesc: text("result_desc").notNull().default(""),
+    businessShortCode: text("business_short_code").notNull().default(""),
+    rawPayload: text("raw_payload").notNull(),
+    /** SHA-256 of the caller IP — Safaricom egress IPs rotate; hash for audit. */
+    ipHash: text("ip_hash").notNull().default(""),
+    /** TRUE when MPESA_CALLBACK_TOKEN matched (or no token is configured). */
+    tokenValid: boolean("token_valid").notNull().default(false),
+    processed: boolean("processed").notNull().default(false),
+    paymentIntentId: text("payment_intent_id").references(() => paymentIntents.id, {
+      onDelete: "set null",
+    }),
+    mpesaTransactionId: text("mpesa_transaction_id").references(() => mpesaTransactions.id, {
+      onDelete: "set null",
+    }),
+    error: text("error").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_mpesa_callbacks_receipt").on(table.mpesaReceiptNumber),
+    index("idx_mpesa_callbacks_checkout").on(table.checkoutRequestId),
+    index("idx_mpesa_callbacks_kind_created").on(table.kind, table.createdAt),
+  ]
+);
+
+export type AgencyInvoiceRow = typeof agencyInvoices.$inferSelect;
+export type PaymentIntentRow = typeof paymentIntents.$inferSelect;
+export type MpesaTransactionRow = typeof mpesaTransactions.$inferSelect;
+export type MpesaCallbackRow = typeof mpesaCallbacks.$inferSelect;
+
 /**
  * Money actually paid against an approved settlement: remittances to the
  * landlord, or commission received from the landlord. A settlement may be paid

@@ -1517,6 +1517,7 @@ export function AmbuaDashboard({
       items: [
         // WhatsApp is owner/office-manager only, never a field agent.
         ...managerLink({ id: "whatsapp", label: "WhatsApp Connection", icon: MessageCircle, href: "/settings/whatsapp" }),
+        ...managerLink({ id: "billing", label: "Platform Billing", icon: CreditCard, href: "/settings/billing" }),
         { id: "team", label: "Office Team & Roles", icon: Users, href: "/settings/team" },
         { id: "account", label: "Account & Password", icon: KeyRound, href: "/settings/account" },
         // Platform-owner-only: partner agencies never see these.

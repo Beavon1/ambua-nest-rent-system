@@ -8,6 +8,7 @@ import { resolveActorContext } from "@/lib/rbac";
 import { requirePlatformOwner } from "@/lib/tenant-guard";
 import { addDaysIso, parseAgencyDate } from "@/lib/agency-auth";
 import { writeAuditLog } from "@/lib/audit";
+import { PLAN_UNIT_LIMITS } from "@/lib/platform-billing-core";
 
 export const dynamic = "force-dynamic";
 
@@ -15,11 +16,7 @@ const PAID_TIERS = ["starter", "pro", "unlimited"] as const;
 type PaidTier = (typeof PAID_TIERS)[number];
 
 /** Unit ceilings per plan tier — enforced when a plan is activated. */
-const TIER_UNIT_LIMITS: Record<PaidTier, number> = {
-  starter: 100,
-  pro: 500,
-  unlimited: 100000,
-};
+const TIER_UNIT_LIMITS: Record<PaidTier, number> = PLAN_UNIT_LIMITS;
 
 const patchSchema = z.discriminatedUnion("action", [
   z.object({

@@ -3,6 +3,9 @@ import { z } from "zod";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { resolveActorContext } from "@/lib/rbac";
 import { requirePlatformOwner } from "@/lib/tenant-guard";
+import { applyBillingRateLimit } from "@/lib/platform-billing-rate-limit";
+import { clientIpFromRequest } from "@/lib/rate-limit";
+import { maskPii } from "@/lib/platform-billing-security";
 import {
   PlatformBillingError,
   ignoreTransaction,
@@ -85,6 +88,21 @@ export async function POST(
     const actor = await resolveActorContext(request);
     const denied = await requirePlatformOwner(actor);
     if (denied) return denied;
+    // Elevated actions require a real, non-anonymous session so the immutable
+    // audit row always carries a server-derived actor_id.
+    if (!actor.sessionId) {
+      return Response.json(
+        { error: "Forbidden: elevated session required for reconciliation.", code: "ELEVATED_SESSION_REQUIRED" },
+        { status: 403, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+    const limited = applyBillingRateLimit({
+      bucket: "platform-reconciliation-write",
+      ip: clientIpFromRequest(request),
+      scope: actor.sessionId,
+      limit: 60,
+    });
+    if (limited) return limited;
 
     const { id } = await params;
     const transactionId = decodeURIComponent(id ?? "").trim();
@@ -105,8 +123,16 @@ export async function POST(
     }
 
     const matchedBy = actor.actorName || "Platform owner";
+    const actorId = `${actor.sessionId}:${actor.userId || actor.staffRole || "platform-owner"}`;
+    const ip = clientIpFromRequest(request);
     const matchedAt = new Date();
     const data = parsed.data;
+    const auditMeta = {
+      actorId,
+      ip,
+      reason: data.action === "unmatch" ? data.auditReason : data.reconciliationNote,
+      timestamp: matchedAt.toISOString(),
+    };
     if (data.action === "match") {
       const outcome = await withDatabaseReady(() =>
         manualMatchTransaction({
@@ -115,6 +141,8 @@ export async function POST(
           matchedBy,
           reconciliationNote: data.reconciliationNote,
           matchedAt,
+          actorId,
+          ip,
         })
       );
       return Response.json(
@@ -134,6 +162,7 @@ export async function POST(
             action: outcome.audit.action,
             matchedBy: outcome.audit.matchedBy,
             matchedAt: outcome.audit.matchedAt.toISOString(),
+            ...auditMeta,
           },
         },
         { headers: { "Cache-Control": "no-store" } }
@@ -147,6 +176,8 @@ export async function POST(
           matchedBy,
           auditReason: data.auditReason,
           matchedAt,
+          actorId,
+          ip,
         })
       );
       return Response.json(
@@ -167,6 +198,7 @@ export async function POST(
             matchedBy: outcome.audit.matchedBy,
             matchedAt: outcome.audit.matchedAt.toISOString(),
             auditReason: outcome.audit.auditReason,
+            ...auditMeta,
           },
         },
         { headers: { "Cache-Control": "no-store" } }
@@ -179,6 +211,8 @@ export async function POST(
         matchedBy,
         reconciliationNote: data.reconciliationNote,
         matchedAt,
+        actorId,
+        ip,
       })
     );
     return Response.json(
@@ -191,6 +225,7 @@ export async function POST(
           action: outcome.audit.action,
           matchedBy: outcome.audit.matchedBy,
           matchedAt: outcome.audit.matchedAt.toISOString(),
+          ...auditMeta,
         },
       },
       { headers: { "Cache-Control": "no-store" } }
@@ -202,7 +237,10 @@ export async function POST(
         { status: error.status, headers: { "Cache-Control": "no-store" } }
       );
     }
-    console.error("[POST /api/admin/payments/reconciliation/:id] Error:", error);
+    console.error(
+      "[POST /api/admin/payments/reconciliation/:id] Error:",
+      maskPii(error instanceof Error ? error.message : String(error))
+    );
     return Response.json(
       { error: "Failed to reconcile the transaction", code: "SERVER_ERROR" },
       { status: 500, headers: { "Cache-Control": "no-store" } }

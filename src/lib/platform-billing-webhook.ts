@@ -7,6 +7,7 @@
  * HTTPS status, caller IP hash and `verification_status`. Rejected requests
  * return early and can NEVER invoke settlement or mutate `agency_invoices`.
  */
+import { maskPii } from "./platform-billing-security";
 import type { NextRequest } from "next/server";
 import { withDatabaseReady } from "@/db/bootstrap";
 import {
@@ -115,7 +116,7 @@ export async function preparePlatformWebhook<T>(
     );
     callbackId = logged.id;
   } catch (error) {
-    console.error(`[platform-billing] Failed to log accepted ${kind}:`, error);
+    console.error(`[platform-billing] Failed to log accepted ${kind}:`, maskPii(error instanceof Error ? error.message : String(error)));
   }
   return {
     rejected: false,

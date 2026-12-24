@@ -1,8 +1,10 @@
-import { NextRequest } from "next/server";
+import { after, NextRequest } from "next/server";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { applyPlatformStkCallback, updateCallbackLog } from "@/lib/platform-billing";
 import { prepareStkWebhook } from "@/lib/platform-billing-webhook";
-import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/rate-limit";
+import { maskPii } from "@/lib/platform-billing-security";
+import { webhookRateLimit } from "@/lib/platform-billing-rate-limit";
+import { clientIpFromRequest } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -31,43 +33,39 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   const ip = clientIpFromRequest(request);
-  const limit = checkRateLimit({
-    key: "platform-stk-callback",
-    identity: ip,
-    limit: 120,
-    windowMs: 60 * 1000,
-  });
-  if (!limit.ok) return rateLimitResponse(limit.retryAfterMs);
+  const limited = webhookRateLimit(ip, "stk-callback");
+  if (limited) return limited;
 
   const prepared = await prepareStkWebhook(request);
   if (prepared.rejected) return prepared.response;
 
   const { parsed, rawBody, callbackId } = prepared;
-  try {
-    const result = await withDatabaseReady(() =>
-      applyPlatformStkCallback({ parsed, rawPayload: rawBody, callbackLogId: callbackId })
-    );
+  // Fast 200 ACK: Daraja times out slow callbacks and retries them. Settlement
+  // runs asynchronously after the response, still in ONE idempotent DB
+  // transaction guarded by the unique M-Pesa receipt and FOR UPDATE row locks.
+  after(async () => {
+    try {
+      await withDatabaseReady(() =>
+        applyPlatformStkCallback({ parsed, rawPayload: rawBody, callbackLogId: callbackId })
+      );
+    } catch (error) {
+      console.error(
+        "[POST /api/webhooks/mpesa/stk-callback] Settlement error:",
+        maskPii(error instanceof Error ? error.message : String(error))
+      );
+      await updateCallbackLog(callbackId, {
+        processed: false,
+        error: maskPii(error instanceof Error ? error.message : "Processing failed"),
+      }).catch(() => undefined);
+    }
+  });
 
-    return Response.json({
+  return Response.json(
+    {
       ok: true,
-      matched: result.matched,
-      status: result.status ?? "",
-      intentId: result.intentId ?? "",
-      invoiceId: result.invoiceId ?? "",
-      transactionId: result.transactionId ?? "",
-      duplicate: Boolean(result.duplicate),
-      settled: Boolean(result.settled),
-    });
-  } catch (error) {
-    console.error("[POST /api/webhooks/mpesa/stk-callback] Error:", error);
-    await updateCallbackLog(callbackId, {
-      processed: false,
-      error: error instanceof Error ? error.message : "Processing failed",
-    }).catch(() => undefined);
-    // 500 → Safaricom retries; settlement is idempotent by receipt number.
-    return Response.json(
-      { ok: false, error: "Temporary failure processing the STK callback" },
-      { status: 500 }
-    );
-  }
+      accepted: true,
+      message: "Callback acknowledged; settlement is being processed asynchronously.",
+    },
+    { status: 200, headers: { "Cache-Control": "no-store" } }
+  );
 }

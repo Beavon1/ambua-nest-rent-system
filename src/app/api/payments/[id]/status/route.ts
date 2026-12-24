@@ -1,3 +1,4 @@
+import { maskPii } from "@/lib/platform-billing-security";
 import { NextRequest } from "next/server";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { resolveActorContext, requireRoles } from "@/lib/rbac";
@@ -92,7 +93,7 @@ export async function GET(
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (error) {
-    console.error("[GET /api/payments/:reference/status] Error:", error);
+    console.error("[GET /api/payments/:reference/status] Error:", maskPii(error instanceof Error ? error.message : String(error)));
     return Response.json(
       { error: "Failed to check the payment status", code: "SERVER_ERROR" },
       { status: 500, headers: { "Cache-Control": "no-store" } }

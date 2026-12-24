@@ -1,8 +1,11 @@
+import { maskPii } from "@/lib/platform-billing-security";
 import { NextRequest } from "next/server";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { resolveActorContext, requireRoles } from "@/lib/rbac";
 import { requirePlatformOwner } from "@/lib/tenant-guard";
 import { getPaymentStatus, getPlatformReceipt } from "@/lib/platform-billing";
+import { applyBillingRateLimit } from "@/lib/platform-billing-rate-limit";
+import { clientIpFromRequest } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +23,13 @@ export async function GET(
     const actor = await resolveActorContext(request);
     const roleErr = requireRoles(actor, ["admin"], "view a payment receipt");
     if (roleErr) return roleErr;
+    const limited = applyBillingRateLimit({
+      bucket: "platform-receipt",
+      ip: clientIpFromRequest(request),
+      scope: actor.agencyId,
+      limit: 90,
+    });
+    if (limited) return limited;
 
     const { id } = await params;
     const reference = decodeURIComponent(id ?? "").trim();
@@ -57,7 +67,7 @@ export async function GET(
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (error) {
-    console.error("[GET /api/payments/:reference/receipt] Error:", error);
+    console.error("[GET /api/payments/:reference/receipt] Error:", maskPii(error instanceof Error ? error.message : String(error)));
     return Response.json(
       { error: "Failed to load the receipt", code: "SERVER_ERROR" },
       { status: 500, headers: { "Cache-Control": "no-store" } }

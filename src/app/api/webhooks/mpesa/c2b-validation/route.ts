@@ -2,7 +2,9 @@ import { NextRequest } from "next/server";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { updateCallbackLog } from "@/lib/platform-billing";
 import { prepareC2bValidationWebhook } from "@/lib/platform-billing-webhook";
-import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/rate-limit";
+import { clientIpFromRequest } from "@/lib/rate-limit";
+import { webhookRateLimit } from "@/lib/platform-billing-rate-limit";
+import { maskPii } from "@/lib/platform-billing-security";
 
 export const dynamic = "force-dynamic";
 
@@ -26,13 +28,8 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   const ip = clientIpFromRequest(request);
-  const limit = checkRateLimit({
-    key: "platform-c2b-validation",
-    identity: ip,
-    limit: 120,
-    windowMs: 60 * 1000,
-  });
-  if (!limit.ok) return rateLimitResponse(limit.retryAfterMs);
+  const limited = webhookRateLimit(ip, "c2b-validation");
+  if (limited) return limited;
 
   const prepared = await prepareC2bValidationWebhook(request);
   if (prepared.rejected) return prepared.response;
@@ -41,7 +38,10 @@ export async function POST(request: NextRequest) {
     await withDatabaseReady(() => updateCallbackLog(prepared.callbackId, { processed: true }));
     return Response.json({ ResultCode: 0, ResultDesc: "Accepted" });
   } catch (error) {
-    console.error("[POST /api/webhooks/mpesa/c2b-validation] Error:", error);
+    console.error(
+      "[POST /api/webhooks/mpesa/c2b-validation] Error:",
+      maskPii(error instanceof Error ? error.message : String(error))
+    );
     // A failed bookkeeping update must not block the customer's payment at the prompt.
     return Response.json({ ResultCode: 0, ResultDesc: "Accepted" });
   }

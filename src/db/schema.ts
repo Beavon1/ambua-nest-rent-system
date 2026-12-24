@@ -17,6 +17,8 @@ export const agencies = pgTable("agencies", {
   slug: text("slug").notNull().default("ambua-nest"),
   name: text("name").notNull().default("Ambua Nest Realty"),
   displayName: text("display_name").notNull().default("Ambua Nest Realty"),
+  /** SHA-256 of the canonical 254XXXXXXXXX owner phone (PII-safe C2B lookup). */
+  ownerPhoneHash: text("owner_phone_hash").notNull().default(""),
   defaultCommissionRate: doublePrecision("default_commission_rate")
     .notNull()
     .default(5),
@@ -153,7 +155,7 @@ export const agencies = pgTable("agencies", {
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
-});
+}, (table) => [index("idx_agencies_owner_phone_hash").on(table.ownerPhoneHash)]);
 
 export const plots = pgTable(
   "plots",
@@ -1188,9 +1190,19 @@ export const authSessions = pgTable(
       .notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     revokedAt: text("revoked_at").notNull().default(""),
+    /** SHA-256 hash of the opaque refresh token ("" for legacy sessions). */
+    refreshTokenHash: text("refresh_token_hash").notNull().default(""),
+    refreshExpiresAt: timestamp("refresh_expires_at", { withTimezone: true }),
+    refreshRotatedAt: timestamp("refresh_rotated_at", { withTimezone: true }),
+    /** Rotating refresh-token family id; reuse of a rotated token revokes the family. */
+    familyId: text("family_id").notNull().default(""),
   },
   (table) => [
     uniqueIndex("idx_auth_sessions_token_hash").on(table.tokenHash),
+    uniqueIndex("uq_auth_sessions_refresh_token_hash")
+      .on(table.refreshTokenHash)
+      .where(sql`${table.refreshTokenHash} <> ''`),
+    index("idx_auth_sessions_family").on(table.familyId),
     index("idx_auth_sessions_agency").on(table.agencyId),
     index("idx_auth_sessions_role").on(table.role),
     index("idx_auth_sessions_expires").on(table.expiresAt),
@@ -3212,6 +3224,12 @@ export const paymentIntents = pgTable(
     uniqueIndex("uq_payment_intents_agency_checkout")
       .on(table.agencyId, table.checkoutRequestId)
       .where(sql`${table.checkoutRequestId} <> ''`),
+    uniqueIndex("uq_payment_intents_checkout_global")
+      .on(table.checkoutRequestId)
+      .where(sql`${table.checkoutRequestId} <> ''`),
+    uniqueIndex("uq_payment_intents_merchant_global")
+      .on(table.merchantRequestId)
+      .where(sql`${table.merchantRequestId} <> ''`),
     index("idx_payment_intents_agency_status").on(table.agencyId, table.status),
     index("idx_payment_intents_invoice").on(table.invoiceId, table.createdAt),
     index("idx_payment_intents_receipt").on(table.agencyId, table.mpesaReceiptNumber),
@@ -3239,6 +3257,8 @@ export const mpesaTransactions = pgTable(
     }),
     amount: doublePrecision("amount").notNull(),
     phone: text("phone").notNull().default(""),
+    /** SHA-256 of the canonical 254XXXXXXXXX sender phone (PII-safe lookup). */
+    phoneHash: text("phone_hash").notNull().default(""),
     senderName: text("sender_name").notNull().default(""),
     billRefNumber: text("bill_ref_number").notNull().default(""),
     businessShortCode: text("business_short_code").notNull().default(""),
@@ -3267,6 +3287,7 @@ export const mpesaTransactions = pgTable(
     index("idx_mpesa_transactions_status").on(table.matchStatus, table.createdAt),
     index("idx_mpesa_transactions_agency").on(table.agencyId, table.createdAt),
     index("idx_mpesa_transactions_phone").on(table.phone),
+    index("idx_mpesa_transactions_phone_hash").on(table.phoneHash, table.matchStatus),
     index("idx_mpesa_transactions_billref").on(table.billRefNumber),
     index("idx_mpesa_transactions_matched_at").on(table.matchedAt),
   ]
@@ -3343,6 +3364,14 @@ export const reconciliationAuditLog = pgTable(
     matchedBy: text("matched_by").notNull().default(""),
     matchedAt: timestamp("matched_at", { withTimezone: true }).defaultNow().notNull(),
     reconciliationNote: text("reconciliation_note").notNull().default(""),
+    /** Required immutable actor identity for MATCH / UNMATCH / REVERSAL / IGNORE. */
+    actorId: text("actor_id").notNull().default(""),
+    /** Required immutable reason. */
+    reason: text("reason").notNull().default(""),
+    /** Client IP at the time of the action (stored as-is for audit accountability). */
+    ip: text("ip").notNull().default(""),
+    /** Immutable action timestamp (distinct from row creation time). */
+    timestamp: timestamp("timestamp", { withTimezone: true }).defaultNow().notNull(),
     /** Required for UNMATCH / REVERSAL. */
     auditReason: text("audit_reason").notNull().default(""),
     previousMatchStatus: text("previous_match_status").notNull().default(""),
@@ -3356,6 +3385,7 @@ export const reconciliationAuditLog = pgTable(
   (table) => [
     index("idx_reconciliation_audit_tx").on(table.transactionId, table.createdAt),
     index("idx_reconciliation_audit_created").on(table.createdAt),
+    index("idx_reconciliation_audit_actor").on(table.actorId, table.timestamp),
   ]
 );
 

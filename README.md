@@ -931,7 +931,14 @@ Deploy → Clear build cache & deploy*). A fresh build logs
 ```bash
 npm run check:ddl          # static: guards, idempotency, savepoint wrapper in use
 npm run verify:bootstrap   # runtime: needs DATABASE_URL (staging/scratch DB)
+npm run check:secrets      # CI secret scan (working tree)
+npm run check:audit        # CI production dependency audit (high+)
+npm run test:platform-billing-security  # IDOR, tampering, replay, 429, kill switch
 ```
+
+These checks run on every PR in `.github/workflows/security.yml`. Platform
+billing (Till 9597373) security controls and the `MPESA_BILLING_KILL_SWITCH`
+runbook are documented in `docs/platform-billing.md` and `SECURITY.md`.
 
 `check:ddl` fails the build if anyone adds an unguarded `ADD CONSTRAINT`, a bare
 `CREATE TABLE`/`CREATE INDEX`/`ADD COLUMN` in `drizzle/*.sql`, or removes the

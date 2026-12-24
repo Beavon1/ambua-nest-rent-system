@@ -250,7 +250,9 @@ export async function POST(request: NextRequest) {
           { headers: { "Cache-Control": "no-store" } }
         ),
         session.token,
-        session.session.expiresAt
+        session.session.expiresAt,
+        session.refreshToken,
+        session.refreshExpiresAt
       );
     }
 
@@ -376,7 +378,13 @@ export async function POST(request: NextRequest) {
     );
 
     clearRateLimitFailures("agency-login", ip);
-    return withSessionCookie(response, session.token, session.session.expiresAt);
+    return withSessionCookie(
+      response,
+      session.token,
+      session.session.expiresAt,
+      session.refreshToken,
+      session.refreshExpiresAt
+    );
   });
 }
 

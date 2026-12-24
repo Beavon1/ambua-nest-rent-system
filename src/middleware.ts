@@ -1,19 +1,31 @@
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  corsHeadersForOrigin,
+  edgeIpAllowed,
+  isAllowedOrigin,
+  isBillingKillSwitch,
+} from "@/lib/platform-billing-edge-security";
 
 /**
  * Edge gate.
  *
- * Two jobs, both cheap:
+ * Jobs, all cheap and fail-closed where security is involved:
  *
- *  1. SESSION — the authenticated shell (`/dashboard`, `/portal/*`) requires a
+ *  1. TRANSPORT / CORS — HSTS, nosniff, Referrer-Policy, CSP with
+ *     `frame-ancestors 'none'` on every response (including redirects and
+ *     preflights); browser Origin locked to
+ *     `https://portal.ambuanestrealty.co.ke` and
+ *     `https://www.ambuanestrealty.co.ke`.
+ *  2. DARAJA IP ALLOWLIST — when `MPESA_CALLBACK_ALLOWED_IPS` is set, Safaricom
+ *     callbacks are checked at the edge before any route handler runs.
+ *  3. BILLING KILL SWITCH — `MPESA_BILLING_KILL_SWITCH=true` rejects new STK
+ *     Push requests at the edge with 423 (manual reconciliation stays open).
+ *  4. SESSION — the authenticated shell (`/dashboard`, `/portal/*`) requires a
  *     session cookie. This is only a first line: real authorization is always
  *     enforced server-side against the session record (see `src/lib/rbac.ts`),
  *     because a cookie's presence says nothing about whether it is still valid.
- *
- *  2. INDEXING — the only indexable routes are `/` and `/signup`. Everything
- *     else that the app serves gets `X-Robots-Tag: noindex, nofollow`, so a
- *     crawler that ignores robots.txt still cannot index the console, the
- *     super-admin area, the portals or the API.
+ *  5. INDEXING — the only indexable routes are `/` and `/signup`. Everything
+ *     else gets `X-Robots-Tag: noindex, nofollow` and `Cache-Control: no-store`.
  *
  * Tokenized caretaker / landlord links (`/portal/caretaker/<token>` and
  * `/portal/landlord/<token>`) use the token in the URL as the credential, so
@@ -27,6 +39,8 @@ const PUBLIC_TOKEN_PORTAL = /^\/portal\/(caretaker|landlord|tenant)\/[A-Za-z0-9_
 
 /** Routes that need a session cookie before the shell is rendered at all. */
 const SESSION_GATED = /^\/(dashboard|portal)(\/|$)/;
+
+const MPESA_WEBHOOK = /^\/api\/webhooks\/mpesa\//;
 
 /**
  * Private surface: never indexed. Covers the exact paths named in the brief
@@ -52,6 +66,37 @@ const PRIVATE_PREFIXES = [
 /** `/signup` shares the `/sign` prefix, so it is explicitly protected here. */
 const PUBLIC_ROUTES = new Set(["/", "/signup", "/robots.txt", "/sitemap.xml"]);
 
+const isProd = process.env.NODE_ENV === "production";
+
+const CSP = [
+  "default-src 'self'",
+  "base-uri 'self'",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+  `script-src 'self' 'unsafe-inline'${isProd ? "" : " 'unsafe-eval'"}`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data:",
+  `connect-src 'self'${isProd ? "" : " ws: wss:"}`,
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+].join("; ");
+
+function withEdgeSecurityHeaders(response: NextResponse): NextResponse {
+  response.headers.set("X-Content-Type-Options", "nosniff");
+  response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  response.headers.set("X-Frame-Options", "DENY");
+  response.headers.set("Content-Security-Policy", CSP);
+  if (process.env.NODE_ENV === "production") {
+    response.headers.set(
+      "Strict-Transport-Security",
+      "max-age=63072000; includeSubDomains; preload"
+    );
+  }
+  return response;
+}
+
 function withNoIndex(response: NextResponse): NextResponse {
   response.headers.set("X-Robots-Tag", "noindex, nofollow");
   return response;
@@ -65,13 +110,59 @@ function isPrivatePath(pathname: string): boolean {
   );
 }
 
+function jsonError(status: number, code: string, error: string): NextResponse {
+  return withEdgeSecurityHeaders(
+    NextResponse.json({ error, code }, { status, headers: { "Cache-Control": "no-store" } })
+  );
+}
+
 export function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  const isApi = pathname === "/api" || pathname.startsWith("/api/");
+
+  if (isApi) {
+    const origin = request.headers.get("origin");
+    // Browser requests may only come from the two official portal origins.
+    // Server-to-server callers (Daraja, cron, curl) send no Origin header.
+    if (origin && !isAllowedOrigin(origin)) {
+      return jsonError(403, "CORS_ORIGIN_DENIED", "Origin is not allowed.");
+    }
+    const cors = corsHeadersForOrigin(origin);
+    if (request.method === "OPTIONS") {
+      if (!origin) return jsonError(403, "CORS_ORIGIN_DENIED", "Preflight requires an allowed Origin.");
+      const response = new NextResponse(null, { status: 204 });
+      for (const [key, value] of Object.entries(cors)) response.headers.set(key, value);
+      response.headers.set("Cache-Control", "no-store");
+      return withEdgeSecurityHeaders(withNoIndex(response));
+    }
+
+    // Edge Safaricom allowlist — same env var as the route-level webhook guard.
+    if (MPESA_WEBHOOK.test(pathname)) {
+      const allowlist = process.env.MPESA_CALLBACK_ALLOWED_IPS;
+      if (allowlist && allowlist.trim()) {
+        const xff = (request.headers.get("x-forwarded-for") ?? "").split(",")[0]?.trim() ?? "";
+        const realIp = (request.headers.get("x-real-ip") ?? "").trim();
+        const ip = realIp || xff;
+        if (!edgeIpAllowed(ip, allowlist)) {
+          return jsonError(403, "IP_DENIED", "Callback source is not allowlisted.");
+        }
+      }
+    }
+
+    // Immediate kill switch for new STK Push prompts; manual reconciliation
+    // queues remain available for funds already received.
+    if (pathname === "/api/payments/stk-push" && request.method === "POST" && isBillingKillSwitch()) {
+      return jsonError(423, "BILLING_PAUSED", "M-Pesa billing is temporarily paused.");
+    }
+  }
 
   if (PUBLIC_TOKEN_PORTAL.test(pathname)) {
     const response = NextResponse.next();
+    for (const [key, value] of Object.entries(corsHeadersForOrigin(request.headers.get("origin")))) {
+      response.headers.set(key, value);
+    }
     response.headers.set("Cache-Control", "no-store");
-    return withNoIndex(response);
+    return withEdgeSecurityHeaders(withNoIndex(response));
   }
 
   const token = request.cookies.get(SESSION_COOKIE)?.value;
@@ -84,15 +175,18 @@ export function middleware(request: NextRequest) {
     if (target && target !== "/") url.searchParams.set("next", target);
     const response = NextResponse.redirect(url);
     response.headers.set("Cache-Control", "no-store");
-    return withNoIndex(response);
+    return withEdgeSecurityHeaders(withNoIndex(response));
   }
 
   const response = NextResponse.next();
+  for (const [key, value] of Object.entries(corsHeadersForOrigin(request.headers.get("origin")))) {
+    response.headers.set(key, value);
+  }
   if (isPrivatePath(pathname)) {
     response.headers.set("Cache-Control", "no-store");
     withNoIndex(response);
   }
-  return response;
+  return withEdgeSecurityHeaders(response);
 }
 
 export const config = {

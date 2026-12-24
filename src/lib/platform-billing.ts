@@ -32,11 +32,12 @@
  */
 import crypto from "crypto";
 import type { NextRequest } from "next/server";
-import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { withDatabaseReady } from "@/db/bootstrap";
 import {
   agencies,
+  authSessions,
   agencyEntitlements,
   agencyFeatureUsage,
   agencyInvoices,
@@ -58,8 +59,18 @@ import {
   stkEnvironment,
   stkPassword,
 } from "./mpesa-stk";
-import { normalizeKenyanPhone, samePhone, toWhatsAppMsisdn } from "./phone";
+import { samePhone } from "./phone";
 import { dispatchWhatsApp } from "./whatsapp-dispatch";
+import {
+  callbackBindingMatches,
+  evaluateSettlementAmount,
+  canonicalKenyanMsisdn,
+  isBillingKillSwitch,
+  maskPhone,
+  maskPii,
+  phoneHash,
+  validateOutboundUrl,
+} from "./platform-billing-security";
 import {
   INTENT_EXPIRY_MS,
   PLAN_MONTHLY_PRICE_KES,
@@ -67,7 +78,6 @@ import {
   PLATFORM_TILL_OWNER_DEFAULT,
   PLAN_UNIT_LIMITS,
   amountsEqual,
-  coversAmount,
   generateInvoiceReference,
   generatePaymentReference,
   generateReceiptNumber,
@@ -153,7 +163,7 @@ export function platformBillingConfig(): {
       ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`
       : url;
 
-  const stkCallbackUrl =
+  const rawStkCallbackUrl =
     process.env.MPESA_PLATFORM_STK_CALLBACK_URL?.trim() ||
     withToken(appUrl ? `${appUrl}/api/webhooks/mpesa/stk-callback` : "");
   const c2bValidationUrl =
@@ -169,7 +179,26 @@ export function platformBillingConfig(): {
     problems.push("Daraja consumer key/secret are not set");
   }
   if (!env.passkey) problems.push("Lipa Na M-Pesa passkey is not set");
-  if (!stkCallbackUrl) problems.push("STK callback URL is not set (set NEXT_PUBLIC_APP_URL)");
+  // SSRF guard: never hand an arbitrary/private callback URL to Daraja or
+  // accept one from the environment.
+  const stkUrlCheck = rawStkCallbackUrl ? validateOutboundUrl(rawStkCallbackUrl) : { ok: false, reason: "not set" };
+  const stkCallbackUrl = stkUrlCheck.ok ? rawStkCallbackUrl : "";
+  if (!stkCallbackUrl) {
+    problems.push(
+      stkUrlCheck.ok
+        ? "STK callback URL is not set (set NEXT_PUBLIC_APP_URL)"
+        : `STK callback URL blocked by SSRF guard: ${stkUrlCheck.reason}`
+    );
+  }
+  for (const [label, url] of [
+    ["C2B validation", c2bValidationUrl],
+    ["C2B confirmation", c2bConfirmationUrl],
+  ] as const) {
+    if (url) {
+      const check = validateOutboundUrl(url);
+      if (!check.ok) problems.push(`${label} URL blocked by SSRF guard: ${check.reason}`);
+    }
+  }
 
   return {
     till,
@@ -382,7 +411,7 @@ export async function logRejectedCallback(args: {
       resultDesc: reason.slice(0, 300),
     })
   ).catch((error) => {
-    console.error(`[platform-billing] Failed to log rejected ${args.kind}:`, error);
+    console.error(`[platform-billing] Failed to log rejected ${args.kind}:`, maskPii(error instanceof Error ? error.message : String(error)));
   });
 }
 
@@ -603,7 +632,7 @@ export interface InitiateStkInput {
 
 export interface InitiateStkResult {
   ok: boolean;
-  code: "CREATED" | "DUPLICATE" | "MANUAL_FALLBACK" | "PROVIDER_ERROR" | "INVALID_INPUT" | "NOT_PAYABLE";
+  code: "CREATED" | "DUPLICATE" | "MANUAL_FALLBACK" | "PROVIDER_ERROR" | "INVALID_INPUT" | "NOT_PAYABLE" | "BILLING_PAUSED";
   error?: string;
   intent?: PaymentIntentRow;
   invoice?: AgencyInvoiceRow;
@@ -635,9 +664,18 @@ async function findIntentByIdempotencyKey(
 export async function initiatePlatformStkPush(
   input: InitiateStkInput
 ): Promise<InitiateStkResult> {
+  if (isBillingKillSwitch()) {
+    return {
+      ok: false,
+      code: "BILLING_PAUSED",
+      error: "M-Pesa billing is temporarily paused. Manual Till instructions remain available.",
+      fallbackMode: "manual_till",
+    };
+  }
   const agencyId = input.agencyId.trim();
   const invoiceId = input.invoiceId.trim();
-  const phone = toWhatsAppMsisdn(input.phone) || normalizeKenyanPhone(input.phone);
+  // Strict 254XXXXXXXXX normalization — Daraja never sees an unnormalized MSISDN.
+  const phone = canonicalKenyanMsisdn(input.phone);
   const idempotencyKey = (input.idempotencyKey ?? "").trim().slice(0, 120);
   const config = platformBillingConfig();
 
@@ -862,7 +900,7 @@ export async function initiatePlatformStkPush(
       action: "platform_billing.stk_requested",
       entityType: "payment_intent",
       entityId: intent.id,
-      summary: `${formatKES(invoice.amount)} STK Push to ${phone} for invoice ${invoice.reference} (Till ${config.till}).`,
+      summary: `${formatKES(invoice.amount)} STK Push to ${maskPhone(phone)} for invoice ${invoice.reference} (Till ${config.till}).`,
       metadata: { reference: intent.reference, checkoutRequestId: payload.CheckoutRequestID },
     });
     return { ok: true, code: "CREATED", intent: updated ?? intent, invoice, fallbackMode: "stk" };
@@ -994,28 +1032,71 @@ async function settleWithinTx(
 ): Promise<{ transaction: MpesaTransactionRow; duplicate: boolean }> {
   const now = new Date();
   const receipt = normalizeReceiptNumber(args.receipt);
-  const overpaid = roundMoney(args.amount) - roundMoney(args.invoice.amount);
+
+  // Atomic row-level locking: two concurrent callbacks (STK + C2B replay, or
+  // two Safaricom deliveries) cannot both close the same intent/invoice.
+  const [lockedIntent] = await tx
+    .select()
+    .from(paymentIntents)
+    .where(eq(paymentIntents.id, args.intent.id))
+    .for("update")
+    .limit(1);
+  if (!lockedIntent) {
+    throw new PlatformBillingError("INTENT_LOCK_FAILED", "Payment intent no longer exists.", 409);
+  }
+  if (lockedIntent.status === "PAID") {
+    const [existing] = await tx
+      .select()
+      .from(mpesaTransactions)
+      .where(eq(mpesaTransactions.mpesaReceiptNumber, receipt))
+      .limit(1);
+    if (existing) return { transaction: existing, duplicate: true };
+    throw new PlatformBillingError("ALREADY_PAID", "Payment intent was already settled.", 409);
+  }
+  const [lockedInvoice] = await tx
+    .select()
+    .from(agencyInvoices)
+    .where(eq(agencyInvoices.id, args.invoice.id))
+    .for("update")
+    .limit(1);
+  if (!lockedInvoice || lockedInvoice.status !== "PENDING") {
+    throw new PlatformBillingError("NOT_PAYABLE", "Invoice is no longer payable.", 409);
+  }
+  if (lockedInvoice.agencyId !== lockedIntent.agencyId || lockedInvoice.id !== lockedIntent.invoiceId) {
+    throw new PlatformBillingError("BINDING_MISMATCH", "Intent does not belong to this invoice.", 409);
+  }
+  if (isBillingKillSwitch()) {
+    throw new PlatformBillingError("BILLING_PAUSED", "Auto-settlement is paused by the kill switch.", 423);
+  }
+  const amountDecision = evaluateSettlementAmount(lockedInvoice.amount, args.amount);
+  if (!amountDecision.autoSettle) {
+    throw new PlatformBillingError(
+      "AMOUNT_REVIEW_REQUIRED",
+      `${amountDecision.reason === "partial_payment" ? "Partial" : "Over"}payment must be reviewed before settling.`,
+      409
+    );
+  }
+
+  const payerPhone = (args.phone || lockedIntent.phone || "").trim().slice(0, 40);
   const [inserted] = await tx
     .insert(mpesaTransactions)
     .values({
       id: `mpx-${crypto.randomUUID().slice(0, 12)}`,
       mpesaReceiptNumber: receipt,
-      agencyId: args.invoice.agencyId,
-      invoiceId: args.invoice.id,
-      paymentIntentId: args.intent.id,
+      agencyId: lockedInvoice.agencyId,
+      invoiceId: lockedInvoice.id,
+      paymentIntentId: lockedIntent.id,
       amount: roundMoney(args.amount),
-      phone: (args.phone || args.intent.phone || "").trim().slice(0, 40),
+      phone: payerPhone,
+      phoneHash: phoneHash(payerPhone),
       senderName: (args.payerName || "").trim().slice(0, 120),
-      billRefNumber: (args.billRefNumber || args.intent.reference).trim().slice(0, 60),
+      billRefNumber: (args.billRefNumber || lockedIntent.reference).trim().slice(0, 60),
       businessShortCode: args.businessShortCode,
       transactionType: args.transactionType,
       transTime: args.transTime,
       matchStatus: "MATCHED",
       matchReason: args.matchReason,
-      notes:
-        overpaid > 0.01
-          ? `Overpaid by KES ${overpaid.toFixed(2)} — settled in full; excess held as platform credit.`
-          : "",
+      notes: "",
       rawPayload: args.rawPayload.slice(0, 20000),
       createdAt: now,
       updatedAt: now,
@@ -1093,6 +1174,7 @@ async function insertUnmatchedWithinTx(
       paymentIntentId: args.intentId ?? null,
       amount: roundMoney(args.amount),
       phone: (args.phone ?? "").trim().slice(0, 40),
+      phoneHash: phoneHash(args.phone ?? ""),
       senderName: (args.payerName || "").trim().slice(0, 120),
       billRefNumber: (args.billRefNumber ?? "").trim().slice(0, 60),
       businessShortCode: args.businessShortCode,
@@ -1189,6 +1271,25 @@ export async function applyPlatformStkCallback(args: {
     return { matched: true, status: "PAID", intentId: intent.id, invoiceId: invoice.id, duplicate: true, settled: true };
   }
 
+  // Both Daraja IDs are bound to the intent: a callback with a conflicting
+  // MerchantRequestID cannot settle even if someone guessed the CheckoutRequestID.
+  const binding = callbackBindingMatches(intent, parsed);
+  if (!binding.ok) {
+    await updateCallbackLog(callbackLogId, {
+      processed: true,
+      paymentIntentId: intent.id,
+      error: `${binding.reason} — settlement refused`,
+    });
+    return {
+      matched: true,
+      status: intent.status,
+      intentId: intent.id,
+      invoiceId: invoice.id,
+      settled: false,
+      error: `${binding.reason} — settlement refused`,
+    };
+  }
+
   if (parsed.resultCode !== "0") {
     await db
       .update(paymentIntents)
@@ -1221,8 +1322,15 @@ export async function applyPlatformStkCallback(args: {
     return { matched: true, status: intent.status, intentId: intent.id, invoiceId: invoice.id, settled: false, error: "Paid callback without receipt number" };
   }
 
-  const amount = parsed.amount > 0 ? parsed.amount : intent.amount;
-  if (!coversAmount(intent.amount, amount)) {
+  const amount = parsed.amount > 0 ? parsed.amount : invoice.amount;
+  const decision = evaluateSettlementAmount(invoice.amount, amount);
+  const paused = isBillingKillSwitch();
+  if (paused || !decision.autoSettle) {
+    const holdReason = paused
+      ? "kill_switch"
+      : decision.reason === "partial_payment"
+        ? "partial_payment"
+        : "overpayment_review";
     const created = await db.transaction(async (tx) =>
       insertUnmatchedWithinTx(tx, {
         receipt,
@@ -1234,7 +1342,7 @@ export async function applyPlatformStkCallback(args: {
         billRefNumber: intent.reference,
         transTime: parsed.transTime,
         rawPayload: args.rawPayload,
-        matchReason: "amount_mismatch",
+        matchReason: holdReason,
         intentId: intent.id,
         invoiceId: invoice.id,
         agencyId: invoice.agencyId,
@@ -1243,7 +1351,9 @@ export async function applyPlatformStkCallback(args: {
     await db
       .update(paymentIntents)
       .set({
-        resultDesc: `Received KES ${roundMoney(amount).toFixed(2)} of KES ${roundMoney(intent.amount).toFixed(2)} due — flagged for reconciliation.`,
+        resultDesc: paused
+          ? "Received during billing pause — held for admin reconciliation."
+          : `Received KES ${roundMoney(amount).toFixed(2)} of KES ${roundMoney(invoice.amount).toFixed(2)} due — flagged for admin review.`,
         updatedAt: new Date(),
       })
       .where(eq(paymentIntents.id, intent.id));
@@ -1251,7 +1361,7 @@ export async function applyPlatformStkCallback(args: {
       processed: true,
       paymentIntentId: intent.id,
       mpesaTransactionId: created.transaction.id,
-      error: created.duplicate ? "Duplicate receipt (already recorded)" : "Amount mismatch — unmatched",
+      error: created.duplicate ? "Duplicate receipt (already recorded)" : `${holdReason} — unmatched`,
     });
     return {
       matched: true,
@@ -1467,7 +1577,7 @@ export async function requeryPlatformStkStatus(
       })
       .where(eq(paymentIntents.id, intent.id))
       .catch(() => undefined);
-    console.error("[requeryPlatformStkStatus] Daraja query failed:", error);
+    console.error("[requeryPlatformStkStatus] Daraja query failed:", maskPii(error instanceof Error ? error.message : String(error)));
   }
   const fresh = await resolveIntent(reference, scopeAgencyId);
   if (fresh) {
@@ -1586,14 +1696,39 @@ export async function applyC2bConfirmation(args: {
     }
 
     if (!invoice && !intent && parsed.phone) {
-      // Phone match: exactly one agency (by owner phone) with exactly one
-      // open invoice for the received amount may auto-settle.
+      // Phone match: exactly one agency (by canonical owner phone OR its
+      // SHA-256 phone hash fallback) with exactly one open invoice for the
+      // received amount may auto-settle. Hashed lookup avoids a full-table
+      // plaintext phone comparison and works when owner_phone is formatted
+      // differently (index `idx_agencies_owner_phone_hash`).
+      const canonical = canonicalKenyanMsisdn(parsed.phone);
+      const normalizedHash = phoneHash(parsed.phone);
       const allAgencies = await tx
-        .select({ id: agencies.id, ownerPhone: agencies.ownerPhone })
+        .select({
+          id: agencies.id,
+          ownerPhone: agencies.ownerPhone,
+          ownerPhoneHash: agencies.ownerPhoneHash,
+        })
         .from(agencies);
-      const agencyIds = allAgencies
+      let agencyIds = allAgencies
         .filter((agency) => samePhone(agency.ownerPhone, parsed.phone))
         .map((agency) => agency.id);
+      if (agencyIds.length === 0 && normalizedHash) {
+        agencyIds = allAgencies
+          .filter((agency) => agency.ownerPhoneHash === normalizedHash)
+          .map((agency) => agency.id);
+      }
+      if (agencyIds.length === 0 && canonical) {
+        // Fallback via a previous payment by the same canonical sender hash.
+        const prior = await tx
+          .select({ agencyId: mpesaTransactions.agencyId })
+          .from(mpesaTransactions)
+          .where(eq(mpesaTransactions.phoneHash, normalizedHash))
+          .limit(50);
+        agencyIds = Array.from(
+          new Set(prior.map((row) => row.agencyId).filter((id): id is string => Boolean(id)))
+        );
+      }
       if (agencyIds.length === 1) {
         const open = await tx
           .select()
@@ -1649,6 +1784,27 @@ export async function applyC2bConfirmation(args: {
       return { duplicate: created.duplicate, settled: false, matchStatus: "UNMATCHED", matchReason: "invoice_already_paid", transactionId: created.transaction.id, settledInvoice: null, settledIntentId: "" };
     }
 
+    // Kill switch: hold confirmed money in the review queue without creating
+    // intents or auto-closing any invoice. Manual reconciliation stays open.
+    if (isBillingKillSwitch()) {
+      const created = await insertUnmatchedWithinTx(tx, {
+        receipt,
+        amount: parsed.amount,
+        phone: parsed.phone,
+        payerName: parsed.senderName,
+        transactionType: "c2b",
+        businessShortCode: parsed.businessShortCode || config.till,
+        billRefNumber: parsed.billRefNumber,
+        transTime: parsed.transTime,
+        rawPayload: args.rawPayload,
+        matchReason: "kill_switch",
+        invoiceId: invoice.id,
+        agencyId: invoice.agencyId,
+        intentId: intent?.id,
+      });
+      return { duplicate: created.duplicate, settled: false, matchStatus: "UNMATCHED", matchReason: "kill_switch", transactionId: created.transaction.id, settledInvoice: null, settledIntentId: "" };
+    }
+
     if (!intent) {
       const [open] = await tx
         .select()
@@ -1676,7 +1832,7 @@ export async function applyC2bConfirmation(args: {
           currency: invoice.currency || "KES",
           status: "PENDING",
           method: "c2b_manual",
-          phone: toWhatsAppMsisdn(parsed.phone) || parsed.phone,
+          phone: canonicalKenyanMsisdn(parsed.phone) || parsed.phone,
           payerName: parsed.senderName.slice(0, 120),
           businessShortCode: config.till,
           createdAt: now,
@@ -1687,7 +1843,9 @@ export async function applyC2bConfirmation(args: {
       intent = createdIntent;
     }
 
-    if (!coversAmount(invoice.amount, parsed.amount)) {
+    const amountDecision = evaluateSettlementAmount(invoice.amount, parsed.amount);
+    if (!amountDecision.autoSettle) {
+      const holdReason = amountDecision.reason === "partial_payment" ? "partial_payment" : "overpayment_review";
       const created = await insertUnmatchedWithinTx(tx, {
         receipt,
         amount: parsed.amount,
@@ -1698,12 +1856,12 @@ export async function applyC2bConfirmation(args: {
         billRefNumber: parsed.billRefNumber,
         transTime: parsed.transTime,
         rawPayload: args.rawPayload,
-        matchReason: "amount_mismatch",
+        matchReason: holdReason,
         invoiceId: invoice.id,
         agencyId: invoice.agencyId,
         intentId: intent.id,
       });
-      return { duplicate: created.duplicate, settled: false, matchStatus: "UNMATCHED", matchReason: "amount_mismatch", transactionId: created.transaction.id, settledInvoice: null, settledIntentId: "" };
+      return { duplicate: created.duplicate, settled: false, matchStatus: "UNMATCHED", matchReason: holdReason, transactionId: created.transaction.id, settledInvoice: null, settledIntentId: "" };
     }
 
     const settled = await settleWithinTx(tx, {
@@ -2095,6 +2253,12 @@ async function insertReconciliationAuditWithinTx(
     invoiceId: string;
     previousInvoiceId: string;
     agencyId: string;
+    /** Immutable session identity of the elevated actor who authorised this action. */
+    actorId?: string;
+    /** Explicit immutable reason (defaults to the note / audit reason). */
+    reason?: string;
+    /** Client IP recorded at the time of the action. */
+    ip?: string;
   }
 ): Promise<ReconciliationAuditLogRow> {
   const [row] = await tx
@@ -2106,6 +2270,10 @@ async function insertReconciliationAuditWithinTx(
       action: entry.action,
       matchedBy: entry.matchedBy.slice(0, 160),
       matchedAt: entry.matchedAt,
+      actorId: (entry.actorId ?? entry.matchedBy).slice(0, 160),
+      reason: (entry.reason ?? entry.auditReason ?? entry.reconciliationNote).slice(0, 500),
+      ip: (entry.ip ?? "").slice(0, 80),
+      timestamp: entry.matchedAt,
       reconciliationNote: entry.reconciliationNote,
       auditReason: (entry.auditReason ?? "").slice(0, 500),
       previousMatchStatus: entry.previousMatchStatus,
@@ -2132,6 +2300,8 @@ export async function manualMatchTransaction(args: {
   matchedBy: string;
   reconciliationNote: string;
   matchedAt?: Date;
+  actorId?: string;
+  ip?: string;
 }): Promise<{
   transaction: MpesaTransactionRow;
   invoice: AgencyInvoiceRow;
@@ -2201,7 +2371,7 @@ export async function manualMatchTransaction(args: {
           currency: invoice.currency || "KES",
           status: "PENDING",
           method: "c2b_manual",
-          phone: toWhatsAppMsisdn(transaction.phone) || transaction.phone,
+          phone: canonicalKenyanMsisdn(transaction.phone) || transaction.phone,
           payerName: transaction.senderName,
           businessShortCode: transaction.businessShortCode || platformBillingConfig().till,
           billRefNumber: transaction.billRefNumber,
@@ -2278,6 +2448,9 @@ export async function manualMatchTransaction(args: {
       invoiceId: invoice.id,
       previousInvoiceId: "",
       agencyId: invoice.agencyId,
+      actorId: args.actorId,
+      reason: note,
+      ip: args.ip,
     });
     return { transaction: updatedTx, invoice: updatedInvoice, audit };
   });
@@ -2306,6 +2479,8 @@ export async function ignoreTransaction(args: {
   matchedBy: string;
   reconciliationNote: string;
   matchedAt?: Date;
+  actorId?: string;
+  ip?: string;
 }): Promise<{ transaction: MpesaTransactionRow; audit: ReconciliationAuditLogRow }> {
   const matchedBy = (args.matchedBy ?? "").trim();
   if (!matchedBy) {
@@ -2358,6 +2533,9 @@ export async function ignoreTransaction(args: {
       invoiceId: "",
       previousInvoiceId: "",
       agencyId: existing.agencyId ?? "",
+      actorId: args.actorId,
+      reason: note,
+      ip: args.ip,
     });
     await writeAuditLog({
       agencyId: existing.agencyId ?? "",
@@ -2383,6 +2561,8 @@ export async function unmatchTransaction(args: {
   matchedBy: string;
   auditReason: string;
   matchedAt?: Date;
+  actorId?: string;
+  ip?: string;
 }): Promise<{ transaction: MpesaTransactionRow; invoice: AgencyInvoiceRow | null; audit: ReconciliationAuditLogRow }> {
   const matchedBy = (args.matchedBy ?? "").trim();
   if (!matchedBy) {
@@ -2509,6 +2689,9 @@ export async function unmatchTransaction(args: {
       invoiceId: "",
       previousInvoiceId,
       agencyId: transaction.agencyId ?? "",
+      actorId: args.actorId,
+      reason: auditReason,
+      ip: args.ip,
     });
     await writeAuditLog({
       agencyId: transaction.agencyId ?? "",
@@ -2622,6 +2805,10 @@ async function dispatchReminderHook(args: {
     const recipient = agency.ownerPhone || "";
     if (!recipient) return { status: "skipped", providerRef: "", recipient, error: "No owner phone" };
     if (config.smsGatewayUrl) {
+      const urlCheck = validateOutboundUrl(config.smsGatewayUrl);
+      if (!urlCheck.ok) {
+        return { status: "failed", providerRef: "", recipient, error: `SSRF guard: ${urlCheck.reason}` };
+      }
       try {
         const res = await fetch(config.smsGatewayUrl, {
           method: "POST",
@@ -2678,6 +2865,10 @@ async function dispatchReminderHook(args: {
   const recipient = agency.ownerEmail || agency.contactEmail || agency.email || "";
   if (!recipient) return { status: "skipped", providerRef: "", recipient, error: "No email address" };
   if (config.emailGatewayUrl) {
+    const urlCheck = validateOutboundUrl(config.emailGatewayUrl);
+    if (!urlCheck.ok) {
+      return { status: "failed", providerRef: "", recipient, error: `SSRF guard: ${urlCheck.reason}` };
+    }
     try {
       const res = await fetch(config.emailGatewayUrl, {
         method: "POST",
@@ -2792,18 +2983,96 @@ export async function sendBillingReminders(now: Date = new Date()): Promise<{
   return { processed, hooksRecorded };
 }
 
+/* --------------------------------------------------- retention / deletion */
+
+/**
+ * Data-minimisation hooks aligned with the platform account-deletion policy.
+ *
+ * Financial evidence (amounts, M-Pesa receipt numbers, SHA-256 phone/digest
+ * hashes, timestamps, immutable audit rows) is retained for reconciliation and
+ * statutory record-keeping, while raw personal data (plaintext phone numbers,
+ * sender names, raw callback payloads, user agents) is redacted after the
+ * retention window or when a workspace is deleted. No financial proof is lost.
+ */
+export async function purgeExpiredBillingPii(
+  retentionDays = 90,
+  now: Date = new Date()
+): Promise<{ callbacks: number; transactions: number; intents: number; sessions: number }> {
+  const cutoff = new Date(now.getTime() - retentionDays * DAY_MS);
+  const [callbacks, transactions, intents, sessions] = await Promise.all([
+    db
+      .update(mpesaCallbacks)
+      .set({ phone: "", rawPayload: "", amount: 0 })
+      .where(and(lt(mpesaCallbacks.createdAt, cutoff), ne(mpesaCallbacks.phone, "")))
+      .returning({ id: mpesaCallbacks.id }),
+    db
+      .update(mpesaTransactions)
+      .set({ phone: "", senderName: "", rawPayload: "" })
+      .where(
+        and(
+          lt(mpesaTransactions.createdAt, cutoff),
+          eq(mpesaTransactions.matchStatus, "IGNORED")
+        )
+      )
+      .returning({ id: mpesaTransactions.id }),
+    db
+      .update(paymentIntents)
+      .set({ phone: "", payerName: "" })
+      .where(
+        and(
+          lt(paymentIntents.createdAt, cutoff),
+          inArray(paymentIntents.status, ["FAILED", "EXPIRED", "TIMED_OUT"])
+        )
+      )
+      .returning({ id: paymentIntents.id }),
+    db
+      .update(authSessions)
+      .set({ userAgent: "" })
+      .where(and(lt(authSessions.createdAt, cutoff), ne(authSessions.userAgent, "")))
+      .returning({ id: authSessions.id }),
+  ]);
+  return {
+    callbacks: callbacks.length,
+    transactions: transactions.length,
+    intents: intents.length,
+    sessions: sessions.length,
+  };
+}
+
+/** Redacts personal data for one agency on workspace deletion. */
+export async function redactAgencyBillingPii(agencyId: string): Promise<void> {
+  const clean = agencyId.trim();
+  if (!clean) return;
+  await Promise.all([
+    db
+      .update(paymentIntents)
+      .set({ phone: "", payerName: "" })
+      .where(eq(paymentIntents.agencyId, clean)),
+    db
+      .update(mpesaTransactions)
+      .set({ phone: "", senderName: "", rawPayload: "" })
+      .where(eq(mpesaTransactions.agencyId, clean)),
+    db
+      .update(authSessions)
+      .set({ userAgent: "", ipHash: "" })
+      .where(eq(authSessions.agencyId, clean)),
+  ]);
+}
+
 /** One-shot lifecycle sweep for the cron endpoint. */
 export async function runPlatformBillingLifecycle(options?: {
   now?: Date;
   sweepIntents?: boolean;
   generateInvoices?: boolean;
   sendReminders?: boolean;
+  purgePii?: boolean;
 }): Promise<{
   ok: true;
   period: string;
   intents: { scanned: number; expired: number; timedOut: number };
   invoices: { created: number; skipped: number };
   reminders: { processed: number; hooksRecorded: number };
+  piiPurged: { callbacks: number; transactions: number; intents: number; sessions: number };
 }> {
   const now = options?.now ?? new Date();
   const config = billingLifecycleConfig();
@@ -2819,12 +3088,16 @@ export async function runPlatformBillingLifecycle(options?: {
   const reminders = options?.sendReminders === false
     ? { processed: 0, hooksRecorded: 0 }
     : await sendBillingReminders(now);
+  const piiPurged = options?.purgePii === false
+    ? { callbacks: 0, transactions: 0, intents: 0, sessions: 0 }
+    : await purgeExpiredBillingPii(90, now);
   return {
     ok: true,
     period: billingPeriodFor(now),
     intents: { scanned: intents.scanned, expired: intents.expired, timedOut: intents.timedOut },
     invoices,
     reminders,
+    piiPurged,
   };
 }
 

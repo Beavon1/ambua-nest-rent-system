@@ -5,6 +5,9 @@ import { db } from "@/db";
 import { agencyInvoices } from "@/db/schema";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { resolveActorContext, requireRoles } from "@/lib/rbac";
+import { applyBillingRateLimit } from "@/lib/platform-billing-rate-limit";
+import { clientIpFromRequest } from "@/lib/rate-limit";
+import { forbiddenClientPaymentFields, maskPii } from "@/lib/platform-billing-security";
 import {
   PlatformBillingError,
   initiatePlatformStkPush,
@@ -39,6 +42,28 @@ export async function POST(request: NextRequest) {
     const actor = await resolveActorContext(request, body ?? undefined);
     const roleErr = requireRoles(actor, ["admin"], "pay a platform invoice");
     if (roleErr) return roleErr;
+
+    // Amount, currency and destination are STRICTLY server-side from
+    // `agency_invoices` / config. Reject tampered payloads explicitly.
+    const forbidden = forbiddenClientPaymentFields(body);
+    if (forbidden.length > 0) {
+      return Response.json(
+        {
+          error: `Client-supplied payment fields are not accepted: ${forbidden.join(", ")}`,
+          code: "CLIENT_AMOUNT_REJECTED",
+        },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    const limited = applyBillingRateLimit({
+      bucket: "platform-stk-push",
+      ip: clientIpFromRequest(request),
+      scope: actor.agencyId,
+      limit: 20,
+      windowMs: 60 * 1000,
+    });
+    if (limited) return limited;
 
     const parsed = bodySchema.safeParse(body ?? {});
     if (!parsed.success) {
@@ -97,9 +122,11 @@ export async function POST(request: NextRequest) {
         : 200
       : result.code === "PROVIDER_ERROR"
         ? 502
-        : result.code === "NOT_PAYABLE"
-          ? 409
-          : 400;
+        : result.code === "BILLING_PAUSED"
+          ? 423
+          : result.code === "NOT_PAYABLE"
+            ? 409
+            : 400;
 
     return Response.json(
       {
@@ -138,7 +165,10 @@ export async function POST(request: NextRequest) {
         { status: error.status, headers: { "Cache-Control": "no-store" } }
       );
     }
-    console.error("[POST /api/payments/stk-push] Error:", error);
+    console.error(
+      "[POST /api/payments/stk-push] Error:",
+      maskPii(error instanceof Error ? error.message : String(error))
+    );
     return Response.json(
       { error: "Failed to start the payment", code: "SERVER_ERROR" },
       { status: 500, headers: { "Cache-Control": "no-store" } }

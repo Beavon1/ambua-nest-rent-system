@@ -18,7 +18,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-25.4";
+export const BOOTSTRAP_VERSION = "2026-12-25.5";
 
 export interface BootstrapStatus {
   version: string;
@@ -3647,6 +3647,23 @@ $$ LANGUAGE plpgsql`,
       `CREATE INDEX IF NOT EXISTS idx_billing_reminders_agency ON billing_reminders(agency_id, created_at)`,
     ];
     for (const statement of platformBillingHardeningDdl) await client.query(statement);
+
+    // Migration 0018 — commission receipts (COMMISSION_RECEIVED) with match
+    // status, review flags, landlord/property hints and replay hash. Mirrors
+    // drizzle/0018_commission_receipts.sql exactly.
+    const commissionReceiptsDdl: string[] = [
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS entry_type TEXT NOT NULL DEFAULT 'COMMISSION_RECEIVED'`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS match_status TEXT NOT NULL DEFAULT 'matched'`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS needs_review BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS review_reason TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS due_amount DOUBLE PRECISION NOT NULL DEFAULT 0`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS landlord_hint TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS property_hint TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE commission_proofs ADD COLUMN IF NOT EXISTS message_hash TEXT NOT NULL DEFAULT ''`,
+      `CREATE INDEX IF NOT EXISTS idx_commission_proofs_plot_period ON commission_proofs(agency_id, plot_id, billing_period)`,
+      `CREATE INDEX IF NOT EXISTS idx_commission_proofs_hash ON commission_proofs(agency_id, message_hash)`,
+    ];
+    for (const statement of commissionReceiptsDdl) await client.query(statement);
 
     // Record which bootstrap build completed. Never fatal: the marker is a
     // diagnostic, not a functional dependency.

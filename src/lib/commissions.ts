@@ -2,37 +2,68 @@
  * Landlord commission ledger: one row per plot and month, from the same
  * settlement figures as the payout statement.
  *
- * Status rules
- *   PAID     the month is settled (remitted, or the commission was received)
- *   OVERDUE  today (EAT) is past the end of the plot's settlement window
- *   PENDING  anything else
+ * Model (see `commission-balance.ts`)
+ *   COMMISSION_DUE       the receivable on the statement, owed BY the landlord
+ *   COMMISSION_RECEIVED  each pasted M-Pesa proof, money received INTO Till 9597373
  *
- * The commission proof paste (`recordCommissionProof`) stores the landlord's
- * M-Pesa proof verbatim, stamps the remittance with
- * “COMMISSION PAID — VERIFIED BY AMBUA NEST REALTY”, and writes the immutable
- * audit entry.
+ * Status rules
+ *   PAID     matched receipts cover the amount due (to the cent)
+ *   OVERDUE  today (EAT) is past the end of the plot's settlement window
+ *   PENDING  anything else, including part-paid months
+ *
+ * Money is never marked settled on the strength of a proof alone. Part payments
+ * and overpayments are kept as receipts and flagged for review.
  */
 import crypto from "crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import { db } from "@/db";
-import {
-  commissionProofs,
-  plots,
-  remittances,
-  tenants,
-} from "@/db/schema";
+import { agencies, commissionProofs, plots, remittances, tenants } from "@/db/schema";
 import { buildSettlements } from "./collection-modes";
 import { commissionLabel, type CollectionMode } from "./plot-terms";
 import { formatKESDecimal, formatPeriodLabel, normalizeMpesaCode } from "./format";
-import { parseMpesaMessage } from "./mpesa";
+import { hashRawMessage, parseMpesaMessage } from "./mpesa";
 import { daysUntilEAT, eatDateISO, formatEAT } from "./time-eat";
 import { dispatchWhatsApp } from "./whatsapp-dispatch";
 import { writeAuditLog } from "./audit";
+import { roundMoney } from "./payment-allocation";
+import {
+  COMMISSION_DUE,
+  COMMISSION_PART_STAMP_LABEL,
+  COMMISSION_RECEIVED,
+  COMMISSION_STAMP_LABEL,
+  commissionBalance,
+  countableReceipts,
+  detectReplay,
+  directionOf,
+  hintReviewReasons,
+  matchMessageHints,
+  receiptMatchStatus,
+  type BalanceStatus,
+  type CommissionBalance,
+} from "./commission-balance";
+
+export { COMMISSION_STAMP_LABEL, COMMISSION_PART_STAMP_LABEL };
 
 export type CommissionStatus = "PENDING" | "PAID" | "OVERDUE";
 
-export const COMMISSION_STAMP_LABEL =
-  "COMMISSION PAID — VERIFIED BY AMBUA NEST REALTY";
+/** Names that belong to the agency's own Till and are never a payer hint. */
+const AGENCY_OWN_NAMES = ["Beavon Atambo"];
+
+export interface CommissionReceipt {
+  id: string;
+  entryType: typeof COMMISSION_RECEIVED;
+  direction: ReturnType<typeof directionOf>;
+  mpesaCode: string;
+  amount: number;
+  messageAt: string;
+  verifiedBy: string;
+  verifiedAt: string;
+  matchStatus: string;
+  needsReview: boolean;
+  reviewReason: string;
+  landlordHint: string;
+  propertyHint: string;
+}
 
 export interface CommissionLedgerRow {
   plotId: string;
@@ -50,8 +81,17 @@ export interface CommissionLedgerRow {
   deductionAmount: number;
   /** Payable to the landlord; 0 when the landlord collects the rent. */
   netRemitted: number;
-  /** Payable to the agency; 0 when the agency collects the rent. */
+  /** Payable BY the landlord to the agency (COMMISSION_DUE); 0 when the agency collects. */
   amountDueToAgency: number;
+  /** Same as `amountDueToAgency`, under the ledger's own name. */
+  dueAmount: number;
+  /** Sum of matched COMMISSION_RECEIVED entries plus any payout-screen settlement. */
+  receivedAmount: number;
+  outstandingAmount: number;
+  /** "" for agency-collected plots, which have no commission receivable. */
+  balanceStatus: BalanceStatus | "";
+  needsReview: boolean;
+  reviewReasons: string[];
   dueDate: string;
   status: CommissionStatus;
   daysToDue: number;
@@ -62,6 +102,12 @@ export interface CommissionLedgerRow {
   proofAmount: number;
   proofMessageAt: string;
   stampLabel: string;
+  /** The receivable and every counted receipt, in order. */
+  entries: Array<
+    | { entryType: typeof COMMISSION_DUE; direction: ReturnType<typeof directionOf>; amount: number }
+    | CommissionReceipt
+  >;
+  receipts: CommissionReceipt[];
 }
 
 export interface CommissionLedger {
@@ -75,6 +121,7 @@ export interface CommissionLedger {
     paid: number;
     pending: number;
     overdue: number;
+    needsReview: number;
   };
 }
 
@@ -86,7 +133,7 @@ export async function buildCommissionLedger(
   const period = /^\d{4}-\d{2}$/.test(options.period) ? options.period : eatDateISO().slice(0, 7);
   const snapshots = await buildSettlements({ agencyId, plotIds: options.plotIds, periods: [period] });
   const plotIds = snapshots.map((row) => row.plotId);
-  const [tenantRows, remittanceRows] = plotIds.length
+  const [tenantRows, remittanceRows, proofRows] = plotIds.length
     ? await Promise.all([
         db
           .select()
@@ -102,12 +149,66 @@ export async function buildCommissionLedger(
               eq(remittances.billingPeriod, period)
             )
           ),
+        db
+          .select()
+          .from(commissionProofs)
+          .where(
+            and(
+              eq(commissionProofs.agencyId, agencyId),
+              inArray(commissionProofs.plotId, plotIds),
+              eq(commissionProofs.billingPeriod, period)
+            )
+          )
+          .orderBy(commissionProofs.createdAt),
       ])
-    : [[], []];
+    : [[], [], []];
   const today = eatDateISO();
 
   const rows = snapshots.map((row): CommissionLedgerRow => {
-    const remittance = remittanceRows.find((item) => item.plotId === row.plotId);
+    const direct = row.collectionMode === "direct_to_landlord";
+    // The invoice row is the plot's own commission record (no payout batch, no proof code).
+    const invoice = remittanceRows.find(
+      (item) =>
+        item.plotId === row.plotId &&
+        item.payoutBatchId === "" &&
+        item.proofCode === "" &&
+        item.collectionMode === "direct_to_landlord"
+    );
+    const receiptRows = countableReceipts(proofRows, {
+      agencyId,
+      plotId: row.plotId,
+      billingPeriod: period,
+    });
+    const receipts: CommissionReceipt[] = receiptRows.map((proof) => {
+      const reviewReason = proof.reviewReason ?? "";
+      return {
+        id: proof.id,
+        entryType: COMMISSION_RECEIVED,
+        direction: directionOf(COMMISSION_RECEIVED),
+        mpesaCode: proof.mpesaCode,
+        amount: roundMoney(Number(proof.amount) || 0),
+        messageAt: proof.messageAt,
+        verifiedBy: proof.verifiedBy,
+        verifiedAt: proof.verifiedAt,
+        matchStatus: proof.matchStatus ?? "matched",
+        needsReview: Boolean(proof.needsReview),
+        reviewReason,
+        landlordHint: proof.landlordHint ?? "",
+        propertyHint: proof.propertyHint ?? "",
+      };
+    });
+    const latest = receipts.at(-1);
+
+    // For direct plots, `settledAmount` already includes receipts and any
+    // payout-screen settlement, so the balance is read from the snapshot.
+    const balance: CommissionBalance | null = direct
+      ? commissionBalance({ due: row.amount, receipts: [{ amount: row.settledAmount }] })
+      : null;
+
+    const tenantArrears = tenantRows
+      .filter((tenant) => tenant.plotId === row.plotId && tenant.status === "active")
+      .reduce((sum, tenant) => sum + (Number(tenant.arrearsBroughtForward) || 0), 0);
+
     return {
       plotId: row.plotId,
       plotName: row.plotName,
@@ -119,22 +220,33 @@ export async function buildCommissionLedger(
       commissionRate: row.payable.commissionRate,
       commissionLabel: commissionLabel(row.payable),
       commissionAmount: row.payable.commissionAmount,
-      arrearsAmount: tenantRows
-        .filter((tenant) => tenant.plotId === row.plotId && tenant.status === "active")
-        .reduce((sum, tenant) => sum + (Number(tenant.arrearsBroughtForward) || 0), 0),
+      arrearsAmount: tenantArrears,
       deductionAmount: row.payable.expensesAmount,
       netRemitted: row.payable.netLandlordPayable,
       amountDueToAgency: row.payable.amountDueToAgency,
+      dueAmount: direct ? row.amount : 0,
+      receivedAmount: direct ? (balance?.receivedAmount ?? 0) : row.settledAmount,
+      outstandingAmount: direct ? (balance?.outstanding ?? 0) : row.outstanding,
+      balanceStatus: balance ? balance.status : "",
+      needsReview: balance ? balance.needsReview || receipts.some((r) => r.needsReview) : false,
+      reviewReasons: [
+        ...(balance?.reviewReasons ?? []),
+        ...receipts.filter((r) => r.needsReview && r.reviewReason).map((r) => `${r.mpesaCode}: ${r.reviewReason}`),
+      ],
       dueDate: row.windowEnd,
       status: row.flag === "settled" ? "PAID" : row.flag === "overdue" ? "OVERDUE" : "PENDING",
       daysToDue: daysUntilEAT(row.windowEnd, today),
-      remittanceId: remittance?.id ?? "",
-      verifiedAt: remittance?.verifiedAt ?? "",
-      verifiedBy: remittance?.verifiedBy ?? "",
-      proofCode: remittance?.proofCode ?? "",
-      proofAmount: Number(remittance?.proofAmount) || 0,
-      proofMessageAt: remittance?.proofMessageAt ?? "",
-      stampLabel: remittance?.stampLabel ?? "",
+      remittanceId: invoice?.id ?? "",
+      verifiedAt: latest?.verifiedAt ?? "",
+      verifiedBy: latest?.verifiedBy ?? "",
+      proofCode: latest?.mpesaCode ?? "",
+      proofAmount: latest?.amount ?? 0,
+      proofMessageAt: latest?.messageAt ?? "",
+      stampLabel: invoice?.stampLabel ?? "",
+      entries: direct
+        ? [{ entryType: COMMISSION_DUE, direction: directionOf(COMMISSION_DUE), amount: row.amount }, ...receipts]
+        : [],
+      receipts,
     };
   });
 
@@ -149,6 +261,7 @@ export async function buildCommissionLedger(
       paid: rows.filter((r) => r.status === "PAID").length,
       pending: rows.filter((r) => r.status === "PENDING").length,
       overdue: rows.filter((r) => r.status === "OVERDUE").length,
+      needsReview: rows.filter((r) => r.needsReview).length,
     },
   };
 }
@@ -172,22 +285,40 @@ export interface RecordCommissionProofInput {
 export interface RecordCommissionProofResult {
   ok: boolean;
   error?: string;
-  code?: "PLOT_NOT_FOUND" | "DUPLICATE_PROOF" | "ALREADY_SETTLED" | "AGENCY_COLLECTS";
+  code?:
+    | "PLOT_NOT_FOUND"
+    | "DUPLICATE_PROOF"
+    | "AGENCY_COLLECTS"
+    | "INVALID_PROOF";
   proofId?: string;
   remittanceId?: string;
+  /** The receivable (COMMISSION_DUE) for the month. */
+  dueAmount?: number;
   commissionAmount?: number;
   proofAmount?: number;
+  receivedAmount?: number;
+  outstandingAmount?: number;
+  balanceStatus?: BalanceStatus;
+  matchStatus?: "matched" | "partial" | "overpaid";
+  needsReview?: boolean;
+  reviewReasons?: string[];
+  landlordHint?: string;
+  propertyHint?: string;
   mpesaCode?: string;
   stampLabel?: string;
   whatsappOutcome?: string;
 }
 
 /**
- * Captures a landlord commission proof paste and counter-stamps the remittance.
+ * Records a landlord's commission payment proof as a COMMISSION_RECEIVED entry
+ * against the month's COMMISSION_DUE. The message is stored verbatim. The
+ * month is marked settled only when all matched receipts cover the amount due,
+ * and part payments and overpayments are flagged for review.
  */
 export async function recordCommissionProof(
   input: RecordCommissionProofInput
 ): Promise<RecordCommissionProofResult> {
+  // Plot lookup is agency-scoped: a plot id from another agency is "not found".
   const [plot] = await db
     .select()
     .from(plots)
@@ -200,56 +331,96 @@ export async function recordCommissionProof(
     : eatDateISO().slice(0, 7);
   const parsed = parseMpesaMessage(input.rawMessage);
   const mpesaCode = normalizeMpesaCode(input.overrideCode || parsed.mpesaCode);
-  const amount = Number(input.overrideAmount || parsed.amount) || 0;
+  const amount = roundMoney(Number(input.overrideAmount || parsed.amount) || 0);
   const messageAt = input.overrideMessageAt || parsed.paymentDate || eatDateISO();
+  const messageHash = hashRawMessage(input.rawMessage);
 
   if (!mpesaCode) {
-    return { ok: false, error: "Could not detect an M-Pesa code in the proof message." };
+    return { ok: false, error: "Could not detect an M-Pesa code in the proof message.", code: "INVALID_PROOF" };
   }
   if (amount <= 0) {
-    return { ok: false, error: "Could not detect the amount in the proof message." };
+    return { ok: false, error: "Could not detect the amount in the proof message.", code: "INVALID_PROOF" };
   }
 
-  const [existingProof] = await db
-    .select({ id: commissionProofs.id })
+  // Replay check, scoped to this agency: the same M-Pesa code, or the same message text.
+  const candidates = await db
+    .select({ mpesaCode: commissionProofs.mpesaCode, messageHash: commissionProofs.messageHash })
     .from(commissionProofs)
     .where(
       and(
         eq(commissionProofs.agencyId, input.agencyId),
-        eq(commissionProofs.mpesaCode, mpesaCode)
+        or(eq(commissionProofs.mpesaCode, mpesaCode), eq(commissionProofs.messageHash, messageHash))
       )
-    )
-    .limit(1);
-  if (existingProof) {
+    );
+  const replay = detectReplay({ mpesaCode, messageHash, existing: candidates });
+  if (replay.duplicate) {
+    // Refused, but still on the audit trail so repeated pastes are visible.
+    await writeAuditLog({
+      agencyId: input.agencyId,
+      actorRole: input.actorRole,
+      actorName: input.actorName,
+      actorPortal: "admin",
+      actorScope: input.actorScope ?? "",
+      action: "commission.proof_replay_blocked",
+      entityType: "commission_proof",
+      entityId: plot.id,
+      summary: `Repeated commission proof ${mpesaCode} refused for ${plot.name} · ${formatPeriodLabel(period)}`,
+      metadata: { mpesaCode, reason: replay.reason, billingPeriod: period },
+      ip: input.ip ?? "",
+      userAgent: input.userAgent ?? "",
+    });
     return {
       ok: false,
       error: `Proof ${mpesaCode} was already captured.`,
       code: "DUPLICATE_PROOF",
+      mpesaCode,
     };
   }
 
-  const ledger = await buildCommissionLedger(input.agencyId, {
-    plotIds: [plot.id],
-    period,
-  });
+  const ledger = await buildCommissionLedger(input.agencyId, { plotIds: [plot.id], period });
   const row = ledger.rows[0];
-  if (row?.collectionMode === "agency_collected_remit") {
+  if (!row) return { ok: false, error: "Property not found in this agency.", code: "PLOT_NOT_FOUND" };
+  if (row.collectionMode === "agency_collected_remit") {
     return {
       ok: false,
       error: "The agency collects rent on this plot and has already kept its commission, so the landlord owes nothing.",
       code: "AGENCY_COLLECTS",
     };
   }
-  if (row?.status === "PAID") {
-    return { ok: false, error: "This month's commission is already settled.", code: "ALREADY_SETTLED" };
-  }
-  const commissionAmount = row?.commissionAmount ?? 0;
-  const amountDue = row?.amountDueToAgency ?? 0;
 
-  const now = new Date().toISOString();
-  const dueDate = row?.dueDate ?? "";
+  const dueAmount = row.dueAmount;
+  const priorReceived = row.receivedAmount;
+  const projected = commissionBalance({
+    due: dueAmount,
+    receipts: [{ amount: priorReceived }, { amount }],
+  });
+  const matchStatus = receiptMatchStatus({ due: dueAmount, priorReceived, amount });
 
-  let [remittance] = await db
+  const [agency] = await db
+    .select({ name: agencies.name, displayName: agencies.displayName })
+    .from(agencies)
+    .where(eq(agencies.id, input.agencyId))
+    .limit(1);
+  const hints = matchMessageHints({
+    parsed,
+    landlordName: plot.landlordName,
+    plotName: plot.name,
+    plotId: plot.id,
+    ownNames: [agency?.name ?? "", agency?.displayName ?? "", ...AGENCY_OWN_NAMES],
+  });
+  const reviewReasons = [...projected.reviewReasons, ...hintReviewReasons(hints)];
+  const needsReview = projected.needsReview || hintReviewReasons(hints).length > 0;
+  const reviewReason = reviewReasons.join(" ");
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const dueDate = row.dueDate;
+  const receivedAfter = projected.receivedAmount;
+  const stampLabel = projected.settled ? COMMISSION_STAMP_LABEL : COMMISSION_PART_STAMP_LABEL;
+
+  // One invoice row per plot and month holds the commission record. It is
+  // updated in place and never carries a proof code (proofs live in commission_proofs).
+  let [invoice] = await db
     .select()
     .from(remittances)
     .where(
@@ -257,54 +428,55 @@ export async function recordCommissionProof(
         eq(remittances.agencyId, input.agencyId),
         eq(remittances.plotId, plot.id),
         eq(remittances.billingPeriod, period),
-        // Rows written by the payouts screen, and earlier proofs, stay as they are.
+        eq(remittances.collectionMode, "direct_to_landlord"),
+        // Rows written by the payouts screen stay as they are.
         eq(remittances.payoutBatchId, ""),
         eq(remittances.proofCode, "")
       )
     )
     .limit(1);
 
-  const values = {
+  const invoiceValues = {
     agencyId: input.agencyId,
     plotId: plot.id,
     landlordName: plot.landlordName,
     billingPeriod: period,
-    grossCollected: row?.grossCollected ?? 0,
-    commissionRate: row?.commissionRate ?? 0,
+    grossCollected: row.grossCollected,
+    commissionRate: row.commissionRate,
     collectionMode: "direct_to_landlord",
-    commissionAmount,
+    commissionAmount: row.commissionAmount,
     netRemitted: 0,
-    arrearsAmount: row?.arrearsAmount ?? 0,
-    deductionAmount: row?.deductionAmount ?? 0,
+    arrearsAmount: row.arrearsAmount,
+    deductionAmount: row.deductionAmount,
     remittanceDate: messageAt,
     dueDate,
     referenceCode: mpesaCode,
     paymentMethod: "M-Pesa",
-    status: "remitted",
-    stampLabel: COMMISSION_STAMP_LABEL,
-    notes: `Commission proof ${mpesaCode} · ${formatKESDecimal(amount)} received ${messageAt}`,
-    proofRawMessage: input.rawMessage.slice(0, 2000),
-    proofCode: mpesaCode,
-    proofAmount: amount,
+    status: projected.settled ? "remitted" : "partial",
+    stampLabel,
+    notes: `Commission due ${formatKESDecimal(dueAmount)} · received ${formatKESDecimal(receivedAfter)}`,
+    proofRawMessage: input.rawMessage.slice(0, 4000),
+    proofCode: "",
+    proofAmount: receivedAfter,
     proofMessageAt: messageAt,
-    verifiedAt: now,
+    verifiedAt: nowIso,
     verifiedBy: input.actorName,
-    updatedAt: new Date(),
+    updatedAt: now,
   };
 
-  if (remittance) {
-    [remittance] = await db
+  if (invoice) {
+    [invoice] = await db
       .update(remittances)
-      .set(values)
-      .where(eq(remittances.id, remittance.id))
+      .set(invoiceValues)
+      .where(eq(remittances.id, invoice.id))
       .returning();
   } else {
-    [remittance] = await db
+    [invoice] = await db
       .insert(remittances)
       .values({
         id: `rem-${crypto.randomUUID().slice(0, 12)}`,
-        ...values,
-        createdAt: new Date(),
+        ...invoiceValues,
+        createdAt: now,
       })
       .returning();
   }
@@ -314,36 +486,51 @@ export async function recordCommissionProof(
     .values({
       id: `cpf-${crypto.randomUUID().slice(0, 12)}`,
       agencyId: input.agencyId,
-      remittanceId: remittance.id,
+      remittanceId: invoice.id,
       plotId: plot.id,
       billingPeriod: period,
-      rawMessage: input.rawMessage.slice(0, 2000),
+      rawMessage: input.rawMessage.slice(0, 4000),
       mpesaCode,
       amount,
       messageAt,
       verifiedBy: input.actorName,
-      verifiedAt: now,
-      stampLabel: COMMISSION_STAMP_LABEL,
-      createdAt: new Date(),
+      verifiedAt: nowIso,
+      stampLabel,
+      entryType: COMMISSION_RECEIVED,
+      matchStatus,
+      needsReview,
+      reviewReason: reviewReason.slice(0, 600),
+      dueAmount,
+      landlordHint: hints.landlordHint.slice(0, 120),
+      propertyHint: hints.propertyHint.slice(0, 60),
+      messageHash,
+      createdAt: now,
     })
     .returning();
+
+  const balanceLine = projected.settled
+    ? projected.overpaid > 0
+      ? `Received ${formatKESDecimal(amount)}. This is more than the amount due, so it is flagged for review.`
+      : "Settled in full. Thank you."
+    : `Part payment received. Balance still due: ${formatKESDecimal(projected.outstanding)}.`;
 
   const dispatch = await dispatchWhatsApp({
     agencyId: input.agencyId,
     to: plot.landlordPhone,
     urgent: true,
-    idempotencyKey: `commission:${remittance.id}:${mpesaCode}`,
+    idempotencyKey: `commission:${proof.id}:${mpesaCode}`,
     relatedType: "remittance",
     body: [
-      "AMBUA NEST REALTY · COMMISSION VERIFIED",
+      projected.settled ? "AMBUA NEST REALTY · COMMISSION VERIFIED" : "AMBUA NEST REALTY · COMMISSION PART PAYMENT",
       `Property: ${plot.name}`,
       `Period: ${formatPeriodLabel(period)}`,
-      `Commission (${row?.commissionLabel ?? ""}): ${formatKESDecimal(commissionAmount)}`,
-      `Total due to the agency: ${formatKESDecimal(amountDue)}`,
+      `Commission (${row.commissionLabel}): ${formatKESDecimal(row.commissionAmount)}`,
+      `Total due to the agency: ${formatKESDecimal(dueAmount)}`,
       `Proof: ${mpesaCode} · ${formatKESDecimal(amount)}`,
+      balanceLine,
       `Due by: ${dueDate}`,
       "",
-      `${COMMISSION_STAMP_LABEL}`,
+      stampLabel,
     ].join("\n"),
   });
 
@@ -355,17 +542,26 @@ export async function recordCommissionProof(
     actorScope: input.actorScope ?? "",
     action: "commission.proof_verified",
     entityType: "remittance",
-    entityId: remittance.id,
-    summary: `Commission proof ${mpesaCode} (${formatKESDecimal(amount)}) verified for ${plot.name} · ${formatPeriodLabel(period)}`,
-    before: { stampLabel: "COLLECTED & REMITTED TO LANDLORD", verifiedAt: "" },
+    entityId: invoice.id,
+    summary: `Commission proof ${mpesaCode} (${formatKESDecimal(amount)}) recorded for ${plot.name} · ${formatPeriodLabel(period)} — ${projected.status}`,
+    before: { receivedAmount: priorReceived },
     after: {
-      stampLabel: COMMISSION_STAMP_LABEL,
-      verifiedAt: now,
+      receivedAmount: receivedAfter,
+      dueAmount,
+      balanceStatus: projected.status,
+      matchStatus,
       proofCode: mpesaCode,
       proofAmount: amount,
-      commissionAmount,
     },
-    metadata: { proofId: proof.id, whatsappOutcome: dispatch.outcome, messageAt },
+    metadata: {
+      proofId: proof.id,
+      whatsappOutcome: dispatch.outcome,
+      messageAt,
+      needsReview,
+      reviewReasons,
+      entryType: COMMISSION_RECEIVED,
+      direction: directionOf(COMMISSION_RECEIVED),
+    },
     ip: input.ip ?? "",
     userAgent: input.userAgent ?? "",
   });
@@ -373,11 +569,20 @@ export async function recordCommissionProof(
   return {
     ok: true,
     proofId: proof.id,
-    remittanceId: remittance.id,
-    commissionAmount,
+    remittanceId: invoice.id,
+    dueAmount,
+    commissionAmount: row.commissionAmount,
     proofAmount: amount,
+    receivedAmount: receivedAfter,
+    outstandingAmount: projected.outstanding,
+    balanceStatus: projected.status,
+    matchStatus,
+    needsReview,
+    reviewReasons,
+    landlordHint: hints.landlordHint,
+    propertyHint: hints.propertyHint,
     mpesaCode,
-    stampLabel: COMMISSION_STAMP_LABEL,
+    stampLabel,
     whatsappOutcome: dispatch.outcome,
   };
 }

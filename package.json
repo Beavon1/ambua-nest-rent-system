@@ -12,6 +12,7 @@
     "test:sms": "tsx --test scripts/test-sms-matching.ts",
     "test:platform-billing": "tsx --test scripts/test-platform-billing.ts scripts/test-platform-billing-hardening.ts",
     "test:platform-billing-hardening": "tsx --test scripts/test-platform-billing-hardening.ts",
+    "test:commissions": "tsx --test scripts/test-commission-ledger.ts",
     "simulate:mpesa-billing": "node scripts/simulate-platform-mpesa.mjs"
   },
   "dependencies": {

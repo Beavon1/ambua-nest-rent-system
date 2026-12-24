@@ -67,6 +67,11 @@ export interface ReconciliationTransaction {
   matchReason: string;
   reconciledByName: string;
   reconciledAt: string;
+  matchedBy: string;
+  matchedAt: string;
+  reconciliationNote: string;
+  reversedAt: string;
+  reversalReason: string;
   notes: string;
   createdAt: string;
   agencyName: string;

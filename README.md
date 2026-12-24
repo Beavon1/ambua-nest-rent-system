@@ -77,7 +77,7 @@ auto-submit the code.
 | `WHATSAPP_TEMPLATE_TENANT_PORTAL` | for automatic tenant links | Approved utility template for the tenant welcome link, default `tenant_portal_welcome` (language `en`). Five body variables in this order: tenant name, plot, unit, monthly rent, portal link. Without it, links reach only tenants who wrote to you in the last 24 hours. |
 | `WHATSAPP_TEMPLATE_RENT_DUE` | optional | Utility template sent before the due date, default `rent_due_reminder` (language `en`). |
 | `WHATSAPP_TEMPLATE_RENT_ARREARS` | optional | Utility template sent after the due date, default `rent_arrears_notice` (language `en`). |
-| `CRON_SECRET` | recommended on Render | Lets an external scheduler run the rent reminders: `POST /api/cron/rent-ladder` with `Authorization: Bearer <CRON_SECRET>`. Without it the endpoint answers 503. |
+| `CRON_SECRET` | recommended on Render | Lets an external scheduler run the rent reminders (`POST /api/cron/rent-ladder`) and the agency billing lifecycle (`POST /api/cron/platform-billing`) with `Authorization: Bearer <CRON_SECRET>`. Without it these endpoints answer 503. |
 | `WHATSAPP_TEMPLATE_WATER_REMINDER` | optional | Utility template name for water reminders, default `water_bill_reminder`. |
 | `WHATSAPP_TEMPLATE_UTILITY_BILL` | optional | Utility template used when dispatching itemized water/power bill messages outside the 24-hour window, default `water_bill_reminder` (same five variables: tenant, unit+property, period, total due, due date). |
 | `MPESA_CALLBACK_TOKEN` | recommended | Shared secret for the Daraja callback (`?token=` or `x-ambua-callback-token`). Unset = callbacks accepted unsigned (Safaricom does not sign C2B). |
@@ -87,7 +87,12 @@ auto-submit the code.
 | `MPESA_STK_CALLBACK_URL` | for STK Push | Public HTTPS URL of the STK callback, e.g. `https://rent.example.co.ke/api/mpesa/stk-callback`. Append `?token=…` to use `MPESA_CALLBACK_TOKEN`. |
 | `MPESA_PLATFORM_TILL` / `MPESA_PLATFORM_TILL_OWNER` | optional | Platform-billing Till for agency subscription payments. Defaults to `9597373` / `Beavon Atambo`. See `docs/platform-billing.md`. |
 | `MPESA_PLATFORM_STK_CALLBACK_URL` / `MPESA_PLATFORM_C2B_VALIDATION_URL` / `MPESA_PLATFORM_C2B_CONFIRMATION_URL` | optional | Overrides for the platform-billing webhook URLs (default derived from `NEXT_PUBLIC_APP_URL` + `MPESA_CALLBACK_TOKEN`). Register the C2B pair on Till 9597373 in the Daraja portal. |
-| `MPESA_CALLBACK_ALLOWED_IPS` | optional | Exact-IP/CIDR allowlist for Daraja webhooks (tenant + platform billing). Off by default — Safaricom egress ranges rotate; keep `MPESA_CALLBACK_TOKEN` set regardless. |
+| `MPESA_CALLBACK_ALLOWED_IPS` | optional | Exact-IP/CIDR allowlist for Daraja webhooks (tenant + platform billing). Off by default — Safaricom egress ranges rotate; keep `MPESA_CALLBACK_TOKEN` set regardless. Conflicting `x-forwarded-for` / `x-real-ip` headers are rejected as spoofed when an allowlist is set. |
+| `MPESA_REQUIRE_HTTPS` / `MPESA_CALLBACK_TRUST_PROXY` | optional | HTTPS is required for platform-billing webhooks in production (`true`/`false` overrides); set `MPESA_CALLBACK_TRUST_PROXY=false` to prefer `x-real-ip` only. Rejected payloads are still logged to `mpesa_callbacks` with `rejected` / `verification_status`. |
+| `BILLING_DUE_DAY` / `BILLING_GRACE_DAYS` | optional | Day of month (default `5`) and grace days after due (default `7`) for recurring monthly agency invoices. |
+| `BILLING_REMINDER_CHANNELS` | optional | Comma list of reminder hooks, default `sms,whatsapp,email`. WhatsApp uses the existing Cloud API dispatcher. |
+| `BILLING_REMINDER_SMS_URL` / `BILLING_REMINDER_SMS_TOKEN` | optional | Outbound SMS webhook for billing reminders; unset = hand-off `sms:` link logged per invoice/stage/channel. |
+| `BILLING_REMINDER_EMAIL_URL` / `BILLING_REMINDER_EMAIL_TOKEN` | optional | Outbound email webhook for billing reminders; unset = `mailto:` hand-off logged per invoice/stage/channel. |
 | `DARAJA_BASE_URL` / `MPESA_ENVIRONMENT` | optional | Defaults to `https://api.safaricom.co.ke`; `sandbox` switches to `https://sandbox.safaricom.co.ke`. |
 | `WHATSAPP_AI_API_KEY` etc. | optional | Outbound WhatsApp AI provider settings (unchanged) |
 | `DATABASE_SSL_CA` | optional | PEM CA bundle; enables certificate verification |

@@ -7,11 +7,26 @@ import {
   Loader2,
   Printer,
   RefreshCw,
+  ShieldCheck,
   Smartphone,
 } from "lucide-react";
 import { formatKES } from "@/lib/format";
 import { AgencyCheckoutModal } from "./AgencyCheckoutModal";
 import type { PlatformInvoice } from "./types";
+
+interface EntitlementsView {
+  hasPaidSubscription: boolean;
+  graceActive: boolean;
+  degradationActive: boolean;
+  graceEndsAt: string;
+  overdueInvoiceCount: number;
+  receiptsReadable: true;
+  planTier: string;
+  features: Record<
+    "listing_boost" | "extra_caretaker_seats",
+    { allowed: boolean; total: number; used: number; remaining: number; reason: string }
+  >;
+}
 
 const PLAN_OPTIONS = [
   { tier: "starter", name: "Starter", price: 1000, units: "Up to 100 units" },
@@ -43,12 +58,18 @@ export function AgencyBillingPanel() {
   const [planTier, setPlanTier] = useState<(typeof PLAN_OPTIONS)[number]["tier"]>("starter");
   const [months, setMonths] = useState(1);
   const [creating, setCreating] = useState(false);
+  const [entitlements, setEntitlements] = useState<EntitlementsView | null>(null);
+  const [featureBusy, setFeatureBusy] = useState("");
+  const [notice, setNotice] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/payments/invoices", { cache: "no-store" });
+      const [res, entRes] = await Promise.all([
+        fetch("/api/payments/invoices", { cache: "no-store" }),
+        fetch("/api/agency/entitlements", { cache: "no-store" }),
+      ]);
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Could not load billing invoices.");
       setInvoices(json.invoices ?? []);
@@ -56,12 +77,37 @@ export function AgencyBillingPanel() {
       if (json.tillOwner) setTillOwner(json.tillOwner);
       setStkConfigured(Boolean(json.stkConfigured));
       setAgencyPhone(json.agencyPhone ?? "");
+      const entJson = await entRes.json().catch(() => ({}));
+      if (entRes.ok && entJson.entitlements) setEntitlements(entJson.entitlements);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load billing invoices.");
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const activateFeature = async (feature: "listing_boost" | "extra_caretaker_seats") => {
+    setFeatureBusy(feature);
+    setError("");
+    setNotice("");
+    try {
+      const res = await fetch("/api/agency/entitlements", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ feature }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "This feature requires a paid subscription.");
+      setNotice(
+        `${feature === "listing_boost" ? "Listing boost" : "Extra caretaker seat"} activated — ${json.remaining} remaining.`
+      );
+      void load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Feature is not available.");
+    } finally {
+      setFeatureBusy("");
+    }
+  };
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- initial invoices load
@@ -122,6 +168,79 @@ export function AgencyBillingPanel() {
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>{error}</span>
         </div>
+      )}
+      {notice && (
+        <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-800">
+          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {entitlements && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-extrabold text-slate-900">Plan entitlements</h2>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold uppercase ${
+                entitlements.degradationActive
+                  ? "bg-amber-100 text-amber-800"
+                  : "bg-emerald-100 text-emerald-800"
+              }`}
+            >
+              {entitlements.degradationActive
+                ? entitlements.hasPaidSubscription
+                  ? "Grace ended — features paused"
+                  : "Awaiting paid plan"
+                : entitlements.graceActive
+                  ? "In grace period"
+                  : "Active"}
+            </span>
+          </div>
+          <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+            Boosts and extra caretaker seats require a paid invoice in good standing.
+            <strong className="text-slate-700">
+              {" "}
+              Your invoices and existing printable receipts always stay visible, even when an
+              account is overdue.
+            </strong>
+          </p>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            {(
+              [
+                ["listing_boost", "Listing boosts"],
+                ["extra_caretaker_seats", "Extra caretaker seats"],
+              ] as const
+            ).map(([key, label]) => {
+              const decision = entitlements.features[key];
+              return (
+                <div
+                  key={key}
+                  className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-extrabold text-slate-800">{label}</p>
+                    <p className="text-[10px] font-bold text-slate-500">
+                      {decision.remaining} / {decision.total} left
+                    </p>
+                  </div>
+                  {decision.reason && (
+                    <p className="mt-1 text-[10px] leading-relaxed text-amber-800">
+                      {decision.reason}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void activateFeature(key)}
+                    disabled={!decision.allowed || Boolean(featureBusy)}
+                    className="mt-2 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[10px] font-bold text-emerald-800 disabled:opacity-50"
+                  >
+                    {featureBusy === key ? "Activating…" : `Use ${label.toLowerCase()}`}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -228,6 +347,14 @@ export function AgencyBillingPanel() {
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700"
                       >
                         <Printer className="h-3.5 w-3.5" /> 80mm
+                      </a>
+                      <a
+                        href={`/print/platform-receipt/${encodeURIComponent(invoice.reference)}?thermal=58`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700"
+                      >
+                        <Printer className="h-3.5 w-3.5" /> 58mm
                       </a>
                     </>
                   )}

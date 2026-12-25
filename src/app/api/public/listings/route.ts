@@ -16,6 +16,7 @@ export async function OPTIONS(request: NextRequest) {
 
 /**
  * GET /api/public/listings?type=1br&area=Langas,Kapsoya&max_rent=12000&code=ANR-ELD-001
+ * GET /api/public/listings?agent=ambuanestrealty   (one agent's verified feed)
  *
  * Public, CORS-locked to www/portal.ambuanestrealty.co.ke, rate limited.
  * Only `live` listings from `verified` agents are ever returned.
@@ -36,7 +37,7 @@ export async function GET(request: NextRequest) {
       {
         items,
         total,
-        filters: { unitType: filters.unitType, areas: filters.areas, maxRentKes: filters.maxRentKes, code: filters.code, availability: filters.availability },
+        filters: { unitType: filters.unitType, areas: filters.areas, maxRentKes: filters.maxRentKes, code: filters.code, agent: filters.agent, availability: filters.availability },
         page: { limit: filters.limit, offset: filters.offset, hasMore: filters.offset + items.length < total },
         meta: {
           areas: ELDORET_AREAS,

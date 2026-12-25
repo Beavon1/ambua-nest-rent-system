@@ -19,6 +19,8 @@ export interface ListingFilters {
   maxRentKes: number;
   /** Exact listing code deep link (`?code=ANR-ELD-001`). */
   code: string;
+  /** Agent deep link (`?agent=ambuanestrealty`), normalised with `normalizeAgentKey`. */
+  agent: string;
   /** `available` (default) | `all` — "all" keeps taken listings in the feed. */
   availability: "available" | "all";
   limit: number;
@@ -84,11 +86,22 @@ export function parseListingFilters(params: SearchParamsLike): ListingFilters {
   const maxRentKes = Math.max(0, Math.min(5_000_000, parseIntSafe(params.get("max_rent") ?? params.get("maxRent") ?? params.get("budget"), 0)));
   const codeRaw = (params.get("code") ?? "").trim().toUpperCase();
   const code = isListingCode(codeRaw) ? codeRaw : "";
+  const agent = normalizeAgentKey(params.get("agent") ?? "");
   const availability = (params.get("availability") ?? "").toLowerCase() === "all" ? "all" : "available";
   const limit = Math.max(1, Math.min(MAX_FEED_PAGE, parseIntSafe(params.get("limit"), DEFAULT_FEED_PAGE)));
   const offset = Math.max(0, Math.min(10_000, parseIntSafe(params.get("offset"), 0)));
 
-  return { unitType, areas, maxRentKes, code, availability, limit, offset };
+  return { unitType, areas, maxRentKes, code, agent, availability, limit, offset };
+}
+
+/**
+ * Agent deep-link key. Matches an agent's TikTok handle, agency name or profile
+ * id once every non-alphanumeric character is dropped, so `ambuanestrealty`,
+ * `Ambua Nest Realty`, `@ambuanestrealty` and `ambua-nest-primary-agent` all
+ * resolve. Returns "" when nothing usable is left.
+ */
+export function normalizeAgentKey(raw: string | null | undefined): string {
+  return (raw ?? "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 60);
 }
 
 /** The minimum shape the in-memory matcher needs. */

@@ -9,8 +9,9 @@
  * the portal at /houses. `apiBase` points at the portal when embedded on www.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BadgeCheck, Clock3, MessageCircle, Phone, Share2, SlidersHorizontal, Video, X } from "lucide-react";
+import { AtSign, BadgeCheck, Clock3, MessageCircle, Phone, Play, Share2, SlidersHorizontal, Video, X } from "lucide-react";
 import { ELDORET_AREAS, FEED_UNIT_TYPES, UNIT_TYPE_LABELS, isUnitType, type UnitType } from "@/lib/marketplace/constants";
+import { normalizeAgentKey } from "@/lib/marketplace/filters";
 import type { PublicListing } from "@/lib/marketplace/server";
 import { PwaInstallButton } from "@/components/PwaInstallButton";
 
@@ -23,7 +24,7 @@ interface FeedResponse {
 export interface HouseFeedProps {
   /** "" for same-origin; `https://portal.ambuanestrealty.co.ke` when embedded on www. */
   apiBase?: string;
-  initialFilters?: { type?: string; area?: string; maxRent?: string; code?: string };
+  initialFilters?: { type?: string; area?: string; maxRent?: string; code?: string; agent?: string };
 }
 
 const RENT_PRESETS = [5000, 8000, 10000, 15000, 20000, 30000, 50000];
@@ -54,6 +55,8 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
   const [area, setArea] = useState<string>(initialFilters.area ?? "");
   const [maxRent, setMaxRent] = useState<number>(Number(initialFilters.maxRent ?? 0) || 0);
   const [code, setCode] = useState<string>((initialFilters.code ?? "").toUpperCase());
+  // `?agent=ambuanestrealty` — one agent's verified feed (deep link from TikTok bio / WhatsApp).
+  const [agent, setAgent] = useState<string>(normalizeAgentKey(initialFilters.agent));
   const [items, setItems] = useState<PublicListing[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -67,13 +70,14 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
   const query = useMemo(() => {
     const params = new URLSearchParams();
     if (code) params.set("code", code);
+    if (agent) params.set("agent", agent);
     if (unitType) params.set("type", unitType);
     if (area) params.set("area", area);
     if (maxRent) params.set("max_rent", String(maxRent));
     if (code) params.set("availability", "all");
     params.set("limit", "20");
     return params;
-  }, [code, unitType, area, maxRent]);
+  }, [code, unitType, area, maxRent, agent]);
 
   const load = useCallback(
     async (offset = 0) => {
@@ -114,37 +118,40 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
     const url = new URL(window.location.href);
     url.search = "";
     if (code) url.searchParams.set("code", code);
+    if (agent) url.searchParams.set("agent", agent);
     if (unitType) url.searchParams.set("type", unitType);
     if (area) url.searchParams.set("area", area);
     if (maxRent) url.searchParams.set("max_rent", String(maxRent));
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  }, [code, unitType, area, maxRent]);
+  }, [code, unitType, area, maxRent, agent]);
 
-  // Autoplay the visible video, pause the rest.
+  // Autoplay the visible walkthrough and pause the rest. TikTok cards have no
+  // file to control (TikTok's player runs its own playback), so they only count the view.
   useEffect(() => {
     const root = containerRef.current;
     if (!root) return;
-    const videos = Array.from(root.querySelectorAll<HTMLVideoElement>("video[data-feed-video]"));
-    if (!videos.length) return;
+    const targets = Array.from(root.querySelectorAll<HTMLElement>("video[data-feed-video], article[data-feed-tiktok]"));
+    if (!targets.length) return;
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          const video = entry.target as HTMLVideoElement;
+          const el = entry.target as HTMLElement;
+          const video = el instanceof HTMLVideoElement ? el : null;
           if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
-            video.play().catch(() => undefined);
-            const listingCode = video.dataset.code;
-            if (listingCode && !video.dataset.counted) {
-              video.dataset.counted = "1";
+            video?.play().catch(() => undefined);
+            const listingCode = el.dataset.code;
+            if (listingCode && !el.dataset.counted) {
+              el.dataset.counted = "1";
               fetch(`${apiBase}/api/public/listings/${listingCode}?view=1`, { method: "GET", keepalive: true }).catch(() => undefined);
             }
           } else {
-            video.pause();
+            video?.pause();
           }
         }
       },
       { root, threshold: [0, 0.6, 1] }
     );
-    videos.forEach((video) => observer.observe(video));
+    targets.forEach((target) => observer.observe(target));
     return () => observer.disconnect();
   }, [items, apiBase]);
 
@@ -160,6 +167,11 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
           <p className="text-[11px] text-white/70">{total ? `${total} verified ${total === 1 ? "listing" : "listings"}` : "Verified video walkthroughs"}</p>
         </div>
         <div className="pointer-events-auto flex gap-2">
+          {agent ? (
+            <button type="button" onClick={() => setAgent("")} className="rounded-full bg-white/15 px-3 py-2 text-xs font-bold backdrop-blur hover:bg-white/25">
+              {items[0]?.agent.agencyName || agent} <X className="ml-1 inline h-3 w-3" />
+            </button>
+          ) : null}
           {code ? (
             <button type="button" onClick={() => setCode("")} className="rounded-full bg-white/15 px-3 py-2 text-xs font-bold backdrop-blur hover:bg-white/25">
               {code} <X className="ml-1 inline h-3 w-3" />
@@ -203,8 +215,8 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
             <button type="button" onClick={() => setRequestOpen(true)} className="rounded-full bg-emerald-500 px-5 py-3 text-sm font-bold text-black">
               Post a House Request
             </button>
-            {activeFilterCount || code ? (
-              <button type="button" onClick={() => { setUnitType(""); setArea(""); setMaxRent(0); setCode(""); }} className="text-xs font-semibold text-white/70 underline">
+            {activeFilterCount || code || agent ? (
+              <button type="button" onClick={() => { setUnitType(""); setArea(""); setMaxRent(0); setCode(""); setAgent(""); }} className="text-xs font-semibold text-white/70 underline">
                 Clear filters
               </button>
             ) : null}
@@ -322,7 +334,12 @@ function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire
   const waText = `Hi ${listing.agent.name}, I saw ${listing.listingCode} "${listing.title}" (${UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType}, ${listing.eldoretArea}, ${kes(listing.monthlyRentKes)}/month) on Ambua Nest Realty. Is it still available? ${shareUrl}`;
 
   return (
-    <article id={listing.listingCode} className="relative h-[100dvh] w-full snap-start snap-always overflow-hidden bg-slate-900">
+    <article
+      id={listing.listingCode}
+      data-code={listing.listingCode}
+      data-feed-tiktok={listing.tiktokEmbedUrl && !listing.videoUrl ? "" : undefined}
+      className="relative h-[100dvh] w-full snap-start snap-always overflow-hidden bg-slate-900"
+    >
       {listing.videoUrl ? (
         <video
           data-feed-video
@@ -341,6 +358,19 @@ function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire
             else video.pause();
           }}
         />
+      ) : listing.tiktokEmbedUrl ? (
+        // TikTok's Embed Player: lazy-loaded, 9:16, centred between the header and the info block.
+        <div className="absolute inset-x-0 bottom-[210px] top-[104px] z-[5] flex items-center justify-center px-2">
+          <iframe
+            src={listing.tiktokEmbedUrl}
+            title={`${listing.title} — TikTok video`}
+            loading="lazy"
+            allow="encrypted-media; fullscreen; picture-in-picture"
+            referrerPolicy="strict-origin-when-cross-origin"
+            className="h-full max-w-full rounded-2xl border-0 bg-black shadow-2xl"
+            style={{ aspectRatio: "9 / 16" }}
+          />
+        </div>
       ) : listing.thumbnailUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={listing.thumbnailUrl} alt={listing.title} className="absolute inset-0 h-full w-full object-cover" />
@@ -367,6 +397,18 @@ function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire
           <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#25D366] text-black"><MessageCircle className="h-5 w-5" /></span>
           WhatsApp
         </a>
+        {listing.agent.tiktokProfileUrl || listing.tiktokVideoUrl ? (
+          <a
+            href={listing.agent.tiktokProfileUrl ?? listing.tiktokVideoUrl ?? undefined}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex flex-col items-center gap-1 text-[10px] font-bold"
+            aria-label={listing.agent.tiktokHandle ? `TikTok profile @${listing.agent.tiktokHandle}` : "Open on TikTok"}
+          >
+            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#fe2c55] text-white"><AtSign className="h-5 w-5" /></span>
+            TikTok
+          </a>
+        ) : null}
         <button
           type="button"
           onClick={async () => {
@@ -390,6 +432,11 @@ function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire
         <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/50">
           <BadgeCheck className="h-3.5 w-3.5" /> Verified Eldoret Agent
         </div>
+        {listing.tiktokVideoUrl ? (
+          <a href={listing.tiktokVideoUrl} target="_blank" rel="noopener noreferrer" className="mb-2 ml-2 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white ring-1 ring-white/30 backdrop-blur">
+            <Play className="h-3 w-3 fill-current" /> Open on TikTok
+          </a>
+        ) : null}
         <p className="text-sm font-semibold text-white/90">{listing.agent.agencyName || listing.agent.name}{listing.agent.agencyName && listing.agent.name !== listing.agent.agencyName ? ` · ${listing.agent.name}` : ""}</p>
         <h2 className="mt-1 text-xl font-extrabold leading-tight">{listing.title}</h2>
         <p className="mt-1 text-sm text-white/80">

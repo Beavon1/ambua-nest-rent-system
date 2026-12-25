@@ -81,6 +81,10 @@
     .ok { border-radius:12px; background:#ecfdf5; color:#065f46; padding:12px; font-size:14px; font-weight:600; }
     .err { color:#e11d48; font-size:12px; font-weight:600; margin:0 0 8px; }
     .honey { position:absolute; left:-9999px; }
+    .embed { position:absolute; left:0; right:0; top:104px; bottom:210px; z-index:5; display:flex; align-items:center; justify-content:center; padding:0 8px; }
+    .embed iframe { height:100%; max-width:100%; aspect-ratio:9 / 16; border:0; border-radius:16px; background:#000; box-shadow:0 20px 50px rgba(0,0,0,.5); }
+    .side .tt-btn span.ic { background:#fe2c55; color:#fff; }
+    .tt-pill { display:inline-flex; align-items:center; gap:6px; margin:0 0 8px 8px; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:800; color:#fff; text-decoration:none; background:rgba(255,255,255,.15); box-shadow: inset 0 0 0 1px rgba(255,255,255,.3); backdrop-filter: blur(8px); }
     .hidden { display:none !important; }
     #install { display:none; }
   </style>
@@ -94,6 +98,7 @@
         <p id="count">Verified video walkthroughs</p>
       </div>
       <div style="display:flex;gap:8px">
+        <button id="agentClear" class="pill hidden"></button>
         <button id="codeClear" class="pill hidden"></button>
         <button id="openFilters" class="pill">⚙ Filters</button>
       </div>
@@ -113,9 +118,12 @@
     var TYPES = [['bedsitter','Bedsitter'],['1br','1-Bedroom'],['2br','2-Bedroom'],['commercial_shop','Commercial Shop']];
     var ALL_TYPES = { bedsitter:'Bedsitter', '1br':'1-Bedroom', '2br':'2-Bedroom', '3br_plus':'3-Bedroom+', commercial_shop:'Commercial Shop' };
     var RENTS = [5000,8000,10000,15000,20000,30000,50000];
+    /* Share links point at the portal: only the portal server-renders the per-listing Open Graph tags. */
+    var SHARE_BASE = 'https://portal.ambuanestrealty.co.ke/houses';
+    function normalizeAgent(v) { return String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 60); }
 
     var params = new URLSearchParams(location.search);
-    var state = { type: params.get('type') || '', area: params.get('area') || '', maxRent: parseInt(params.get('max_rent') || '0', 10) || 0, code: (params.get('code') || '').toUpperCase(), items: [], total: 0, hasMore: false, loading: false };
+    var state = { type: params.get('type') || '', area: params.get('area') || '', maxRent: parseInt(params.get('max_rent') || '0', 10) || 0, code: (params.get('code') || '').toUpperCase(), agent: normalizeAgent(params.get('agent')), items: [], total: 0, hasMore: false, loading: false };
     if (!ALL_TYPES[state.type]) state.type = '';
 
     var feed = document.getElementById('feed');
@@ -123,16 +131,18 @@
     var sheets = document.getElementById('sheets');
     var count = document.getElementById('count');
     var codeClear = document.getElementById('codeClear');
+    var agentClear = document.getElementById('agentClear');
 
     function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
     function kes(n) { return 'KES ' + Math.round(n).toLocaleString('en-KE'); }
     function rel(iso) { var d = new Date(iso); if (isNaN(d)) return ''; var h = Math.floor((Date.now() - d) / 36e5); if (h < 1) return 'just now'; if (h < 24) return h + 'h ago'; var days = Math.floor(h / 24); if (days === 1) return 'yesterday'; if (days < 30) return days + ' days ago'; return d.toLocaleDateString('en-KE', { day:'numeric', month:'short' }); }
     function wa(phone, text) { return 'https://wa.me/' + String(phone).replace(/\D/g, '') + '?text=' + encodeURIComponent(text); }
-    function shareUrl(code) { return location.origin + location.pathname + '?code=' + code; }
+    function shareUrl(code) { return SHARE_BASE + '?code=' + code; }
 
     function syncUrl() {
       var q = new URLSearchParams();
       if (state.code) q.set('code', state.code);
+      if (state.agent) q.set('agent', state.agent);
       if (state.type) q.set('type', state.type);
       if (state.area) q.set('area', state.area);
       if (state.maxRent) q.set('max_rent', String(state.maxRent));
@@ -146,28 +156,38 @@
       chips.innerHTML = html;
       codeClear.classList.toggle('hidden', !state.code);
       codeClear.textContent = state.code ? state.code + ' ✕' : '';
+      agentClear.classList.toggle('hidden', !state.agent);
+      agentClear.textContent = state.agent ? ((state.items[0] && state.items[0].agent.agencyName) || state.agent) + ' ✕' : '';
       var n = (state.type ? 1 : 0) + (state.area ? 1 : 0) + (state.maxRent ? 1 : 0);
       document.getElementById('openFilters').textContent = '⚙ Filters' + (n ? ' (' + n + ')' : '');
     }
     chips.addEventListener('click', function (e) { var b = e.target.closest('[data-type]'); if (!b) return; state.type = b.getAttribute('data-type'); load(0); });
     codeClear.addEventListener('click', function () { state.code = ''; load(0); });
+    agentClear.addEventListener('click', function () { state.agent = ''; load(0); });
 
     function card(l) {
       var av = l.availabilityStatus === 'available', rs = l.availabilityStatus === 'reserved';
       var agentName = l.agent.agencyName || l.agent.name;
       var label = ALL_TYPES[l.unitType] || l.unitType;
       var waText = 'Hi ' + l.agent.name + ', I saw ' + l.listingCode + ' "' + l.title + '" (' + label + ', ' + l.eldoretArea + ', ' + kes(l.monthlyRentKes) + '/month) on Ambua Nest Realty. Is it still available? ' + shareUrl(l.listingCode);
-      return '<article class="card" id="' + esc(l.listingCode) + '">' +
-        (l.videoUrl ? '<video data-code="' + esc(l.listingCode) + '" src="' + esc(l.videoUrl) + '"' + (l.thumbnailUrl ? ' poster="' + esc(l.thumbnailUrl) + '"' : '') + ' playsinline muted loop preload="metadata"></video>' : (l.thumbnailUrl ? '<img class="poster" src="' + esc(l.thumbnailUrl) + '" alt="' + esc(l.title) + '">' : '')) +
+      var tiktokProfile = l.agent.tiktokProfileUrl || l.tiktokVideoUrl || '';
+      var media;
+      if (l.videoUrl) media = '<video data-code="' + esc(l.listingCode) + '" src="' + esc(l.videoUrl) + '"' + (l.thumbnailUrl ? ' poster="' + esc(l.thumbnailUrl) + '"' : '') + ' playsinline muted loop preload="metadata"></video>';
+      else if (l.tiktokEmbedUrl) media = '<div class="embed"><iframe src="' + esc(l.tiktokEmbedUrl) + '" title="' + esc(l.title) + ' — TikTok video" loading="lazy" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe></div>';
+      else media = l.thumbnailUrl ? '<img class="poster" src="' + esc(l.thumbnailUrl) + '" alt="' + esc(l.title) + '">' : '';
+      return '<article class="card" id="' + esc(l.listingCode) + '"' + (l.tiktokEmbedUrl && !l.videoUrl ? ' data-tiktok data-code="' + esc(l.listingCode) + '"' : '') + '>' +
+        media +
         '<div class="shade"></div>' +
         '<div class="status"><span class="badge ' + (av ? 'available' : rs ? 'reserved' : 'taken') + '">' + (av ? 'Available' : rs ? 'Reserved' : 'Taken') + '</span><span class="confirmed">🕒 Last confirmed ' + esc(rel(l.lastConfirmedAt)) + '</span></div>' +
         '<div class="side">' +
           '<a href="tel:+' + esc(String(l.agent.phone).replace(/\D/g, '')) + '" aria-label="Call agent"><span class="ic">📞</span>Call</a>' +
           '<a class="wa" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, waText)) + '" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp agent"><span class="ic">💬</span>WhatsApp</a>' +
+          (tiktokProfile ? '<a class="tt-btn" href="' + esc(tiktokProfile) + '" target="_blank" rel="noopener noreferrer" aria-label="' + (l.agent.tiktokHandle ? 'TikTok profile @' + esc(l.agent.tiktokHandle) : 'Open on TikTok') + '"><span class="ic">♪</span>TikTok</a>' : '') +
           '<button data-share="' + esc(l.listingCode) + '" aria-label="Share"><span class="ic">↗</span>Share</button>' +
         '</div>' +
         '<div class="info">' +
           '<div class="verified">✅ Verified Eldoret Agent</div>' +
+          (l.tiktokVideoUrl ? '<a class="tt-pill" href="' + esc(l.tiktokVideoUrl) + '" target="_blank" rel="noopener noreferrer">▶ Open on TikTok</a>' : '') +
           '<p class="agent">' + esc(agentName) + (l.agent.agencyName && l.agent.name !== l.agent.agencyName ? ' · ' + esc(l.agent.name) : '') + '</p>' +
           '<h2 class="title">' + esc(l.title) + '</h2>' +
           '<p class="meta">' + esc(label) + ' · ' + esc(l.eldoretArea) + ' · <code>' + esc(l.listingCode) + '</code></p>' +
@@ -180,7 +200,7 @@
     function render() {
       var html = state.items.map(card).join('');
       if (!state.loading && !state.items.length) {
-        html += '<div class="empty"><div style="font-size:40px">🎥</div><h2>No houses match yet</h2><p>' + esc(state.error || 'New verified videos land daily. Post a House Request and an Eldoret agent will hunt for you.') + '</p><button class="btn-green" data-request>Post a House Request</button>' + ((state.type || state.area || state.maxRent || state.code) ? '<button class="link" data-clear>Clear filters</button>' : '') + '</div>';
+        html += '<div class="empty"><div style="font-size:40px">🎥</div><h2>No houses match yet</h2><p>' + esc(state.error || 'New verified videos land daily. Post a House Request and an Eldoret agent will hunt for you.') + '</p><button class="btn-green" data-request>Post a House Request</button>' + ((state.type || state.area || state.maxRent || state.code || state.agent) ? '<button class="link" data-clear>Clear filters</button>' : '') + '</div>';
       }
       if (state.loading) html += '<div class="empty"><div class="spin"></div></div>';
       if (state.hasMore && !state.loading) html += '<div class="more"><button class="pill" data-more>Load more houses</button></div>';
@@ -195,18 +215,21 @@
     var observer;
     function observeVideos() {
       if (observer) observer.disconnect();
-      var vids = feed.querySelectorAll('video[data-code]');
+      var vids = feed.querySelectorAll('video[data-code], article[data-tiktok]');
       if (!vids.length || !('IntersectionObserver' in window)) return;
       observer = new IntersectionObserver(function (entries) {
         entries.forEach(function (en) {
-          var v = en.target;
+          var v = en.target, isVideo = v.tagName === 'VIDEO';
           if (en.isIntersecting && en.intersectionRatio >= 0.6) {
-            v.play().catch(function () {});
+            if (isVideo) v.play().catch(function () {});
             if (!v.dataset.counted) { v.dataset.counted = '1'; fetch(API + '/api/public/listings/' + v.dataset.code + '?view=1', { keepalive: true }).catch(function () {}); }
-          } else { v.pause(); }
+          } else if (isVideo) { v.pause(); }
         });
       }, { root: feed, threshold: [0, 0.6, 1] });
-      vids.forEach(function (v) { observer.observe(v); v.addEventListener('click', function () { if (v.paused) v.play().catch(function(){}); else v.pause(); }); });
+      vids.forEach(function (v) {
+        observer.observe(v);
+        if (v.tagName === 'VIDEO') v.addEventListener('click', function () { if (v.paused) v.play().catch(function(){}); else v.pause(); });
+      });
     }
 
     function load(offset) {
@@ -215,6 +238,7 @@
       syncUrl(); render();
       var q = new URLSearchParams();
       if (state.code) { q.set('code', state.code); q.set('availability', 'all'); }
+      if (state.agent) q.set('agent', state.agent);
       if (state.type) q.set('type', state.type);
       if (state.area) q.set('area', state.area);
       if (state.maxRent) q.set('max_rent', String(state.maxRent));
@@ -230,7 +254,7 @@
       var t = e.target.closest('[data-inquire],[data-share],[data-request],[data-more],[data-clear]');
       if (!t) return;
       if (t.hasAttribute('data-more')) return load(state.items.length);
-      if (t.hasAttribute('data-clear')) { state.type = ''; state.area = ''; state.maxRent = 0; state.code = ''; return load(0); }
+      if (t.hasAttribute('data-clear')) { state.type = ''; state.area = ''; state.maxRent = 0; state.code = ''; state.agent = ''; return load(0); }
       if (t.hasAttribute('data-request')) return openRequest();
       if (t.hasAttribute('data-share')) {
         var code = t.getAttribute('data-share'); var l = state.items.find(function (x) { return x.listingCode === code; });

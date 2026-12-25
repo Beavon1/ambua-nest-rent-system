@@ -10,6 +10,7 @@ import { sanitizePlainLine } from "@/lib/sanitize";
 import { writeAuditLog } from "@/lib/audit";
 import { canonicalArea, ELDORET_AREAS } from "@/lib/marketplace/constants";
 import { isUniqueViolation, newId, resolveMarketplaceActor } from "@/lib/marketplace/server";
+import { normalizeTikTokHandle } from "@/lib/marketplace/tiktok";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +21,8 @@ const schema = z.object({
   whatsappPhone: z.string().trim().max(20).optional().default(""),
   idOrBrsRef: z.string().trim().min(3).max(60),
   eldoretAreas: z.array(z.string().trim().max(40)).min(1).max(ELDORET_AREAS.length),
+  /** TikTok username (or profile URL). Omit to leave unchanged; "" disconnects. Verified agents only. */
+  tiktokHandle: z.string().trim().max(120).optional(),
 });
 
 /** GET /api/marketplace/agents — the signed-in workspace's agent profile. */
@@ -71,7 +74,24 @@ export async function POST(request: NextRequest) {
     const areas = [...new Set(data.eldoretAreas.map((value) => canonicalArea(value)).filter(Boolean))] as string[];
     if (!areas.length) return Response.json({ error: "Pick at least one Eldoret estate you operate in." }, { status: 400 });
 
+    // TikTok is a verified-agent feature: a pending agent can't connect an account
+    // (and therefore can't have their TikTok posts or profile shown to tenants).
     const existing = await resolveMarketplaceActor(actor);
+    let tiktokHandle: string | null | undefined;
+    if (data.tiktokHandle !== undefined) {
+      const handle = normalizeTikTokHandle(data.tiktokHandle);
+      if (handle === null) {
+        return Response.json({ error: "TikTok username must be 2–24 letters, numbers, dots or underscores.", code: "TIKTOK_HANDLE_INVALID" }, { status: 400 });
+      }
+      const mayConnect = existing.isPlatformAdmin || existing.agent?.verificationStatus === "verified";
+      if (handle && !mayConnect) {
+        return Response.json(
+          { error: "Connect TikTok after Ambua Nest Realty verifies your profile.", code: "TIKTOK_REQUIRES_VERIFICATION" },
+          { status: 403 }
+        );
+      }
+      tiktokHandle = handle || null;
+    }
     const values = {
       fullName: sanitizePlainLine(data.fullName, 120),
       agencyName: sanitizePlainLine(data.agencyName, 120),
@@ -79,6 +99,7 @@ export async function POST(request: NextRequest) {
       whatsappPhone,
       idOrBrsRef: sanitizePlainLine(data.idOrBrsRef, 60),
       eldoretAreas: areas,
+      ...(tiktokHandle !== undefined ? { tiktokHandle } : {}),
       updatedAt: new Date(),
     };
 

@@ -3540,6 +3540,8 @@ export const marketplaceAgents = pgTable(
     whatsappPhone: text("whatsapp_phone").notNull().default(""),
     idOrBrsRef: text("id_or_brs_ref").notNull().default(""),
     eldoretAreas: text("eldoret_areas").array().notNull().default(sql`'{}'::text[]`),
+    /** Verified agents only. TikTok username WITHOUT the leading `@` (NULL = not connected). */
+    tiktokHandle: text("tiktok_handle"),
     /** `pending` | `verified` | `suspended` */
     verificationStatus: text("verification_status").notNull().default("pending"),
     verificationNote: text("verification_note").notNull().default(""),
@@ -3572,7 +3574,12 @@ export const propertyListings = pgTable(
     eldoretArea: text("eldoret_area").notNull(),
     monthlyRentKes: integer("monthly_rent_kes").notNull(),
     depositKes: integer("deposit_kes").notNull().default(0),
+    /** Uploaded walkthrough on R2. Mutually exclusive with `tiktokVideoId`. */
     videoUrl: text("video_url").notNull().default(""),
+    /** Canonical TikTok video URL (NULL unless the walkthrough is a TikTok post). */
+    tiktokVideoUrl: text("tiktok_video_url"),
+    /** Numeric TikTok post id parsed from the link on the server (NULL = no TikTok video). */
+    tiktokVideoId: text("tiktok_video_id"),
     thumbnailUrl: text("thumbnail_url").notNull().default(""),
     photoUrls: jsonb("photo_urls").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
     amenities: jsonb("amenities").$type<string[]>().notNull().default(sql`'[]'::jsonb`),

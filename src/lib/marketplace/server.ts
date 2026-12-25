@@ -18,10 +18,11 @@ import {
 } from "@/db/schema";
 import type { ActorContext } from "@/lib/rbac";
 import { formatListingCode, LISTING_CODE_PREFIX, type EldoretArea } from "./constants";
-import type { ListingFilters } from "./filters";
+import { normalizeAgentKey, type ListingFilters } from "./filters";
 import type { HouseHuntIntent } from "./intent-parser";
 import type { InboundTextMessage, MatchOutcome, MatchedListing, MatcherStore } from "./matcher";
 import type { MarketplaceActor } from "./policy";
+import { tiktokEmbedUrl, tiktokProfileUrl } from "./tiktok";
 
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(10).toString("hex")}`;
@@ -97,6 +98,12 @@ export interface PublicListing {
   monthlyRentKes: number;
   depositKes: number;
   videoUrl: string;
+  /** Canonical TikTok video URL when the walkthrough is a TikTok post (else null). */
+  tiktokVideoUrl: string | null;
+  /** Numeric TikTok post id; the feed renders TikTok's embed player for it. */
+  tiktokVideoId: string | null;
+  /** Ready-to-use embed iframe src, or null. */
+  tiktokEmbedUrl: string | null;
   thumbnailUrl: string;
   photoUrls: string[];
   amenities: string[];
@@ -111,17 +118,26 @@ export interface PublicListing {
     /** `254…` */
     phone: string;
     whatsappPhone: string;
+    /** TikTok username without `@` (null when not connected). */
+    tiktokHandle: string | null;
+    /** `https://www.tiktok.com/@handle` or null. */
+    tiktokProfileUrl: string | null;
     verified: true;
   };
 }
 
 type ListingWithAgent = {
   listing: PropertyListingRow;
-  agent: Pick<MarketplaceAgentRow, "id" | "fullName" | "agencyName" | "phone" | "whatsappPhone" | "verificationStatus">;
+  agent: Pick<
+    MarketplaceAgentRow,
+    "id" | "fullName" | "agencyName" | "phone" | "whatsappPhone" | "verificationStatus" | "tiktokHandle"
+  >;
 };
 
 export function toPublicListing(row: ListingWithAgent): PublicListing {
   const { listing, agent } = row;
+  const tiktokVideoId = listing.tiktokVideoId || null;
+  const handle = agent.tiktokHandle || null;
   return {
     id: listing.id,
     listingCode: listing.listingCode,
@@ -132,6 +148,9 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
     monthlyRentKes: listing.monthlyRentKes,
     depositKes: listing.depositKes,
     videoUrl: listing.videoUrl,
+    tiktokVideoUrl: listing.tiktokVideoUrl || null,
+    tiktokVideoId,
+    tiktokEmbedUrl: tiktokVideoId ? tiktokEmbedUrl(tiktokVideoId) : null,
     thumbnailUrl: listing.thumbnailUrl,
     photoUrls: Array.isArray(listing.photoUrls) ? listing.photoUrls : [],
     amenities: Array.isArray(listing.amenities) ? listing.amenities : [],
@@ -145,6 +164,8 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
       agencyName: agent.agencyName,
       phone: agent.phone,
       whatsappPhone: agent.whatsappPhone || agent.phone,
+      tiktokHandle: handle,
+      tiktokProfileUrl: handle ? tiktokProfileUrl(handle) : null,
       verified: true,
     },
   };
@@ -157,7 +178,15 @@ const agentPublicColumns = {
   phone: marketplaceAgents.phone,
   whatsappPhone: marketplaceAgents.whatsappPhone,
   verificationStatus: marketplaceAgents.verificationStatus,
+  tiktokHandle: marketplaceAgents.tiktokHandle,
 };
+
+/** Alphanumeric-only comparison so `?agent=ambuanestrealty` matches "Ambua Nest Realty". */
+function agentKeyMatches(key: string) {
+  const squash = (column: typeof marketplaceAgents.agencyName | typeof marketplaceAgents.tiktokHandle | typeof marketplaceAgents.id) =>
+    sql`regexp_replace(lower(${column}), '[^a-z0-9]', '', 'g')`;
+  return sql`(${squash(marketplaceAgents.agencyName)} = ${key} OR ${squash(marketplaceAgents.tiktokHandle)} = ${key} OR ${squash(marketplaceAgents.id)} = ${key})`;
+}
 
 function publicWhere(filters: Partial<ListingFilters>) {
   const conditions = [
@@ -165,6 +194,8 @@ function publicWhere(filters: Partial<ListingFilters>) {
     eq(marketplaceAgents.verificationStatus, "verified"),
   ];
   if (filters.code) conditions.push(eq(propertyListings.listingCode, filters.code));
+  const agentKey = normalizeAgentKey(filters.agent ?? "");
+  if (agentKey) conditions.push(agentKeyMatches(agentKey));
   if ((filters.availability ?? "available") === "available" && !filters.code) {
     conditions.push(eq(propertyListings.availabilityStatus, "available"));
   }
@@ -205,6 +236,37 @@ export async function getPublicListingByCode(code: string): Promise<PublicListin
     .where(publicWhere({ code, availability: "all" }))
     .limit(1);
   return row ? toPublicListing(row) : null;
+}
+
+/**
+ * Public profile card for `?agent=` deep links (verified agents only). Used for
+ * the page title / Open Graph tags; never exposes phone numbers.
+ */
+export async function getPublicAgentSummary(
+  agentKey: string
+): Promise<{ name: string; agencyName: string; tiktokHandle: string | null; liveListings: number; thumbnailUrl: string } | null> {
+  const key = normalizeAgentKey(agentKey);
+  if (!key) return null;
+  const [agent] = await db
+    .select({ fullName: marketplaceAgents.fullName, agencyName: marketplaceAgents.agencyName, tiktokHandle: marketplaceAgents.tiktokHandle, id: marketplaceAgents.id })
+    .from(marketplaceAgents)
+    .where(and(eq(marketplaceAgents.verificationStatus, "verified"), agentKeyMatches(key)))
+    .limit(1);
+  if (!agent) return null;
+  const [stats] = await db
+    .select({
+      liveListings: sql<number>`COUNT(*)::int`,
+      thumbnailUrl: sql<string>`COALESCE(MAX(NULLIF(${propertyListings.thumbnailUrl}, '')), '')`,
+    })
+    .from(propertyListings)
+    .where(and(eq(propertyListings.agentId, agent.id), eq(propertyListings.moderationStatus, "live"), eq(propertyListings.availabilityStatus, "available")));
+  return {
+    name: agent.fullName,
+    agencyName: agent.agencyName,
+    tiktokHandle: agent.tiktokHandle || null,
+    liveListings: Number(stats?.liveListings ?? 0),
+    thumbnailUrl: stats?.thumbnailUrl ?? "",
+  };
 }
 
 export async function bumpListingViews(code: string): Promise<void> {

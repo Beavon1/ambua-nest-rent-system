@@ -11,6 +11,7 @@ import { canonicalArea } from "@/lib/marketplace/constants";
 import { canManageListing, decidePublish, validateUnitType } from "@/lib/marketplace/policy";
 import { resolveMarketplaceActor } from "@/lib/marketplace/server";
 import { listingInputSchema, verifyMediaUrl } from "@/lib/marketplace/listing-input";
+import { planListingMedia } from "@/lib/marketplace/listing-media";
 
 export const dynamic = "force-dynamic";
 
@@ -106,9 +107,16 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
         }
         if (data.amenities !== undefined) patch.amenities = data.amenities.map((item) => sanitizePlainLine(item, 40)).filter(Boolean);
         const mediaChecks: Array<Promise<string | null>> = [];
-        if (data.videoUrl !== undefined) {
-          patch.videoUrl = data.videoUrl;
-          mediaChecks.push(verifyMediaUrl(data.videoUrl, "video"));
+        if (data.videoUrl !== undefined || data.tiktokVideoUrl !== undefined) {
+          const media = await planListingMedia(
+            { videoUrl: listing.videoUrl, tiktokVideoId: listing.tiktokVideoId, tiktokVideoUrl: listing.tiktokVideoUrl },
+            { videoUrl: data.videoUrl, tiktokVideoUrl: data.tiktokVideoUrl }
+          );
+          if (!media.ok) return Response.json({ error: media.error, code: media.code }, { status: 400 });
+          patch.videoUrl = media.patch.videoUrl;
+          patch.tiktokVideoId = media.patch.tiktokVideoId;
+          patch.tiktokVideoUrl = media.patch.tiktokVideoUrl;
+          mediaChecks.push(verifyMediaUrl(media.patch.videoUrl, "video"));
         }
         if (data.thumbnailUrl !== undefined) {
           patch.thumbnailUrl = data.thumbnailUrl;

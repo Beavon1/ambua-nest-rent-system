@@ -31,8 +31,10 @@ The portal serves an identical React version at
 
 ## One-shot apply
 
-`ambuanestrealty-site.patch` in this folder is a complete git patch for the
-site repo (adds all the files above, the homepage banner and the sitemap entry):
+The site repo already contains the `/houses` bundle (commit `c13a67c`). The
+`ambuanestrealty-site.patch` in this folder is the incremental update on top of
+that commit: the TikTok video embeds, TikTok profile and "Open on TikTok" links,
+and `?agent=` deep links in `houses/index.html`.
 
 ```bash
 git clone https://github.com/Beavon1/ambuanestrealty-site && cd ambuanestrealty-site

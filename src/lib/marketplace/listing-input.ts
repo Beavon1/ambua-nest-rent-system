@@ -11,7 +11,10 @@ export const listingInputSchema = z.object({
   eldoretArea: z.string().trim().max(40),
   monthlyRentKes: z.coerce.number().int().min(1000).max(2_000_000),
   depositKes: z.coerce.number().int().min(0).max(5_000_000).optional().default(0),
-  videoUrl: httpsUrl,
+  /** R2 walkthrough. Either this OR `tiktokVideoUrl` is set (checked in the route). */
+  videoUrl: z.union([httpsUrl, z.literal("")]).optional(),
+  /** Pasted TikTok video link; parsed + resolved on the server, never trusted as-is. */
+  tiktokVideoUrl: z.string().trim().max(600).optional(),
   thumbnailUrl: httpsUrl.optional().or(z.literal("")).default(""),
   photoUrls: z.array(httpsUrl).max(12).optional().default([]),
   amenities: z.array(z.string().trim().min(1).max(40)).max(20).optional().default([]),

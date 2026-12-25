@@ -25,9 +25,21 @@ import {
 } from "../src/lib/marketplace/matcher";
 import { amzTimestamp, buildObjectKey, presignUrl, validateUpload } from "../src/lib/marketplace/r2";
 import { isAllowedOrigin } from "../src/lib/marketplace/cors";
+import {
+  normalizeTikTokHandle,
+  parseTikTokVideoLink,
+  resolveTikTokVideo,
+  tiktokEmbedUrl,
+  tiktokProfileUrl,
+  tiktokVideoUrl,
+} from "../src/lib/marketplace/tiktok";
+import { planListingMedia } from "../src/lib/marketplace/listing-media";
+import { listingInputSchema } from "../src/lib/marketplace/listing-input";
+import { normalizeAgentKey } from "../src/lib/marketplace/filters";
 
 const ROOT = path.resolve(__dirname, "..");
 const MIGRATION = path.join(ROOT, "drizzle", "0020_video_marketplace.sql");
+const MIGRATION_TIKTOK = path.join(ROOT, "drizzle", "0021_tiktok_integration.sql");
 
 // ---------------------------------------------------------------------------
 // 1. DDL idempotency
@@ -430,3 +442,256 @@ test("CORS: only www + portal origins are allowed", () => {
   assert.equal(isAllowedOrigin("https://www.ambuanestrealty.co.ke.evil.com", allowed), false);
   assert.equal(isAllowedOrigin(null, allowed), false);
 });
+
+// ---------------------------------------------------------------------------
+// 9. TikTok integration (migration 0021)
+// ---------------------------------------------------------------------------
+
+test("migration 0021: additive, replayable, every CHECK guarded on conname + conrelid", () => {
+  const sql = readFileSync(MIGRATION_TIKTOK, "utf8");
+  assert.match(sql, /ALTER TABLE "marketplace_agents" ADD COLUMN IF NOT EXISTS "tiktok_handle" TEXT NULL/);
+  assert.match(sql, /ALTER TABLE "property_listings" ADD COLUMN IF NOT EXISTS "tiktok_video_url" TEXT NULL/);
+  assert.match(sql, /ALTER TABLE "property_listings" ADD COLUMN IF NOT EXISTS "tiktok_video_id" TEXT NULL/);
+  assert.equal((sql.match(/ADD COLUMN(?! IF NOT EXISTS)/g) ?? []).length, 0, "no bare ADD COLUMN");
+  assert.equal((sql.match(/ADD CONSTRAINT/g) ?? []).length, 3);
+  assert.equal((sql.match(/conrelid = to_regclass\('public\.[a-z_]+'\)/g) ?? []).length, 3);
+  assert.doesNotMatch(sql, /DROP |RENAME /i, "additive only");
+});
+
+test("bootstrap and schema.ts mirror migration 0021", () => {
+  const bootstrap = readFileSync(path.join(ROOT, "src", "db", "bootstrap.ts"), "utf8");
+  assert.match(bootstrap, /ALTER TABLE marketplace_agents ADD COLUMN IF NOT EXISTS tiktok_handle TEXT NULL/);
+  assert.match(bootstrap, /ALTER TABLE property_listings ADD COLUMN IF NOT EXISTS tiktok_video_id TEXT NULL/);
+  assert.match(bootstrap, /chk_property_listings_single_media/);
+  const schema = readFileSync(path.join(ROOT, "src", "db", "schema.ts"), "utf8");
+  assert.match(schema, /tiktokHandle: text\("tiktok_handle"\)/);
+  assert.match(schema, /tiktokVideoId: text\("tiktok_video_id"\)/);
+  assert.match(schema, /tiktokVideoUrl: text\("tiktok_video_url"\)/);
+});
+
+test("TikTok handles: @, bare, and profile URLs normalise; junk is rejected; empty disconnects", () => {
+  assert.equal(normalizeTikTokHandle("@ambuanestrealty"), "ambuanestrealty");
+  assert.equal(normalizeTikTokHandle("  ambua.nest_1  "), "ambua.nest_1");
+  assert.equal(normalizeTikTokHandle("https://www.tiktok.com/@Ambua_Nest/"), "Ambua_Nest");
+  assert.equal(normalizeTikTokHandle("tiktok.com/@ambuanestrealty?lang=en"), "ambuanestrealty");
+  assert.equal(normalizeTikTokHandle("@@double"), "double");
+  assert.equal(normalizeTikTokHandle(""), "", "empty = disconnect");
+  assert.equal(normalizeTikTokHandle("a"), null, "too short");
+  assert.equal(normalizeTikTokHandle("x".repeat(25)), null, "too long");
+  assert.equal(normalizeTikTokHandle("bad handle!"), null);
+  assert.equal(normalizeTikTokHandle("https://evil.example.com/@name"), null);
+  assert.equal(normalizeTikTokHandle(42), null);
+  assert.equal(tiktokProfileUrl("ambuanestrealty"), "https://www.tiktok.com/@ambuanestrealty");
+  assert.equal(tiktokProfileUrl(null), "");
+});
+
+test("TikTok embed + canonical URLs are exact", () => {
+  assert.equal(tiktokEmbedUrl("7312345678901234567"), "https://www.tiktok.com/player/v1/7312345678901234567?controls=1&rel=0");
+  assert.equal(tiktokEmbedUrl("abc"), "", "non-numeric ids never reach an iframe");
+  assert.equal(tiktokEmbedUrl(null), "");
+  assert.equal(tiktokVideoUrl("7312345678901234567", "ambuanestrealty"), "https://www.tiktok.com/@ambuanestrealty/video/7312345678901234567");
+  assert.equal(tiktokVideoUrl("7312345678901234567"), "https://www.tiktok.com/video/7312345678901234567");
+});
+
+test("TikTok link parser: canonical post URLs (with and without handle) and share hosts", () => {
+  const id = "7312345678901234567";
+  assert.deepEqual(parseTikTokVideoLink(`https://www.tiktok.com/@ambuanestrealty/video/${id}`), { kind: "canonical", handle: "ambuanestrealty", videoId: id });
+  assert.deepEqual(parseTikTokVideoLink(`https://m.tiktok.com/@a.b_c/video/${id}/?is_from_webapp=1`), { kind: "canonical", handle: "a.b_c", videoId: id });
+  assert.deepEqual(parseTikTokVideoLink(`tiktok.com/video/${id}`), { kind: "canonical", handle: "", videoId: id });
+  assert.deepEqual(parseTikTokVideoLink(`http://www.tiktok.com/v/${id}.html`), { kind: "canonical", handle: "", videoId: id });
+  assert.deepEqual(parseTikTokVideoLink("  https://vm.tiktok.com/ZMabc123/  "), { kind: "short", url: "https://vm.tiktok.com/ZMabc123/" });
+  assert.deepEqual(parseTikTokVideoLink("https://vt.tiktok.com/ZSxyz/"), { kind: "short", url: "https://vt.tiktok.com/ZSxyz/" });
+  assert.deepEqual(parseTikTokVideoLink("https://www.tiktok.com/t/ZTabc123/"), { kind: "short", url: "https://www.tiktok.com/t/ZTabc123/" });
+});
+
+test("TikTok link parser rejects look-alike hosts, profiles, non-numeric ids and credentials", () => {
+  const bad = [
+    "",
+    "   ",
+    "https://www.tiktok.com.evil.example/@a/video/7312345678901234567",
+    "https://faketiktok.com/@a/video/7312345678901234567",
+    "https://youtube.com/watch?v=abc",
+    "https://user:pass@www.tiktok.com/@a/video/7312345678901234567",
+    "https://www.tiktok.com:8443/@a/video/7312345678901234567",
+    "https://www.tiktok.com/@ambuanestrealty",
+    "https://www.tiktok.com/@a/video/notanumber",
+    "https://www.tiktok.com/@a/video/123",
+    "javascript:alert(1)",
+    "x".repeat(700),
+  ];
+  for (const raw of bad) {
+    assert.equal(parseTikTokVideoLink(raw).kind, "invalid", raw.slice(0, 60));
+  }
+});
+
+function fakeFetch(script: Array<{ status: number; location?: string } | Error>): { fetchImpl: typeof fetch; calls: string[] } {
+  const calls: string[] = [];
+  let index = 0;
+  const fetchImpl = (async (input: string | URL | Request) => {
+    calls.push(String(input));
+    const step = script[Math.min(index, script.length - 1)];
+    index += 1;
+    if (step instanceof Error) throw step;
+    const headers = new Headers();
+    if (step.location) headers.set("location", step.location);
+    return new Response(null, { status: step.status, headers });
+  }) as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+test("share links resolve on the server to the canonical video (manual redirects, TikTok hosts only)", async () => {
+  const id = "7312345678901234567";
+  const ok = fakeFetch([{ status: 301, location: `https://www.tiktok.com/@ambuanestrealty/video/${id}?_r=1` }]);
+  const resolved = await resolveTikTokVideo("https://vm.tiktok.com/ZMabc123/", ok.fetchImpl);
+  assert.deepEqual(resolved, { ok: true, videoId: id, handle: "ambuanestrealty", videoUrl: `https://www.tiktok.com/@ambuanestrealty/video/${id}` });
+  assert.equal(ok.calls[0], "https://vm.tiktok.com/ZMabc123/");
+
+  // Hop through a second TikTok short host before the canonical URL.
+  const twoHops = fakeFetch([
+    { status: 302, location: "https://vt.tiktok.com/ZSxyz/" },
+    { status: 301, location: `https://m.tiktok.com/v/${id}.html` },
+  ]);
+  const hopped = await resolveTikTokVideo("https://vm.tiktok.com/ZMabc123/", twoHops.fetchImpl);
+  assert.equal(hopped.ok, true);
+  if (hopped.ok) assert.equal(hopped.videoUrl, `https://www.tiktok.com/video/${id}`);
+});
+
+test("share links that leave TikTok, loop, or fail are refused", async () => {
+  const offHost = fakeFetch([{ status: 302, location: "http://169.254.169.254/latest/meta-data" }]);
+  assert.equal((await resolveTikTokVideo("https://vm.tiktok.com/ZMabc123/", offHost.fetchImpl)).ok, false, "no SSRF pivot");
+  const evil = fakeFetch([{ status: 301, location: "https://www.tiktok.com.evil.example/@a/video/7312345678901234567" }]);
+  assert.equal((await resolveTikTokVideo("https://vm.tiktok.com/ZMabc123/", evil.fetchImpl)).ok, false);
+  const loop = fakeFetch([{ status: 302, location: "https://vm.tiktok.com/ZMloop/" }]);
+  const looped = await resolveTikTokVideo("https://vm.tiktok.com/ZMabc123/", loop.fetchImpl);
+  assert.equal(looped.ok, false);
+  assert.ok(loop.calls.length <= 4, "hop limit enforced");
+  const down = fakeFetch([new Error("ECONNRESET")]);
+  assert.equal((await resolveTikTokVideo("https://vm.tiktok.com/ZMabc123/", down.fetchImpl)).ok, false);
+  const noRedirect = fakeFetch([{ status: 200 }]);
+  assert.equal((await resolveTikTokVideo("https://vm.tiktok.com/ZMabc123/", noRedirect.fetchImpl)).ok, false);
+  // Canonical links never touch the network.
+  const none = fakeFetch([{ status: 500 }]);
+  const direct = await resolveTikTokVideo("https://www.tiktok.com/@ab/video/7312345678901234567", none.fetchImpl);
+  assert.equal(direct.ok, true);
+  assert.equal(none.calls.length, 0);
+});
+
+test("listing media: exactly one walkthrough — R2 upload OR TikTok link", async () => {
+  const none = { videoUrl: "", tiktokVideoId: null, tiktokVideoUrl: null };
+  const id = "7312345678901234567";
+  const r2 = await planListingMedia(none, { videoUrl: "https://media.example/listings/a.mp4", tiktokVideoUrl: "" });
+  assert.deepEqual(r2, { ok: true, patch: { videoUrl: "https://media.example/listings/a.mp4", tiktokVideoId: null, tiktokVideoUrl: null } });
+
+  const tt = await planListingMedia(none, { videoUrl: "", tiktokVideoUrl: `https://www.tiktok.com/@ambuanestrealty/video/${id}` });
+  assert.deepEqual(tt, { ok: true, patch: { videoUrl: "", tiktokVideoId: id, tiktokVideoUrl: `https://www.tiktok.com/@ambuanestrealty/video/${id}` } });
+
+  const both = await planListingMedia(none, { videoUrl: "https://media.example/a.mp4", tiktokVideoUrl: `https://www.tiktok.com/@a/video/${id}` });
+  assert.equal(both.ok, false);
+  if (!both.ok) assert.equal(both.code, "MEDIA_CONFLICT");
+
+  const neither = await planListingMedia(none, { videoUrl: "", tiktokVideoUrl: "" });
+  assert.equal(neither.ok, false);
+  if (!neither.ok) assert.equal(neither.code, "MEDIA_REQUIRED");
+
+  const junk = await planListingMedia(none, { videoUrl: "", tiktokVideoUrl: "https://www.tiktok.com.evil.example/@a/video/1" });
+  assert.equal(junk.ok, false);
+  if (!junk.ok) assert.equal(junk.code, "TIKTOK_LINK_INVALID");
+});
+
+test("listing media on edit: unchanged fields are kept and switching sources clears the other", async () => {
+  const id = "7312345678901234567";
+  const tiktokCurrent = { videoUrl: "", tiktokVideoId: id, tiktokVideoUrl: `https://www.tiktok.com/video/${id}` };
+  // Editing the title only (no media keys) leaves TikTok alone — the planner is not called in that case,
+  // and an explicit undefined means "keep".
+  const kept = await planListingMedia(tiktokCurrent, { videoUrl: undefined, tiktokVideoUrl: undefined });
+  assert.equal(kept.ok, true);
+  if (kept.ok) assert.equal(kept.patch.tiktokVideoId, id);
+
+  // Upload a new R2 video over a TikTok listing → TikTok fields are cleared.
+  const toR2 = await planListingMedia(tiktokCurrent, { videoUrl: "https://media.example/new.mp4" });
+  assert.equal(toR2.ok, true);
+  if (toR2.ok) assert.deepEqual(toR2.patch, { videoUrl: "https://media.example/new.mp4", tiktokVideoId: null, tiktokVideoUrl: null });
+
+  // Swap R2 → TikTok clears the R2 file.
+  const r2Current = { videoUrl: "https://media.example/a.mp4", tiktokVideoId: null, tiktokVideoUrl: null };
+  const toTikTok = await planListingMedia(r2Current, { tiktokVideoUrl: `https://www.tiktok.com/@ab/video/${id}` });
+  assert.equal(toTikTok.ok, true);
+  if (toTikTok.ok) assert.equal(toTikTok.patch.videoUrl, "");
+
+  // Removing the only walkthrough is refused.
+  const drop = await planListingMedia(tiktokCurrent, { tiktokVideoUrl: "" });
+  assert.equal(drop.ok, false);
+  if (!drop.ok) assert.equal(drop.code, "MEDIA_REQUIRED");
+
+  // Sending both at once on edit is a conflict.
+  const clash = await planListingMedia(r2Current, { videoUrl: "https://media.example/b.mp4", tiktokVideoUrl: `https://www.tiktok.com/@ab/video/${id}` });
+  assert.equal(clash.ok, false);
+});
+
+test("listing schema accepts a TikTok-only payload and never requires an R2 URL", () => {
+  const base = {
+    title: "Spacious 1BR with balcony",
+    unitType: "1br",
+    eldoretArea: "Kapsoya",
+    monthlyRentKes: 12000,
+    tiktokVideoUrl: "https://www.tiktok.com/@ambuanestrealty/video/7312345678901234567",
+  };
+  const parsed = listingInputSchema.safeParse(base);
+  assert.equal(parsed.success, true);
+  assert.equal(listingInputSchema.safeParse({ ...base, videoUrl: "http://insecure.example/a.mp4" }).success, false, "https only");
+  assert.equal(listingInputSchema.safeParse({ ...base, videoUrl: "" }).success, true);
+  // PATCH uses the partial schema: omitted media keys must stay undefined (not defaulted to "").
+  const patch = listingInputSchema.partial().safeParse({ title: "New title here" });
+  assert.equal(patch.success, true);
+  if (patch.success) {
+    assert.equal(patch.data.videoUrl, undefined);
+    assert.equal(patch.data.tiktokVideoUrl, undefined);
+  }
+});
+
+test("agent deep links: ?agent= matches handle, agency name or id ignoring punctuation and case", () => {
+  assert.equal(normalizeAgentKey("ambuanestrealty"), "ambuanestrealty");
+  assert.equal(normalizeAgentKey("Ambua Nest Realty"), "ambuanestrealty");
+  assert.equal(normalizeAgentKey("@AmbuaNest.Realty"), "ambuanestrealty");
+  assert.equal(normalizeAgentKey("ambua-nest-primary-agent"), "ambuanestprimaryagent");
+  assert.equal(normalizeAgentKey("  "), "");
+  assert.equal(normalizeAgentKey(null), "");
+  assert.equal(parseListingFilters(new URLSearchParams("agent=Ambua%20Nest%20Realty")).agent, "ambuanestrealty");
+  assert.equal(parseListingFilters(new URLSearchParams("")).agent, "");
+});
+
+test("agent handles on the marketplace are verified-only and never sent to the public API unnormalised", () => {
+  const route = readFileSync(path.join(ROOT, "src", "app", "api", "marketplace", "agents", "route.ts"), "utf8");
+  assert.match(route, /TIKTOK_REQUIRES_VERIFICATION/);
+  assert.match(route, /mayConnect = existing\.isPlatformAdmin \|\| existing\.agent\?\.verificationStatus === "verified"/);
+  const server = readFileSync(path.join(ROOT, "src", "lib", "marketplace", "server.ts"), "utf8");
+  assert.match(server, /tiktokHandle: handle/);
+  assert.match(server, /tiktokProfileUrl: handle \? tiktokProfileUrl\(handle\) : null/);
+});
+
+test("CSP allows only TikTok's embed frame (portal edge + next.config)", () => {
+  for (const file of [path.join(ROOT, "src", "middleware.ts"), path.join(ROOT, "next.config.ts")]) {
+    const source = readFileSync(file, "utf8");
+    assert.match(source, /"frame-src https:\/\/www\.tiktok\.com"/, file);
+    assert.doesNotMatch(source, /frame-src \*/, file);
+  }
+});
+
+test("/houses deep links get server-rendered Open Graph tags", () => {
+  const page = readFileSync(path.join(ROOT, "src", "app", "houses", "page.tsx"), "utf8");
+  assert.match(page, /export async function generateMetadata/);
+  assert.match(page, /getPublicListingByCode/);
+  assert.match(page, /getPublicAgentSummary/);
+  assert.match(page, /twitter: \{ card: "summary_large_image"/);
+  const feed = readFileSync(path.join(ROOT, "src", "components", "marketplace", "HouseFeed.tsx"), "utf8");
+  assert.match(feed, /loading="lazy"/);
+  assert.match(feed, /tiktokEmbedUrl/);
+});
+
+test("static www bundle: TikTok iframe is lazy and share links use the portal's OG-enabled /houses", () => {
+  const bundle = readFileSync(path.join(ROOT, "www-site", "houses", "index.html"), "utf8");
+  assert.match(bundle, /loading="lazy"/);
+  assert.match(bundle, /var SHARE_BASE = 'https:\/\/portal\.ambuanestrealty\.co\.ke\/houses'/);
+  assert.match(bundle, /state\.agent/);
+});
+

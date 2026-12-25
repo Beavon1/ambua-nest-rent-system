@@ -10,6 +10,7 @@ import {
   numeric,
   index,
   uniqueIndex,
+  jsonb,
 } from "drizzle-orm/pg-core";
 
 export const agencies = pgTable("agencies", {
@@ -3517,3 +3518,131 @@ export const settlementPayments = pgTable(
   },
   (table) => [uniqueIndex("uq_settlement_payment_ref").on(table.batchId, table.referenceCode)]
 );
+
+// ---------------------------------------------------------------------------
+// Eldoret Video House-Hunting Marketplace (migration 0020)
+// ---------------------------------------------------------------------------
+
+/** Verified Eldoret house hunters / agencies allowed to publish video listings. */
+export const marketplaceAgents = pgTable(
+  "marketplace_agents",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    /** `agency_users.id` of the staff login that owns the profile ("" = workspace owner). */
+    userId: text("user_id").notNull().default(""),
+    fullName: text("full_name").notNull(),
+    agencyName: text("agency_name").notNull().default(""),
+    /** Canonical `254XXXXXXXXX`. */
+    phone: text("phone").notNull(),
+    whatsappPhone: text("whatsapp_phone").notNull().default(""),
+    idOrBrsRef: text("id_or_brs_ref").notNull().default(""),
+    eldoretAreas: text("eldoret_areas").array().notNull().default(sql`'{}'::text[]`),
+    /** `pending` | `verified` | `suspended` */
+    verificationStatus: text("verification_status").notNull().default("pending"),
+    verificationNote: text("verification_note").notNull().default(""),
+    verifiedBy: text("verified_by").notNull().default(""),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_marketplace_agents_phone").on(table.phone),
+    uniqueIndex("uq_marketplace_agents_identity").on(table.agencyId, table.userId),
+    index("idx_marketplace_agents_status").on(table.verificationStatus),
+  ]
+);
+
+/** Video walkthrough listings. Single rooms are not a permitted unit type. */
+export const propertyListings = pgTable(
+  "property_listings",
+  {
+    id: text("id").primaryKey(),
+    /** `ANR-ELD-001` … */
+    listingCode: text("listing_code").notNull(),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    /** `bedsitter` | `1br` | `2br` | `3br_plus` | `commercial_shop` */
+    unitType: text("unit_type").notNull(),
+    eldoretArea: text("eldoret_area").notNull(),
+    monthlyRentKes: integer("monthly_rent_kes").notNull(),
+    depositKes: integer("deposit_kes").notNull().default(0),
+    videoUrl: text("video_url").notNull().default(""),
+    thumbnailUrl: text("thumbnail_url").notNull().default(""),
+    photoUrls: jsonb("photo_urls").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    amenities: jsonb("amenities").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    /** `available` | `reserved` | `taken` */
+    availabilityStatus: text("availability_status").notNull().default("available"),
+    /** `pending` | `live` | `rejected` | `archived` — only `live` is public. */
+    moderationStatus: text("moderation_status").notNull().default("pending"),
+    moderationNote: text("moderation_note").notNull().default(""),
+    lastConfirmedAt: timestamp("last_confirmed_at", { withTimezone: true }).defaultNow().notNull(),
+    viewsCount: integer("views_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_property_listings_code").on(table.listingCode),
+    index("idx_property_listings_agent").on(table.agentId),
+    index("idx_property_listings_feed").on(
+      table.moderationStatus,
+      table.availabilityStatus,
+      table.eldoretArea,
+      table.unitType,
+      table.monthlyRentKes
+    ),
+    index("idx_property_listings_created").on(table.createdAt),
+  ]
+);
+
+/** "I am looking for a house" requests from tenants (web form or WhatsApp). */
+export const houseRequests = pgTable(
+  "house_requests",
+  {
+    id: text("id").primaryKey(),
+    clientName: text("client_name").notNull().default(""),
+    clientPhone: text("client_phone").notNull(),
+    unitType: text("unit_type").notNull().default(""),
+    preferredAreas: text("preferred_areas").array().notNull().default(sql`'{}'::text[]`),
+    maxBudgetKes: integer("max_budget_kes").notNull().default(0),
+    notes: text("notes").notNull().default(""),
+    /** `web` | `whatsapp` | `availability_check` */
+    source: text("source").notNull().default("web"),
+    listingCode: text("listing_code").notNull().default(""),
+    /** `open` | `matched` | `closed` */
+    status: text("status").notNull().default("open"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_house_requests_status").on(table.status, table.createdAt),
+    index("idx_house_requests_phone").on(table.clientPhone),
+  ]
+);
+
+/** Idempotency log for the WhatsApp auto-matcher (`message_id` = replay key). */
+export const whatsappInboundLog = pgTable(
+  "whatsapp_inbound_log",
+  {
+    messageId: text("message_id").primaryKey(),
+    fromPhone: text("from_phone").notNull(),
+    rawText: text("raw_text").notNull().default(""),
+    parsedIntent: jsonb("parsed_intent").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+    matchedListingIds: jsonb("matched_listing_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    /** `pending` | `sent` | `failed` | `skipped` */
+    replyStatus: text("reply_status").notNull().default("pending"),
+    replyError: text("reply_error").notNull().default(""),
+    repliedAt: timestamp("replied_at", { withTimezone: true }),
+    receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("idx_whatsapp_inbound_from").on(table.fromPhone, table.receivedAt)]
+);
+
+export type MarketplaceAgentRow = typeof marketplaceAgents.$inferSelect;
+export type PropertyListingRow = typeof propertyListings.$inferSelect;
+export type HouseRequestRow = typeof houseRequests.$inferSelect;
+export type WhatsappInboundLogRow = typeof whatsappInboundLog.$inferSelect;

@@ -1,0 +1,305 @@
+/**
+ * Marketplace data access (server only).
+ *
+ * Everything that touches PostgreSQL for the video marketplace lives here so
+ * the API routes stay thin and the pure modules stay testable.
+ */
+import crypto from "crypto";
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { db } from "@/db";
+import {
+  agencies,
+  houseRequests,
+  marketplaceAgents,
+  propertyListings,
+  whatsappInboundLog,
+  type MarketplaceAgentRow,
+  type PropertyListingRow,
+} from "@/db/schema";
+import type { ActorContext } from "@/lib/rbac";
+import { formatListingCode, LISTING_CODE_PREFIX, type EldoretArea } from "./constants";
+import type { ListingFilters } from "./filters";
+import type { HouseHuntIntent } from "./intent-parser";
+import type { InboundTextMessage, MatchOutcome, MatchedListing, MatcherStore } from "./matcher";
+import type { MarketplaceActor } from "./policy";
+
+export function newId(prefix: string): string {
+  return `${prefix}_${crypto.randomBytes(10).toString("hex")}`;
+}
+
+// ----------------------------------------------------------------------------
+// Actors
+// ----------------------------------------------------------------------------
+
+/** TRUE for the platform owner's own admin session (owner login or shared code, never staff). */
+export async function isPlatformOwnerActor(actor: ActorContext): Promise<boolean> {
+  if (!actor.authenticated || actor.role !== "admin" || !actor.agencyId) return false;
+  if (actor.userId || (actor.staffRole && actor.staffRole !== "agency_owner")) return false;
+  const [row] = await db
+    .select({ isPlatformOwner: agencies.isPlatformOwner })
+    .from(agencies)
+    .where(eq(agencies.id, actor.agencyId))
+    .limit(1);
+  return Boolean(row?.isPlatformOwner);
+}
+
+/** The agent profile bound to this session (workspace + staff login). */
+export async function findAgentForActor(actor: ActorContext): Promise<MarketplaceAgentRow | null> {
+  if (!actor.authenticated || actor.role !== "admin" || !actor.agencyId) return null;
+  const [row] = await db
+    .select()
+    .from(marketplaceAgents)
+    .where(and(eq(marketplaceAgents.agencyId, actor.agencyId), eq(marketplaceAgents.userId, actor.userId ?? "")))
+    .limit(1);
+  return row ?? null;
+}
+
+export interface ResolvedMarketplaceActor extends MarketplaceActor {
+  agent: MarketplaceAgentRow | null;
+}
+
+export async function resolveMarketplaceActor(actor: ActorContext): Promise<ResolvedMarketplaceActor> {
+  const [agent, isPlatformAdmin] = await Promise.all([findAgentForActor(actor), isPlatformOwnerActor(actor)]);
+  return { agent, agentId: agent?.id ?? "", isPlatformAdmin };
+}
+
+// ----------------------------------------------------------------------------
+// Listing codes
+// ----------------------------------------------------------------------------
+
+/** Next `ANR-ELD-NNN`. Callers retry on a unique violation (two agents at once). */
+export async function nextListingCode(): Promise<string> {
+  const result = await db.execute(sql`
+    SELECT COALESCE(MAX(NULLIF(regexp_replace(listing_code, '^ANR-ELD-', ''), '')::INTEGER), 0) AS max_seq
+    FROM property_listings
+    WHERE listing_code LIKE ${`${LISTING_CODE_PREFIX}%`}
+  `);
+  const row = (result.rows?.[0] ?? {}) as { max_seq?: number | string };
+  const next = Number(row.max_seq ?? 0) + 1;
+  return formatListingCode(next);
+}
+
+export function isUniqueViolation(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && (error as { code?: string }).code === "23505");
+}
+
+// ----------------------------------------------------------------------------
+// Public DTOs
+// ----------------------------------------------------------------------------
+
+export interface PublicListing {
+  id: string;
+  listingCode: string;
+  title: string;
+  description: string;
+  unitType: string;
+  eldoretArea: string;
+  monthlyRentKes: number;
+  depositKes: number;
+  videoUrl: string;
+  thumbnailUrl: string;
+  photoUrls: string[];
+  amenities: string[];
+  availabilityStatus: string;
+  lastConfirmedAt: string;
+  viewsCount: number;
+  createdAt: string;
+  agent: {
+    id: string;
+    name: string;
+    agencyName: string;
+    /** `254…` */
+    phone: string;
+    whatsappPhone: string;
+    verified: true;
+  };
+}
+
+type ListingWithAgent = {
+  listing: PropertyListingRow;
+  agent: Pick<MarketplaceAgentRow, "id" | "fullName" | "agencyName" | "phone" | "whatsappPhone" | "verificationStatus">;
+};
+
+export function toPublicListing(row: ListingWithAgent): PublicListing {
+  const { listing, agent } = row;
+  return {
+    id: listing.id,
+    listingCode: listing.listingCode,
+    title: listing.title,
+    description: listing.description,
+    unitType: listing.unitType,
+    eldoretArea: listing.eldoretArea,
+    monthlyRentKes: listing.monthlyRentKes,
+    depositKes: listing.depositKes,
+    videoUrl: listing.videoUrl,
+    thumbnailUrl: listing.thumbnailUrl,
+    photoUrls: Array.isArray(listing.photoUrls) ? listing.photoUrls : [],
+    amenities: Array.isArray(listing.amenities) ? listing.amenities : [],
+    availabilityStatus: listing.availabilityStatus,
+    lastConfirmedAt: listing.lastConfirmedAt.toISOString(),
+    viewsCount: listing.viewsCount,
+    createdAt: listing.createdAt.toISOString(),
+    agent: {
+      id: agent.id,
+      name: agent.fullName,
+      agencyName: agent.agencyName,
+      phone: agent.phone,
+      whatsappPhone: agent.whatsappPhone || agent.phone,
+      verified: true,
+    },
+  };
+}
+
+const agentPublicColumns = {
+  id: marketplaceAgents.id,
+  fullName: marketplaceAgents.fullName,
+  agencyName: marketplaceAgents.agencyName,
+  phone: marketplaceAgents.phone,
+  whatsappPhone: marketplaceAgents.whatsappPhone,
+  verificationStatus: marketplaceAgents.verificationStatus,
+};
+
+function publicWhere(filters: Partial<ListingFilters>) {
+  const conditions = [
+    eq(propertyListings.moderationStatus, "live"),
+    eq(marketplaceAgents.verificationStatus, "verified"),
+  ];
+  if (filters.code) conditions.push(eq(propertyListings.listingCode, filters.code));
+  if ((filters.availability ?? "available") === "available" && !filters.code) {
+    conditions.push(eq(propertyListings.availabilityStatus, "available"));
+  }
+  if (filters.unitType) conditions.push(eq(propertyListings.unitType, filters.unitType));
+  if (filters.areas && filters.areas.length) conditions.push(inArray(propertyListings.eldoretArea, filters.areas as string[]));
+  if (filters.maxRentKes && filters.maxRentKes > 0) conditions.push(lte(propertyListings.monthlyRentKes, filters.maxRentKes));
+  return and(...conditions);
+}
+
+/** Public feed: live listings from verified agents, newest confirmation first. */
+export async function listPublicListings(filters: ListingFilters): Promise<{ items: PublicListing[]; total: number }> {
+  const where = publicWhere(filters);
+  const rows = await db
+    .select({ listing: propertyListings, agent: agentPublicColumns })
+    .from(propertyListings)
+    .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
+    .where(where)
+    .orderBy(
+      sql`CASE WHEN ${propertyListings.availabilityStatus} = 'available' THEN 0 ELSE 1 END`,
+      desc(propertyListings.lastConfirmedAt),
+      desc(propertyListings.createdAt)
+    )
+    .limit(filters.limit)
+    .offset(filters.offset);
+  const [count] = await db
+    .select({ total: sql<number>`COUNT(*)::int` })
+    .from(propertyListings)
+    .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
+    .where(where);
+  return { items: rows.map(toPublicListing), total: Number(count?.total ?? 0) };
+}
+
+export async function getPublicListingByCode(code: string): Promise<PublicListing | null> {
+  const [row] = await db
+    .select({ listing: propertyListings, agent: agentPublicColumns })
+    .from(propertyListings)
+    .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
+    .where(publicWhere({ code, availability: "all" }))
+    .limit(1);
+  return row ? toPublicListing(row) : null;
+}
+
+export async function bumpListingViews(code: string): Promise<void> {
+  await db
+    .update(propertyListings)
+    .set({ viewsCount: sql`${propertyListings.viewsCount} + 1` })
+    .where(eq(propertyListings.listingCode, code));
+}
+
+// ----------------------------------------------------------------------------
+// WhatsApp matcher store (PostgreSQL)
+// ----------------------------------------------------------------------------
+
+function toMatched(row: ListingWithAgent): MatchedListing {
+  return {
+    id: row.listing.id,
+    listingCode: row.listing.listingCode,
+    title: row.listing.title,
+    unitType: row.listing.unitType,
+    eldoretArea: row.listing.eldoretArea,
+    monthlyRentKes: row.listing.monthlyRentKes,
+    depositKes: row.listing.depositKes,
+    availabilityStatus: row.listing.availabilityStatus,
+    agentName: row.agent.agencyName || row.agent.fullName,
+    agentPhone: row.agent.phone,
+    lastConfirmedAt: row.listing.lastConfirmedAt,
+  };
+}
+
+export const pgMatcherStore: MatcherStore = {
+  async claimMessage(message: InboundTextMessage): Promise<boolean> {
+    const inserted = await db
+      .insert(whatsappInboundLog)
+      .values({
+        messageId: message.messageId,
+        fromPhone: message.fromPhone,
+        rawText: message.text,
+        parsedIntent: {},
+        matchedListingIds: [],
+        replyStatus: "pending",
+      })
+      .onConflictDoNothing({ target: whatsappInboundLog.messageId })
+      .returning({ messageId: whatsappInboundLog.messageId });
+    return inserted.length > 0;
+  },
+
+  async findMatches(filters: Partial<ListingFilters>, limit: number): Promise<MatchedListing[]> {
+    const rows = await db
+      .select({ listing: propertyListings, agent: agentPublicColumns })
+      .from(propertyListings)
+      .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
+      .where(publicWhere(filters))
+      .orderBy(desc(propertyListings.lastConfirmedAt), asc(propertyListings.monthlyRentKes))
+      .limit(Math.max(1, Math.min(10, limit)));
+    return rows.map(toMatched);
+  },
+
+  async recordOutcome(messageId: string, outcome: MatchOutcome): Promise<void> {
+    await db
+      .update(whatsappInboundLog)
+      .set({
+        parsedIntent: {
+          unitType: outcome.intent.unitType,
+          areas: outcome.intent.areas,
+          maxBudgetKes: outcome.intent.maxBudgetKes,
+          listingCodes: outcome.intent.listingCodes,
+          kind: outcome.kind,
+        },
+        matchedListingIds: outcome.matchedListingIds,
+        replyStatus: outcome.replyStatus,
+        replyError: outcome.replyError.slice(0, 500),
+        repliedAt: outcome.replyStatus === "sent" ? new Date() : null,
+      })
+      .where(eq(whatsappInboundLog.messageId, messageId));
+  },
+
+  async createHouseRequest(input: { clientPhone: string; clientName: string; intent: HouseHuntIntent; rawText: string }): Promise<void> {
+    // One open request per phone per day keeps the queue readable.
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const [existing] = await db
+      .select({ id: houseRequests.id })
+      .from(houseRequests)
+      .where(and(eq(houseRequests.clientPhone, input.clientPhone), eq(houseRequests.status, "open"), gte(houseRequests.createdAt, since)))
+      .limit(1);
+    if (existing) return;
+    await db.insert(houseRequests).values({
+      id: newId("hreq"),
+      clientName: input.clientName.slice(0, 120),
+      clientPhone: input.clientPhone,
+      unitType: input.intent.unitType,
+      preferredAreas: input.intent.areas as EldoretArea[],
+      maxBudgetKes: input.intent.maxBudgetKes,
+      notes: input.rawText.slice(0, 1000),
+      source: "whatsapp",
+      status: "open",
+    });
+  },
+};

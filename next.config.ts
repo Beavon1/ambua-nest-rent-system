@@ -20,8 +20,11 @@ const contentSecurityPolicy = [
   `script-src 'self' 'unsafe-inline'${isProd ? "" : " 'unsafe-eval'"}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
+  // Walkthrough videos stream from the public R2 bucket / CDN.
+  "media-src 'self' blob: https:",
   "font-src 'self' data:",
-  `connect-src 'self'${isProd ? "" : " ws: wss:"}`,
+  // Agents upload listing media browser → R2 via presigned PUT URLs.
+  `connect-src 'self' https://*.r2.cloudflarestorage.com${isProd ? "" : " ws: wss:"}`,
   "worker-src 'self' blob:",
   "manifest-src 'self'",
 ].join("; ");

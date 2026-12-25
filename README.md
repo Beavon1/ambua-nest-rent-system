@@ -93,6 +93,9 @@ auto-submit the code.
 | `BILLING_REMINDER_CHANNELS` | optional | Comma list of reminder hooks, default `sms,whatsapp,email`. WhatsApp uses the existing Cloud API dispatcher. |
 | `BILLING_REMINDER_SMS_URL` / `BILLING_REMINDER_SMS_TOKEN` | optional | Outbound SMS webhook for billing reminders; unset = hand-off `sms:` link logged per invoice/stage/channel. |
 | `BILLING_REMINDER_EMAIL_URL` / `BILLING_REMINDER_EMAIL_TOKEN` | optional | Outbound email webhook for billing reminders; unset = `mailto:` hand-off logged per invoice/stage/channel. |
+| `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_NAME` / `R2_PUBLIC_URL` | for the video marketplace | Cloudflare R2 bucket for listing walkthrough videos and photos. Agents upload browser → R2 through presigned PUT URLs (`POST /api/marketplace/uploads/presign`; MP4/WebM/MOV ≤ 200 MB, JPG/WebP ≤ 8 MB) and tenants stream from `R2_PUBLIC_URL` (zero egress). Unset = uploads answer 503 and agents may paste a direct https video link instead. |
+| `PUBLIC_SITE_URL` | optional | Public marketing site that hosts `/houses` (default `https://www.ambuanestrealty.co.ke`); used in WhatsApp auto-matcher links. |
+| `PUBLIC_API_EXTRA_ORIGINS` | optional | Comma list of extra origins allowed to call `/api/public/*` from a browser (default: www + portal.ambuanestrealty.co.ke). |
 | `DARAJA_BASE_URL` / `MPESA_ENVIRONMENT` | optional | Defaults to `https://api.safaricom.co.ke`; `sandbox` switches to `https://sandbox.safaricom.co.ke`. |
 | `WHATSAPP_AI_API_KEY` etc. | optional | Outbound WhatsApp AI provider settings (unchanged) |
 | `DATABASE_SSL_CA` | optional | PEM CA bundle; enables certificate verification |
@@ -778,6 +781,14 @@ APIs: `GET/POST /api/signatures`, `GET/POST /api/esign`,
 `GET/POST /api/esign/<id>` (`issue|sign|void|reissue|resend`),
 `GET/POST /api/esign/sign/<token>` (public), `GET/POST /api/portal/<token>/signature`,
 `POST /api/payments/<id>/landlord-sign`.
+
+## Eldoret video marketplace & WhatsApp auto-matcher
+
+Tenants watch verified walkthrough videos at `/houses` (www + portal, installable
+PWA), agents register and upload at `/marketplace`, and Ambua Nest Realty approves
+agents / moderates listings at `/marketplace/admin`. Clients who WhatsApp the
+business number get the top 3 matching houses automatically
+(`POST /api/webhooks/whatsapp`). Full details: [`docs/video-marketplace.md`](docs/video-marketplace.md).
 
 ## Database / migrations
 

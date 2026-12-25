@@ -28,6 +28,7 @@ import {
   MessageSquare,
   MessageCircle,
   Wallet,
+  Video,
   Stamp,
   ShieldCheck,
   KeyRound,
@@ -1492,6 +1493,11 @@ export function AmbuaDashboard({
       id: "documents",
       label: "Documents",
       items: [
+        // Eldoret video marketplace: every agency can list; the platform owner moderates.
+        ...managerLink({ id: "marketplace", label: "Video Marketplace", icon: Video, href: "/marketplace" }),
+        ...(platformOwner
+          ? [{ id: "marketplace-admin", label: "Agent Verification Queue", icon: BadgeCheck, href: "/marketplace/admin" }]
+          : []),
         ...managerLink({ id: "rails", label: "Payments & Rails", icon: Wallet, href: "/settings/payments" }),
         ...managerLink({
           id: "signatures",

@@ -1,0 +1,270 @@
+"use client";
+
+/**
+ * /marketplace/admin — Ambua Nest Realty's verification + moderation queue.
+ *
+ * Beavon approves / suspends Eldoret agents, moderates listings across every
+ * agent, and sees house requests plus the WhatsApp auto-matcher log.
+ */
+import React, { useCallback, useEffect, useState } from "react";
+import { BadgeCheck, Ban, CheckCircle2, MessageSquareText, RotateCcw } from "lucide-react";
+import { api, card, errorText, Pill, primaryButton, quietButton } from "@/components/ui-kit";
+import { UNIT_TYPE_LABELS, type UnitType } from "@/lib/marketplace/constants";
+import type { HouseRequestRow, MarketplaceAgentRow, PropertyListingRow, WhatsappInboundLogRow } from "@/db/schema";
+import { AvailabilityPill, ModerationPill, StatusPill } from "./AgentWorkspace";
+
+interface AgentsResponse {
+  agents: Array<{ agent: MarketplaceAgentRow; workspaceName: string | null; listingCount: number; liveCount: number }>;
+  counts: { pending: number; verified: number; suspended: number };
+  listingCounts: { pending: number; live: number };
+}
+interface ListingsResponse {
+  listings: Array<{ listing: PropertyListingRow; agentName: string; agencyName: string; agentPhone: string; agentStatus: string }>;
+}
+interface RequestsResponse {
+  requests: HouseRequestRow[];
+  inbound: WhatsappInboundLogRow[];
+}
+
+function fmt(value: string | Date | null | undefined): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" });
+}
+
+export function AdminQueue() {
+  const [tab, setTab] = useState<"agents" | "listings" | "requests">("agents");
+  const [agents, setAgents] = useState<AgentsResponse | null>(null);
+  const [listings, setListings] = useState<ListingsResponse | null>(null);
+  const [requests, setRequests] = useState<RequestsResponse | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      const [a, l, r] = await Promise.all([
+        api<AgentsResponse>("/api/marketplace/admin/agents"),
+        api<ListingsResponse>("/api/marketplace/admin/listings"),
+        api<RequestsResponse>("/api/marketplace/admin/house-requests?status=all"),
+      ]);
+      setAgents(a);
+      setListings(l);
+      setRequests(r);
+      setError("");
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial load of the moderation queue
+    void refresh();
+  }, [refresh]);
+
+  const agentAction = async (id: string, action: "verify" | "suspend" | "reset_pending") => {
+    const note = action === "suspend" ? prompt("Reason for suspension (shown to the agent):") ?? "" : "";
+    if (action === "suspend" && note === null) return;
+    setBusy(id);
+    try {
+      await api(`/api/marketplace/admin/agents/${id}`, { method: "PATCH", body: JSON.stringify({ action, note }) });
+      await refresh();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const listingAction = async (id: string, action: string) => {
+    const note = action === "reject" ? prompt("Reason for rejection (shown to the agent):") ?? "" : "";
+    setBusy(id);
+    try {
+      await api(`/api/marketplace/admin/listings/${id}`, { method: "PATCH", body: JSON.stringify({ action, note }) });
+      await refresh();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const requestAction = async (id: string, status: "open" | "matched" | "closed") => {
+    setBusy(id);
+    try {
+      await api("/api/marketplace/admin/house-requests", { method: "PATCH", body: JSON.stringify({ id, status }) });
+      await refresh();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <header className={card}>
+        <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-forest">Eldoret Video Marketplace</p>
+        <h1 className="text-lg font-extrabold text-slate-900">Verification & moderation queue</h1>
+        <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <Stat label="Agents pending" value={agents?.counts.pending ?? 0} tone="warn" />
+          <Stat label="Agents verified" value={agents?.counts.verified ?? 0} tone="good" />
+          <Stat label="Agents suspended" value={agents?.counts.suspended ?? 0} tone="bad" />
+          <Stat label="Listings pending" value={agents?.listingCounts.pending ?? 0} tone="warn" />
+          <Stat label="Listings live" value={agents?.listingCounts.live ?? 0} tone="good" />
+        </div>
+      </header>
+
+      {error ? <p className="rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-700">{error}</p> : null}
+
+      <nav className="flex gap-2 overflow-x-auto">
+        {(["agents", "listings", "requests"] as const).map((key) => (
+          <button key={key} type="button" onClick={() => setTab(key)} className={`shrink-0 rounded-full px-3.5 py-2 text-xs font-bold ${tab === key ? "bg-forest text-white" : "border border-hairline-strong bg-white text-slate-700"}`}>
+            {key === "agents" ? `Agents (${agents?.agents.length ?? 0})` : key === "listings" ? `Listings (${listings?.listings.length ?? 0})` : `House requests (${requests?.requests.filter((r) => r.status === "open").length ?? 0} open)`}
+          </button>
+        ))}
+      </nav>
+
+      {tab === "agents" ? (
+        <div className="space-y-3">
+          {(agents?.agents ?? []).map(({ agent, workspaceName, listingCount, liveCount }) => (
+            <div key={agent.id} className={`${card} flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between`}>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-extrabold text-slate-900">{agent.fullName}</h3>
+                  <StatusPill status={agent.verificationStatus} />
+                </div>
+                <p className="text-xs text-slate-600">{agent.agencyName || "Independent scout"} · workspace: {workspaceName ?? agent.agencyId}</p>
+                <p className="text-xs text-slate-600">
+                  <a className="font-semibold text-forest" href={`tel:+${agent.phone}`}>+{agent.phone}</a>
+                  {" · "}
+                  <a className="font-semibold text-forest" href={`https://wa.me/${agent.whatsappPhone || agent.phone}`} target="_blank" rel="noopener noreferrer">WhatsApp</a>
+                  {" · "}ID/BRS: <span className="font-mono">{agent.idOrBrsRef || "—"}</span>
+                </p>
+                <p className="text-[11px] text-slate-500">Estates: {agent.eldoretAreas.join(", ") || "—"} · {listingCount} listing(s), {liveCount} live · registered {fmt(agent.createdAt)}</p>
+                {agent.verifiedAt ? <p className="text-[11px] text-slate-500">Verified by {agent.verifiedBy} on {fmt(agent.verifiedAt)}</p> : null}
+                {agent.verificationNote ? <p className="text-[11px] italic text-amber-800">{agent.verificationNote}</p> : null}
+              </div>
+              <div className="flex shrink-0 flex-wrap gap-2">
+                {agent.verificationStatus !== "verified" ? (
+                  <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, "verify")} className={primaryButton}><BadgeCheck className="h-4 w-4" /> Verify</button>
+                ) : null}
+                {agent.verificationStatus !== "suspended" && agent.id !== "ambua-nest-primary-agent" ? (
+                  <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, "suspend")} className={`${quietButton} text-rose-700`}><Ban className="h-4 w-4" /> Suspend</button>
+                ) : null}
+                {agent.verificationStatus === "suspended" ? (
+                  <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, "reset_pending")} className={quietButton}><RotateCcw className="h-4 w-4" /> Back to pending</button>
+                ) : null}
+              </div>
+            </div>
+          ))}
+          {agents && !agents.agents.length ? <p className={`${card} text-sm text-slate-500`}>No agents registered yet.</p> : null}
+        </div>
+      ) : null}
+
+      {tab === "listings" ? (
+        <div className="space-y-3">
+          {(listings?.listings ?? []).map(({ listing, agentName, agencyName, agentPhone, agentStatus }) => (
+            <div key={listing.id} className={`${card} flex flex-col gap-3 sm:flex-row`}>
+              <div className="h-44 w-full shrink-0 overflow-hidden rounded-xl bg-slate-900 sm:h-36 sm:w-28">
+                {listing.videoUrl ? <video src={listing.videoUrl} poster={listing.thumbnailUrl || undefined} controls muted playsInline preload="metadata" className="h-full w-full object-cover" /> : null}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-xs font-bold text-slate-500">{listing.listingCode}</span>
+                  <ModerationPill status={listing.moderationStatus} />
+                  <AvailabilityPill status={listing.availabilityStatus} />
+                  {agentStatus !== "verified" ? <Pill tone="warn">Agent {agentStatus}</Pill> : null}
+                </div>
+                <h3 className="mt-1 text-sm font-extrabold text-slate-900">{listing.title}</h3>
+                <p className="text-xs text-slate-600">{UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType} · {listing.eldoretArea} · KES {listing.monthlyRentKes.toLocaleString("en-KE")}/month · deposit KES {listing.depositKes.toLocaleString("en-KE")}</p>
+                <p className="text-xs text-slate-600">Agent: {agencyName || agentName} ({agentName}) · <a className="font-semibold text-forest" href={`tel:+${agentPhone}`}>+{agentPhone}</a></p>
+                <p className="text-[11px] text-slate-500">Created {fmt(listing.createdAt)} · last confirmed {fmt(listing.lastConfirmedAt)} · {listing.viewsCount} views</p>
+                {listing.description ? <p className="mt-1 line-clamp-2 text-xs text-slate-600">{listing.description}</p> : null}
+                {listing.moderationNote ? <p className="text-[11px] italic text-amber-800">{listing.moderationNote}</p> : null}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {listing.moderationStatus !== "live" ? <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "approve")} className={primaryButton}><CheckCircle2 className="h-4 w-4" /> Approve &amp; go live</button> : null}
+                  {listing.moderationStatus !== "rejected" ? <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "reject")} className={`${quietButton} text-rose-700`}>Reject</button> : null}
+                  {listing.availabilityStatus !== "taken" ? <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "mark_taken")} className={quietButton}>Mark taken</button> : <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "mark_available")} className={quietButton}>Mark available</button>}
+                  <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "confirm")} className={quietButton}>Confirm today</button>
+                  {listing.moderationStatus !== "archived" ? <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "archive")} className={quietButton}>Archive</button> : null}
+                </div>
+              </div>
+            </div>
+          ))}
+          {listings && !listings.listings.length ? <p className={`${card} text-sm text-slate-500`}>No listings submitted yet.</p> : null}
+        </div>
+      ) : null}
+
+      {tab === "requests" ? (
+        <div className="space-y-4">
+          <section className="space-y-3">
+            <h2 className="text-sm font-extrabold text-slate-900">House requests</h2>
+            {(requests?.requests ?? []).map((request) => (
+              <div key={request.id} className={`${card} flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between`}>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Pill tone={request.status === "open" ? "warn" : request.status === "matched" ? "good" : "neutral"}>{request.status}</Pill>
+                    <Pill tone="neutral">{request.source}</Pill>
+                    {request.listingCode ? <span className="font-mono text-xs font-bold text-slate-600">{request.listingCode}</span> : null}
+                  </div>
+                  <p className="mt-1 text-sm font-bold text-slate-900">
+                    {request.clientName || "Tenant"} · <a className="text-forest" href={`https://wa.me/${request.clientPhone}`} target="_blank" rel="noopener noreferrer">+{request.clientPhone}</a>
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    {request.unitType ? UNIT_TYPE_LABELS[request.unitType as UnitType] ?? request.unitType : "Any unit"} · {request.preferredAreas.length ? request.preferredAreas.join(", ") : "anywhere in Eldoret"}
+                    {request.maxBudgetKes ? ` · ≤ KES ${request.maxBudgetKes.toLocaleString("en-KE")}` : ""}
+                  </p>
+                  {request.notes ? <p className="text-xs italic text-slate-500">“{request.notes}”</p> : null}
+                  <p className="text-[11px] text-slate-500">{fmt(request.createdAt)}</p>
+                </div>
+                <div className="flex shrink-0 gap-2">
+                  {request.status !== "matched" ? <button type="button" disabled={busy === request.id} onClick={() => void requestAction(request.id, "matched")} className={quietButton}>Matched</button> : null}
+                  {request.status !== "closed" ? <button type="button" disabled={busy === request.id} onClick={() => void requestAction(request.id, "closed")} className={quietButton}>Close</button> : null}
+                  {request.status !== "open" ? <button type="button" disabled={busy === request.id} onClick={() => void requestAction(request.id, "open")} className={quietButton}>Reopen</button> : null}
+                </div>
+              </div>
+            ))}
+            {requests && !requests.requests.length ? <p className={`${card} text-sm text-slate-500`}>No house requests yet.</p> : null}
+          </section>
+
+          <section className="space-y-2">
+            <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><MessageSquareText className="h-4 w-4" /> WhatsApp auto-matcher log (last 50)</h2>
+            <div className={`${card} overflow-x-auto p-0`}>
+              <table className="w-full text-left text-xs">
+                <thead className="bg-group text-[11px] uppercase text-slate-500">
+                  <tr><th className="p-2">When</th><th className="p-2">From</th><th className="p-2">Message</th><th className="p-2">Parsed</th><th className="p-2">Matches</th><th className="p-2">Reply</th></tr>
+                </thead>
+                <tbody>
+                  {(requests?.inbound ?? []).map((row) => {
+                    const intent = (row.parsedIntent ?? {}) as { unitType?: string; areas?: string[]; maxBudgetKes?: number; kind?: string };
+                    return (
+                      <tr key={row.messageId} className="border-t border-hairline align-top">
+                        <td className="whitespace-nowrap p-2 text-slate-500">{fmt(row.receivedAt)}</td>
+                        <td className="p-2 font-mono">+{row.fromPhone}</td>
+                        <td className="max-w-[16rem] p-2 text-slate-700">{row.rawText}</td>
+                        <td className="p-2 text-slate-600">{[intent.unitType, intent.areas?.join("/"), intent.maxBudgetKes ? `≤${intent.maxBudgetKes}` : "", intent.kind].filter(Boolean).join(" · ") || "—"}</td>
+                        <td className="p-2">{(row.matchedListingIds ?? []).length}</td>
+                        <td className="p-2"><Pill tone={row.replyStatus === "sent" ? "good" : row.replyStatus === "failed" ? "bad" : "neutral"}>{row.replyStatus}</Pill>{row.replyError ? <p className="mt-1 text-[10px] text-rose-700">{row.replyError}</p> : null}</td>
+                      </tr>
+                    );
+                  })}
+                  {requests && !requests.inbound.length ? <tr><td colSpan={6} className="p-3 text-slate-500">No WhatsApp messages received yet.</td></tr> : null}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function Stat({ label, value, tone }: { label: string; value: number; tone: "good" | "warn" | "bad" }) {
+  const color = tone === "good" ? "text-emerald-700" : tone === "warn" ? "text-amber-700" : "text-rose-700";
+  return (
+    <div className="rounded-xl bg-group p-2.5">
+      <p className={`num text-xl font-extrabold ${color}`}>{value}</p>
+      <p className="text-[11px] font-semibold text-slate-500">{label}</p>
+    </div>
+  );
+}

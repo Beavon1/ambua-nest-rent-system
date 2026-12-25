@@ -16,7 +16,7 @@ export default function robots(): MetadataRoute.Robots {
     rules: [
       {
         userAgent: "*",
-        allow: ["/", "/signup"],
+        allow: ["/", "/signup", "/houses"],
         disallow: [
           "/dashboard",
           "/dashboard/",
@@ -36,6 +36,8 @@ export default function robots(): MetadataRoute.Robots {
           "/verify/",
           "/agreement/",
           "/sign/",
+          "/marketplace",
+          "/marketplace/",
         ],
       },
     ],

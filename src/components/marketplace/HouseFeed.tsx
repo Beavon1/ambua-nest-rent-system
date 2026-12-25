@@ -1,0 +1,557 @@
+"use client";
+
+/**
+ * Eldoret video house-hunting feed (CribHunter-style vertical reel).
+ *
+ * Mobile-first: one full-height listing per screen, scroll-snap, the video
+ * autoplays (muted) when its card is in view and pauses when it leaves. Works
+ * on www.ambuanestrealty.co.ke (static page → public API with CORS) and on
+ * the portal at /houses. `apiBase` points at the portal when embedded on www.
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BadgeCheck, Clock3, MessageCircle, Phone, Share2, SlidersHorizontal, Video, X } from "lucide-react";
+import { ELDORET_AREAS, FEED_UNIT_TYPES, UNIT_TYPE_LABELS, isUnitType, type UnitType } from "@/lib/marketplace/constants";
+import type { PublicListing } from "@/lib/marketplace/server";
+import { PwaInstallButton } from "@/components/PwaInstallButton";
+
+interface FeedResponse {
+  items: PublicListing[];
+  total: number;
+  page: { limit: number; offset: number; hasMore: boolean };
+}
+
+export interface HouseFeedProps {
+  /** "" for same-origin; `https://portal.ambuanestrealty.co.ke` when embedded on www. */
+  apiBase?: string;
+  initialFilters?: { type?: string; area?: string; maxRent?: string; code?: string };
+}
+
+const RENT_PRESETS = [5000, 8000, 10000, 15000, 20000, 30000, 50000];
+
+function kes(amount: number): string {
+  return `KES ${Math.round(amount).toLocaleString("en-KE")}`;
+}
+
+function relativeTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const diffMs = Date.now() - date.getTime();
+  const hours = Math.floor(diffMs / 3_600_000);
+  if (hours < 1) return "just now";
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return "yesterday";
+  if (days < 30) return `${days} days ago`;
+  return date.toLocaleDateString("en-KE", { day: "numeric", month: "short" });
+}
+
+function waLink(phone: string, text: string): string {
+  return `https://wa.me/${phone.replace(/[^\d]/g, "")}?text=${encodeURIComponent(text)}`;
+}
+
+export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps) {
+  const [unitType, setUnitType] = useState<UnitType | "">(isUnitType(initialFilters.type) ? initialFilters.type : "");
+  const [area, setArea] = useState<string>(initialFilters.area ?? "");
+  const [maxRent, setMaxRent] = useState<number>(Number(initialFilters.maxRent ?? 0) || 0);
+  const [code, setCode] = useState<string>((initialFilters.code ?? "").toUpperCase());
+  const [items, setItems] = useState<PublicListing[]>([]);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [inquiry, setInquiry] = useState<PublicListing | null>(null);
+  const [requestOpen, setRequestOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const query = useMemo(() => {
+    const params = new URLSearchParams();
+    if (code) params.set("code", code);
+    if (unitType) params.set("type", unitType);
+    if (area) params.set("area", area);
+    if (maxRent) params.set("max_rent", String(maxRent));
+    if (code) params.set("availability", "all");
+    params.set("limit", "20");
+    return params;
+  }, [code, unitType, area, maxRent]);
+
+  const load = useCallback(
+    async (offset = 0) => {
+      setLoading(true);
+      setError("");
+      try {
+        const params = new URLSearchParams(query);
+        params.set("offset", String(offset));
+        const response = await fetch(`${apiBase}/api/public/listings?${params.toString()}`, { headers: { Accept: "application/json" } });
+        if (!response.ok) throw new Error(`Feed unavailable (${response.status})`);
+        const data = (await response.json()) as FeedResponse;
+        setItems((prev) => (offset === 0 ? data.items : [...prev, ...data.items]));
+        setTotal(data.total);
+        setHasMore(data.page.hasMore);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not load houses.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [apiBase, query]
+  );
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial + filter-driven feed load
+    void load(0);
+  }, [load]);
+
+  useEffect(() => {
+    // Opened by the WhatsApp auto-matcher's "post a House Request" link (…/houses#request).
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reads the URL hash once after hydration
+    if (window.location.hash === "#request") setRequestOpen(true);
+  }, []);
+
+  // Keep the URL shareable (?type=&area=&max_rent=&code=).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    url.search = "";
+    if (code) url.searchParams.set("code", code);
+    if (unitType) url.searchParams.set("type", unitType);
+    if (area) url.searchParams.set("area", area);
+    if (maxRent) url.searchParams.set("max_rent", String(maxRent));
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  }, [code, unitType, area, maxRent]);
+
+  // Autoplay the visible video, pause the rest.
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+    const videos = Array.from(root.querySelectorAll<HTMLVideoElement>("video[data-feed-video]"));
+    if (!videos.length) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const video = entry.target as HTMLVideoElement;
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+            video.play().catch(() => undefined);
+            const listingCode = video.dataset.code;
+            if (listingCode && !video.dataset.counted) {
+              video.dataset.counted = "1";
+              fetch(`${apiBase}/api/public/listings/${listingCode}?view=1`, { method: "GET", keepalive: true }).catch(() => undefined);
+            }
+          } else {
+            video.pause();
+          }
+        }
+      },
+      { root, threshold: [0, 0.6, 1] }
+    );
+    videos.forEach((video) => observer.observe(video));
+    return () => observer.disconnect();
+  }, [items, apiBase]);
+
+  const activeFilterCount = (unitType ? 1 : 0) + (area ? 1 : 0) + (maxRent ? 1 : 0);
+
+  return (
+    <div className="relative flex h-[100dvh] w-full flex-col bg-black text-white">
+      {/* Top bar */}
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 bg-gradient-to-b from-black/70 to-transparent px-3 pb-8 pt-[max(0.75rem,env(safe-area-inset-top))]">
+        <div className="pointer-events-auto">
+          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-emerald-300">Ambua Nest Realty</p>
+          <h1 className="text-lg font-extrabold leading-tight">Eldoret Houses</h1>
+          <p className="text-[11px] text-white/70">{total ? `${total} verified ${total === 1 ? "listing" : "listings"}` : "Verified video walkthroughs"}</p>
+        </div>
+        <div className="pointer-events-auto flex gap-2">
+          {code ? (
+            <button type="button" onClick={() => setCode("")} className="rounded-full bg-white/15 px-3 py-2 text-xs font-bold backdrop-blur hover:bg-white/25">
+              {code} <X className="ml-1 inline h-3 w-3" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setFiltersOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-2 text-xs font-bold backdrop-blur hover:bg-white/25"
+          >
+            <SlidersHorizontal className="h-4 w-4" /> Filters{activeFilterCount ? ` (${activeFilterCount})` : ""}
+          </button>
+        </div>
+      </header>
+
+      {/* Quick unit-type chips */}
+      <div className="pointer-events-none absolute inset-x-0 top-[calc(4.75rem+env(safe-area-inset-top))] z-20 px-3">
+        <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
+          <Chip active={!unitType} onClick={() => setUnitType("")}>All</Chip>
+          {FEED_UNIT_TYPES.map((type) => (
+            <Chip key={type} active={unitType === type} onClick={() => setUnitType(type)}>
+              {UNIT_TYPE_LABELS[type]}
+            </Chip>
+          ))}
+        </div>
+      </div>
+
+      {/* Feed */}
+      <div ref={containerRef} className="h-full snap-y snap-mandatory overflow-y-scroll overscroll-contain [scrollbar-width:none]">
+        {items.map((listing) => (
+          <ListingCard key={listing.id} listing={listing} onInquire={() => setInquiry(listing)} />
+        ))}
+
+        {!loading && !items.length ? (
+          <div className="flex h-full snap-start flex-col items-center justify-center gap-4 px-8 text-center">
+            <Video className="h-10 w-10 text-emerald-300" />
+            <h2 className="text-xl font-extrabold">No houses match yet</h2>
+            <p className="text-sm text-white/70">
+              {error || "New verified videos land daily. Post a House Request and an Eldoret agent will hunt for you."}
+            </p>
+            <button type="button" onClick={() => setRequestOpen(true)} className="rounded-full bg-emerald-500 px-5 py-3 text-sm font-bold text-black">
+              Post a House Request
+            </button>
+            {activeFilterCount || code ? (
+              <button type="button" onClick={() => { setUnitType(""); setArea(""); setMaxRent(0); setCode(""); }} className="text-xs font-semibold text-white/70 underline">
+                Clear filters
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {loading ? (
+          <div className="flex h-full snap-start items-center justify-center">
+            <div className="h-10 w-10 animate-spin rounded-full border-4 border-white/20 border-t-emerald-400" />
+          </div>
+        ) : null}
+
+        {hasMore && !loading ? (
+          <div className="flex h-32 snap-start items-center justify-center">
+            <button type="button" onClick={() => void load(items.length)} className="rounded-full bg-white/15 px-5 py-3 text-sm font-bold">
+              Load more houses
+            </button>
+          </div>
+        ) : null}
+
+        {!loading && items.length ? (
+          <div className="flex h-[40dvh] snap-start flex-col items-center justify-center gap-3 px-6 text-center">
+            <p className="text-sm text-white/70">Didn&apos;t find it? Tell us what you need.</p>
+            <button type="button" onClick={() => setRequestOpen(true)} className="rounded-full bg-emerald-500 px-5 py-3 text-sm font-bold text-black">
+              Post a House Request
+            </button>
+            <PwaInstallButton className="inline-flex items-center gap-2 rounded-full bg-white/15 px-4 py-2.5 text-xs font-bold text-white" />
+          </div>
+        ) : null}
+      </div>
+
+      {filtersOpen ? (
+        <Sheet title="Filter houses" onClose={() => setFiltersOpen(false)}>
+          <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Unit type</p>
+          <div className="mb-4 flex flex-wrap gap-2">
+            <LightChip active={!unitType} onClick={() => setUnitType("")}>Any</LightChip>
+            {FEED_UNIT_TYPES.map((type) => (
+              <LightChip key={type} active={unitType === type} onClick={() => setUnitType(type)}>
+                {UNIT_TYPE_LABELS[type]}
+              </LightChip>
+            ))}
+          </div>
+          <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Eldoret neighbourhood</p>
+          <div className="mb-4 flex flex-wrap gap-2">
+            <LightChip active={!area} onClick={() => setArea("")}>Anywhere</LightChip>
+            {ELDORET_AREAS.map((name) => (
+              <LightChip key={name} active={area === name} onClick={() => setArea(name)}>
+                {name}
+              </LightChip>
+            ))}
+          </div>
+          <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Max rent (KES / month)</p>
+          <div className="mb-3 flex flex-wrap gap-2">
+            <LightChip active={!maxRent} onClick={() => setMaxRent(0)}>Any</LightChip>
+            {RENT_PRESETS.map((preset) => (
+              <LightChip key={preset} active={maxRent === preset} onClick={() => setMaxRent(preset)}>
+                ≤ {preset.toLocaleString("en-KE")}
+              </LightChip>
+            ))}
+          </div>
+          <input
+            type="number"
+            inputMode="numeric"
+            min={0}
+            step={500}
+            value={maxRent || ""}
+            onChange={(event) => setMaxRent(Math.max(0, Number(event.target.value) || 0))}
+            placeholder="Custom budget e.g. 12000"
+            className="mb-4 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm text-slate-900"
+          />
+          <button type="button" onClick={() => setFiltersOpen(false)} className="w-full rounded-xl bg-[#0f3d2e] py-3 text-sm font-bold text-white">
+            Show houses
+          </button>
+        </Sheet>
+      ) : null}
+
+      {inquiry ? <InquirySheet listing={inquiry} apiBase={apiBase} onClose={() => setInquiry(null)} /> : null}
+      {requestOpen ? (
+        <HouseRequestSheet apiBase={apiBase} defaults={{ unitType, area, maxRent }} onClose={() => setRequestOpen(false)} />
+      ) : null}
+    </div>
+  );
+}
+
+function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold backdrop-blur transition ${active ? "bg-emerald-400 text-black" : "bg-white/15 text-white hover:bg-white/25"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function LightChip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-full border px-3 py-1.5 text-xs font-bold transition ${active ? "border-[#0f3d2e] bg-[#0f3d2e] text-white" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire: () => void }) {
+  const available = listing.availabilityStatus === "available";
+  const reserved = listing.availabilityStatus === "reserved";
+  const agentPhone = listing.agent.phone.replace(/[^\d]/g, "");
+  const agentWa = (listing.agent.whatsappPhone || listing.agent.phone).replace(/[^\d]/g, "");
+  const shareUrl = typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}?code=${listing.listingCode}` : `/houses?code=${listing.listingCode}`;
+  const waText = `Hi ${listing.agent.name}, I saw ${listing.listingCode} "${listing.title}" (${UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType}, ${listing.eldoretArea}, ${kes(listing.monthlyRentKes)}/month) on Ambua Nest Realty. Is it still available? ${shareUrl}`;
+
+  return (
+    <article id={listing.listingCode} className="relative h-[100dvh] w-full snap-start snap-always overflow-hidden bg-slate-900">
+      {listing.videoUrl ? (
+        <video
+          data-feed-video
+          data-code={listing.listingCode}
+          className="absolute inset-0 h-full w-full object-cover"
+          src={listing.videoUrl}
+          poster={listing.thumbnailUrl || undefined}
+          playsInline
+          muted
+          loop
+          preload="metadata"
+          controls={false}
+          onClick={(event) => {
+            const video = event.currentTarget;
+            if (video.paused) void video.play();
+            else video.pause();
+          }}
+        />
+      ) : listing.thumbnailUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={listing.thumbnailUrl} alt={listing.title} className="absolute inset-0 h-full w-full object-cover" />
+      ) : null}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/30" />
+
+      {/* Status badge */}
+      <div className="absolute right-3 top-[calc(7.5rem+env(safe-area-inset-top))] z-10 flex flex-col items-end gap-2">
+        <span className={`rounded-full px-3 py-1 text-xs font-extrabold uppercase tracking-wide ${available ? "bg-emerald-400 text-black" : reserved ? "bg-amber-400 text-black" : "bg-rose-500 text-white"}`}>
+          {available ? "Available" : reserved ? "Reserved" : "Taken"}
+        </span>
+        <span className="inline-flex items-center gap-1 rounded-full bg-black/50 px-2.5 py-1 text-[11px] font-semibold text-white/90 backdrop-blur">
+          <Clock3 className="h-3 w-3" /> Last confirmed {relativeTime(listing.lastConfirmedAt)}
+        </span>
+      </div>
+
+      {/* Side actions */}
+      <div className="absolute bottom-[calc(11.5rem+env(safe-area-inset-bottom))] right-3 z-10 flex flex-col items-center gap-4">
+        <a href={`tel:+${agentPhone}`} className="flex flex-col items-center gap-1 text-[10px] font-bold" aria-label="Call agent">
+          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 backdrop-blur"><Phone className="h-5 w-5" /></span>
+          Call
+        </a>
+        <a href={waLink(agentWa, waText)} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 text-[10px] font-bold" aria-label="WhatsApp agent">
+          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#25D366] text-black"><MessageCircle className="h-5 w-5" /></span>
+          WhatsApp
+        </a>
+        <button
+          type="button"
+          onClick={async () => {
+            const data = { title: `${listing.title} — Ambua Nest Realty`, text: `${listing.listingCode} · ${kes(listing.monthlyRentKes)}/month · ${listing.eldoretArea}`, url: shareUrl };
+            if (typeof navigator !== "undefined" && navigator.share) {
+              await navigator.share(data).catch(() => undefined);
+            } else if (typeof navigator !== "undefined" && navigator.clipboard) {
+              await navigator.clipboard.writeText(shareUrl).catch(() => undefined);
+            }
+          }}
+          className="flex flex-col items-center gap-1 text-[10px] font-bold"
+          aria-label="Share listing"
+        >
+          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 backdrop-blur"><Share2 className="h-5 w-5" /></span>
+          Share
+        </button>
+      </div>
+
+      {/* Bottom info */}
+      <div className="absolute inset-x-0 bottom-0 z-10 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pr-20">
+        <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/50">
+          <BadgeCheck className="h-3.5 w-3.5" /> Verified Eldoret Agent
+        </div>
+        <p className="text-sm font-semibold text-white/90">{listing.agent.agencyName || listing.agent.name}{listing.agent.agencyName && listing.agent.name !== listing.agent.agencyName ? ` · ${listing.agent.name}` : ""}</p>
+        <h2 className="mt-1 text-xl font-extrabold leading-tight">{listing.title}</h2>
+        <p className="mt-1 text-sm text-white/80">
+          {UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType} · {listing.eldoretArea} · <span className="font-mono text-xs">{listing.listingCode}</span>
+        </p>
+        <p className="mt-1 text-2xl font-extrabold text-emerald-300">
+          {kes(listing.monthlyRentKes)}<span className="text-sm font-semibold text-white/70">/month</span>
+          {listing.depositKes ? <span className="ml-2 text-xs font-semibold text-white/60">Deposit {kes(listing.depositKes)}</span> : null}
+        </p>
+        {listing.amenities.length ? (
+          <p className="mt-1 line-clamp-1 text-xs text-white/70">{listing.amenities.slice(0, 5).join(" · ")}</p>
+        ) : null}
+        <button
+          type="button"
+          onClick={onInquire}
+          className="mt-3 w-full rounded-xl bg-white py-3 text-sm font-extrabold text-[#0f3d2e] shadow-lg active:scale-[0.99]"
+        >
+          Is this still available?
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60" onClick={onClose} role="dialog" aria-modal="true" aria-label={title}>
+      <div
+        className="max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 text-slate-900"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-slate-300" />
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="text-base font-extrabold">{title}</h3>
+          <button type="button" onClick={onClose} className="rounded-full p-2 text-slate-500 hover:bg-slate-100" aria-label="Close">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function InquirySheet({ listing, apiBase, onClose }: { listing: PublicListing; apiBase: string; onClose: () => void }) {
+  const [phone, setPhone] = useState("");
+  const [name, setName] = useState("");
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  const [message, setMessage] = useState("");
+  const agentWa = (listing.agent.whatsappPhone || listing.agent.phone).replace(/[^\d]/g, "");
+  const prefilled = `Hi, is ${listing.listingCode} "${listing.title}" still available? (${kes(listing.monthlyRentKes)}/month, ${listing.eldoretArea})`;
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setState("sending");
+    try {
+      const response = await fetch(`${apiBase}/api/public/house-requests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientName: name, clientPhone: phone, listingCode: listing.listingCode, unitType: listing.unitType, preferredAreas: [listing.eldoretArea], maxBudgetKes: listing.monthlyRentKes, notes: prefilled }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+      if (!response.ok) throw new Error(data.error || "Could not send");
+      setState("sent");
+      setMessage(data.message || "Sent. The agent will confirm on WhatsApp.");
+    } catch (err) {
+      setState("error");
+      setMessage(err instanceof Error ? err.message : "Could not send");
+    }
+  };
+
+  return (
+    <Sheet title="Is this still available?" onClose={onClose}>
+      <p className="mb-3 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
+        <span className="font-mono font-bold">{listing.listingCode}</span> · {listing.title}
+        <br />Agent: <span className="font-semibold">{listing.agent.name}</span>
+      </p>
+      <a
+        href={waLink(agentWa, prefilled)}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[#25D366] py-3 text-sm font-extrabold text-black"
+      >
+        <MessageCircle className="h-4 w-4" /> Ask on WhatsApp now
+      </a>
+      <p className="mb-2 text-center text-[11px] text-slate-500">or leave your number and the agent calls you back</p>
+      {state === "sent" ? (
+        <p className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{message}</p>
+      ) : (
+        <form onSubmit={submit} className="space-y-2">
+          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Your name (optional)" className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={120} />
+          <input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Your phone e.g. 0712 345 678" inputMode="tel" required className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={20} />
+          <input type="text" name="website" tabIndex={-1} autoComplete="off" className="hidden" aria-hidden="true" />
+          {state === "error" ? <p className="text-xs font-semibold text-rose-600">{message}</p> : null}
+          <button type="submit" disabled={state === "sending"} className="w-full rounded-xl bg-[#0f3d2e] py-3 text-sm font-bold text-white disabled:opacity-50">
+            {state === "sending" ? "Sending…" : "Request a call back"}
+          </button>
+        </form>
+      )}
+    </Sheet>
+  );
+}
+
+function HouseRequestSheet({ apiBase, defaults, onClose }: { apiBase: string; defaults: { unitType: string; area: string; maxRent: number }; onClose: () => void }) {
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [unitType, setUnitType] = useState(defaults.unitType);
+  const [areas, setAreas] = useState<string[]>(defaults.area ? [defaults.area] : []);
+  const [budget, setBudget] = useState(defaults.maxRent || 0);
+  const [notes, setNotes] = useState("");
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  const [message, setMessage] = useState("");
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setState("sending");
+    try {
+      const response = await fetch(`${apiBase}/api/public/house-requests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientName: name, clientPhone: phone, unitType, preferredAreas: areas, maxBudgetKes: budget, notes }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+      if (!response.ok) throw new Error(data.error || "Could not send");
+      setState("sent");
+      setMessage(data.message || "Request received.");
+    } catch (err) {
+      setState("error");
+      setMessage(err instanceof Error ? err.message : "Could not send");
+    }
+  };
+
+  return (
+    <Sheet title="Post a House Request" onClose={onClose}>
+      {state === "sent" ? (
+        <p className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{message}</p>
+      ) : (
+        <form onSubmit={submit} className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            {FEED_UNIT_TYPES.map((type) => (
+              <LightChip key={type} active={unitType === type} onClick={() => setUnitType(type)}>
+                {UNIT_TYPE_LABELS[type]}
+              </LightChip>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {ELDORET_AREAS.map((area) => (
+              <LightChip key={area} active={areas.includes(area)} onClick={() => setAreas((prev) => (prev.includes(area) ? prev.filter((a) => a !== area) : [...prev, area]))}>
+                {area}
+              </LightChip>
+            ))}
+          </div>
+          <input type="number" inputMode="numeric" min={0} step={500} value={budget || ""} onChange={(event) => setBudget(Math.max(0, Number(event.target.value) || 0))} placeholder="Max budget KES / month" className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" />
+          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Your name" className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={120} />
+          <input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Your WhatsApp number e.g. 0712 345 678" inputMode="tel" required className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={20} />
+          <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Anything else? Move-in date, parking, water, near a school…" rows={3} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={1000} />
+          {state === "error" ? <p className="text-xs font-semibold text-rose-600">{message}</p> : null}
+          <button type="submit" disabled={state === "sending"} className="w-full rounded-xl bg-[#0f3d2e] py-3 text-sm font-bold text-white disabled:opacity-50">
+            {state === "sending" ? "Sending…" : "Send request to verified agents"}
+          </button>
+        </form>
+      )}
+    </Sheet>
+  );
+}

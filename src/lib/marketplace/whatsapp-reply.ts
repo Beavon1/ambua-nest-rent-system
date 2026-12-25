@@ -1,0 +1,44 @@
+/**
+ * Thin Meta Cloud API sender for the auto-matcher. Uses the platform's
+ * `WHATSAPP_PHONE_NUMBER_ID` + access token; never throws.
+ */
+import { getWhatsAppCloudConfig } from "@/lib/whatsapp-send";
+import type { MatcherSender } from "./matcher";
+
+export const cloudApiSender: MatcherSender = {
+  async sendText(to, body) {
+    const config = getWhatsAppCloudConfig();
+    if (!config.configured) {
+      return { ok: false, error: "WhatsApp Cloud API not configured (WHATSAPP_PHONE_NUMBER_ID / token missing)" };
+    }
+    const msisdn = to.replace(/[^\d]/g, "");
+    if (!msisdn) return { ok: false, error: "invalid recipient" };
+    try {
+      const response = await fetch(`https://graph.facebook.com/${config.apiVersion}/${config.phoneNumberId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${config.accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: msisdn,
+          type: "text",
+          text: { preview_url: true, body: body.slice(0, 4096) },
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const json = (await response.json().catch(() => ({}))) as {
+        messages?: Array<{ id?: string }>;
+        error?: { message?: string; code?: number };
+      };
+      if (!response.ok || json.error) {
+        return { ok: false, error: `${json.error?.code ?? response.status}: ${json.error?.message ?? response.statusText}` };
+      }
+      return { ok: true, waMessageId: json.messages?.[0]?.id ?? "" };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  },
+};

@@ -26,10 +26,21 @@ export async function POST(request: NextRequest) {
   if (!limit.ok) return rateLimitResponse(limit.retryAfterMs);
 
   return withDatabaseReady(async () => {
-    const body = await request.json().catch(() => null);
+    const body = await request.json().catch(() => undefined);
+    if (body === undefined || body === null || typeof body !== "object" || Array.isArray(body)) {
+      return Response.json(
+        { error: "Send the registration form as a JSON object.", code: "INVALID_JSON" },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     const parsed = parseScoutRegistration(body);
     if (!parsed.success) {
-      return Response.json({ error: parsed.error, code: parsed.code ?? "INVALID_INPUT" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+      // 422: the JSON was well-formed but the values failed validation. The UI
+      // shows `error` verbatim, so the message names the field to fix.
+      return Response.json(
+        { error: parsed.error, code: parsed.code ?? "INVALID_INPUT" },
+        { status: 422, headers: { "Cache-Control": "no-store" } }
+      );
     }
     const data = parsed.data;
     const [existing] = await db.select({ id: marketplaceAgents.id }).from(marketplaceAgents).where(eq(marketplaceAgents.phone, data.callPhone)).limit(1);

@@ -67,7 +67,7 @@ export async function PATCH(request: NextRequest) {
     const agent = await resolveScoutAgentForActor(actor);
     if (!agent) return Response.json({ error: "Scout profile not found.", code: "SCOUT_NOT_FOUND" }, { status: 404 });
     const parsed = patchSchema.safeParse(body);
-    if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid profile" }, { status: 400 });
+    if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid profile" }, { status: 422 });
     const data = parsed.data;
 
     if (data.action === "rotate_access_code") {
@@ -81,13 +81,13 @@ export async function PATCH(request: NextRequest) {
     const rawPhone = data.callPhone || data.phone;
     if (rawPhone !== undefined) {
       const phone = normalizeKenyanPhone(rawPhone);
-      if (!phone) return Response.json({ error: "Enter a valid Kenyan call phone number.", code: "PHONE_INVALID" }, { status: 400 });
+      if (!phone) return Response.json({ error: "Enter a valid Kenyan call phone number.", code: "PHONE_INVALID" }, { status: 422 });
       values.phone = phone;
       reverify ||= agent.phone !== phone;
     }
     if (data.whatsappPhone !== undefined) {
       const phone = normalizeKenyanPhone(data.whatsappPhone);
-      if (!phone) return Response.json({ error: "Enter a valid Kenyan WhatsApp number.", code: "WHATSAPP_INVALID" }, { status: 400 });
+      if (!phone) return Response.json({ error: "Enter a valid Kenyan WhatsApp number.", code: "WHATSAPP_INVALID" }, { status: 422 });
       values.whatsappPhone = phone;
     }
     if (data.primaryCounty !== undefined) values.primaryCounty = sanitizePlainLine(data.primaryCounty, 80) || "Uasin Gishu";

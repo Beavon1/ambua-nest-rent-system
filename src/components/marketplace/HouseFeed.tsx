@@ -50,6 +50,30 @@ function waLink(phone: string, text: string): string {
   return `https://wa.me/${phone.replace(/[^\d]/g, "")}?text=${encodeURIComponent(text)}`;
 }
 
+/** Opaque browser "Failed to fetch" (offline / CORS / portal down) → actionable copy. */
+function isNetworkError(error: unknown): boolean {
+  return error instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(error instanceof Error ? error.message : "");
+}
+
+/** Public Ambua Nest Realty WhatsApp line used when the portal API is unreachable. */
+const WHATSAPP_FALLBACK_PHONE = "254722712935";
+
+function requestWhatsAppText(unitType: string, areas: string[], budget: number, notes: string): string {
+  const parts = ["Hi Ambua Nest Realty, I would like to post a house request."];
+  if (unitType) parts.push(`Looking for: ${UNIT_TYPE_LABELS[unitType as keyof typeof UNIT_TYPE_LABELS] ?? unitType}.`);
+  if (areas.length) parts.push(`Areas: ${areas.join(", ")}.`);
+  if (budget > 0) parts.push(`Budget: KES ${budget.toLocaleString("en-KE")}/month.`);
+  if (notes.trim()) parts.push(notes.trim());
+  return parts.join(" ");
+}
+
+function friendlyRequestError(error: unknown): string {
+  if (isNetworkError(error)) {
+    return "Could not reach the Ambua Nest Realty portal. Check your connection and tap Retry, or continue on WhatsApp instead.";
+  }
+  return error instanceof Error ? error.message : "Could not send. Please try again.";
+}
+
 export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps) {
   const [unitType, setUnitType] = useState<UnitType | "">(isUnitType(initialFilters.type) ? initialFilters.type : "");
   const [area, setArea] = useState<string>(initialFilters.area ?? "");
@@ -163,7 +187,7 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
       <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 bg-gradient-to-b from-black/70 to-transparent px-3 pb-8 pt-[max(0.75rem,env(safe-area-inset-top))]">
         <div className="pointer-events-auto">
           <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-emerald-300">Ambua Nest Realty</p>
-          <h1 className="text-lg font-extrabold leading-tight">Eldoret Houses</h1>
+          <h1 className="text-lg font-extrabold leading-tight">Ambua Nest Realty · Houses</h1>
           <p className="text-[11px] text-white/70">{total ? `${total} verified ${total === 1 ? "listing" : "listings"}` : "Verified video walkthroughs"}</p>
         </div>
         <div className="pointer-events-auto flex gap-2">
@@ -515,7 +539,7 @@ function InquirySheet({ listing, apiBase, onClose }: { listing: PublicListing; a
       setMessage(data.message || "Sent. The agent will confirm on WhatsApp.");
     } catch (err) {
       setState("error");
-      setMessage(err instanceof Error ? err.message : "Could not send");
+      setMessage(friendlyRequestError(err));
     }
   };
 
@@ -576,7 +600,7 @@ function HouseRequestSheet({ apiBase, defaults, onClose }: { apiBase: string; de
       setMessage(data.message || "Request received.");
     } catch (err) {
       setState("error");
-      setMessage(err instanceof Error ? err.message : "Could not send");
+      setMessage(friendlyRequestError(err));
     }
   };
 
@@ -604,7 +628,17 @@ function HouseRequestSheet({ apiBase, defaults, onClose }: { apiBase: string; de
           <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Your name" className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={120} />
           <input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Your WhatsApp number e.g. 0712 345 678" inputMode="tel" required className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={20} />
           <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Anything else? Move-in date, parking, water, near a school…" rows={3} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={1000} />
-          {state === "error" ? <p className="text-xs font-semibold text-rose-600">{message}</p> : null}
+          {state === "error" ? (
+            <div className="space-y-2 rounded-xl bg-rose-50 p-3">
+              <p role="alert" className="text-xs font-semibold text-rose-700">{message}</p>
+              <div className="flex gap-2">
+                <button type="submit" className="flex-1 rounded-xl bg-[#0f3d2e] py-2.5 text-sm font-bold text-white">Retry</button>
+                <a href={waLink(WHATSAPP_FALLBACK_PHONE, requestWhatsAppText(unitType, areas, budget, notes))} target="_blank" rel="noopener noreferrer" className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-[#25D366] py-2.5 text-sm font-bold text-black">
+                  <MessageCircle className="h-4 w-4" /> WhatsApp
+                </a>
+              </div>
+            </div>
+          ) : null}
           <button type="submit" disabled={state === "sending"} className="w-full rounded-xl bg-[#0f3d2e] py-3 text-sm font-bold text-white disabled:opacity-50">
             {state === "sending" ? "Sending…" : "Send request to verified agents"}
           </button>

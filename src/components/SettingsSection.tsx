@@ -914,8 +914,7 @@ function SettingsSectionInner({
               Agency Profile, Commission & Payout Defaults
             </h3>
             <p className="text-xs text-slate-500">
-              Configure agency details, Display Name (&ldquo;Eldoret House
-              Finder&rdquo;), paybill notes, and
+              Configure agency details, Display Name (&ldquo;Ambua Nest Realty&rdquo;), paybill notes, and
               Receipt Thank You Note
             </p>
           </div>

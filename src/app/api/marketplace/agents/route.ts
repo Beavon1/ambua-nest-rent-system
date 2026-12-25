@@ -65,15 +65,15 @@ export async function POST(request: NextRequest) {
 
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
-      return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid agent profile" }, { status: 400 });
+      return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid agent profile" }, { status: 422 });
     }
     const data = parsed.data;
     const phone = normalizeKenyanPhone(data.phone);
-    if (!phone) return Response.json({ error: "Phone must be a valid Kenyan number (07XX XXX XXX)." }, { status: 400 });
+    if (!phone) return Response.json({ error: "Phone must be a valid Kenyan number (07XX XXX XXX)." }, { status: 422 });
     const whatsappPhone = data.whatsappPhone ? normalizeKenyanPhone(data.whatsappPhone) : phone;
-    if (!whatsappPhone) return Response.json({ error: "WhatsApp number must be a valid Kenyan number." }, { status: 400 });
+    if (!whatsappPhone) return Response.json({ error: "WhatsApp number must be a valid Kenyan number." }, { status: 422 });
     const areas = [...new Set(data.eldoretAreas.map((value) => canonicalArea(value)).filter(Boolean))] as string[];
-    if (!areas.length) return Response.json({ error: "Pick at least one Eldoret estate you operate in." }, { status: 400 });
+    if (!areas.length) return Response.json({ error: "Pick at least one Eldoret estate you operate in." }, { status: 422 });
 
     // TikTok is a verified-agent feature: a pending agent can't connect an account
     // (and therefore can't have their TikTok posts or profile shown to tenants).
@@ -82,7 +82,7 @@ export async function POST(request: NextRequest) {
     if (data.tiktokHandle !== undefined) {
       const handle = normalizeTikTokHandle(data.tiktokHandle);
       if (handle === null) {
-        return Response.json({ error: "TikTok username must be 2–24 letters, numbers, dots or underscores.", code: "TIKTOK_HANDLE_INVALID" }, { status: 400 });
+        return Response.json({ error: "TikTok username must be 2–24 letters, numbers, dots or underscores.", code: "TIKTOK_HANDLE_INVALID" }, { status: 422 });
       }
       const mayConnect = existing.isPlatformAdmin || existing.agent?.verificationStatus === "verified";
       if (handle && !mayConnect) {

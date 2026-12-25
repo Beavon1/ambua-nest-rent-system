@@ -15,14 +15,28 @@ export const metadata: Metadata = {
 };
 
 /** /marketplace — Eldoret agents register, upload walkthrough videos and manage listings. */
-export default async function MarketplacePage() {
+export default async function MarketplacePage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const session = await getServerSession();
   if (!session) {
     redirect("/agency-login?next=/marketplace");
   }
+  // A TikTok share aimed at a scout_only session lands on /scout — keep the
+  // shared link/text params across that redirect so the form still pre-fills.
+  const params = (await searchParams) ?? {};
+  const shared = new URLSearchParams();
+  for (const key of ["shared", "url", "text", "title"] as const) {
+    const value = params[key];
+    const first = Array.isArray(value) ? value[0] : value;
+    if (first) shared.set(key, first.slice(0, 4000));
+  }
+  const sharedQuery = shared.toString() ? `?${shared.toString()}` : "";
   const boundAgent = await findAgentForActor(actorFromSession(session)).catch(() => null);
   if (boundAgent?.accountType === "scout_only" || session.role === "scout_only") {
-    redirect("/scout");
+    redirect(`/scout${sharedQuery}`);
   }
   if (session.role !== "admin") {
     redirect("/agency-login?next=/marketplace");

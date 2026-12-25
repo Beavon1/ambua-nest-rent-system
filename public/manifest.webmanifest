@@ -39,7 +39,30 @@
     "lifestyle",
     "business"
   ],
+  "share_target": {
+    "action": "/scout?shared=1",
+    "method": "GET",
+    "enctype": "application/x-www-form-urlencoded",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
   "shortcuts": [
+    {
+      "name": "Share a TikTok listing",
+      "short_name": "TikTok share",
+      "description": "Open the listing form ready for a TikTok video you shared",
+      "url": "/scout?shared=1",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
     {
       "name": "Eldoret Houses",
       "short_name": "Houses",

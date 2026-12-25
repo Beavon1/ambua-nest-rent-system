@@ -16,7 +16,9 @@ export function ScoutLoginForm() {
     setError("");
     try {
       await api("/api/scout/login", { method: "POST", body: JSON.stringify({ phone, accessCode }) });
-      window.location.href = "/scout";
+      // Keep any "Share from TikTok" params (?shared=1&url=…&text=…) so the
+      // portal can still open the pre-filled listing form after sign-in.
+      window.location.href = `/scout${window.location.search}`;
     } catch (err) {
       setError(errorText(err));
       setBusy(false);

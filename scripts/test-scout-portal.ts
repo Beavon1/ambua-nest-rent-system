@@ -36,6 +36,22 @@ import {
   formatListingLocation,
   isCompleteApproximateLocation,
 } from "../src/lib/marketplace/location";
+import {
+  CAPTION_AUTOFILL_BANNER,
+  CAPTION_AUTOFILL_BUTTON,
+  CAPTION_MISSING_RENT_LABEL,
+  buildCaptionAutoFillPatch,
+  cleanTikTokCaptionText,
+  extractTikTokUrlFromText,
+  findCaptionEstate,
+  mergeParsedCaptions,
+  parseTikTokCaption,
+  parseTikTokShareParams,
+} from "../src/lib/marketplace/caption-parser";
+import {
+  resolveTikTokCaptionPreview,
+  TikTokCaptionPreviewError,
+} from "../src/lib/marketplace/caption-preview";
 import type { ActorContext } from "../src/lib/rbac";
 import { canManageListing } from "../src/lib/marketplace/policy";
 import { adminMarketplaceAgentDto, marketplaceAgentDto } from "../src/lib/marketplace/dto";
@@ -821,3 +837,415 @@ test("www bundle and ambuanestrealty-site.patch are byte-identical (base 9933364
   assert.ok(added.some((line) => line.includes("function feeNotice(l)")), "patch adds the fee formatter");
   assert.ok(added.some((line) => line.includes("function locationLabel(l)")), "patch adds the approximate location");
 });
+
+// ---------------------------------------------------------------------------
+// Smart TikTok caption auto-parser + "Share from TikTok" (Web Share Target).
+// The manual link-paste forms and the optional viewing_fee_kes workflow stay
+// exactly as they were; everything below only *pre-fills* them.
+// ---------------------------------------------------------------------------
+
+test("caption parser: Eldoret examples from real scout captions", () => {
+  const unitHomes = parseTikTokCaption("one bedroom to let along kisumu road blueberry near unit homes 15k plus 15k deposit");
+  assert.equal(unitHomes.unitType, "1br");
+  assert.equal(unitHomes.monthlyRentKes, 15000, "the first 15k is the rent");
+  assert.equal(unitHomes.depositKes, 15000, "the labelled deposit is not the rent");
+  assert.equal(unitHomes.viewingFeeKes, null, "no viewing fee mentioned stays null");
+  assert.equal(unitHomes.estate, "Kisumu Road");
+  assert.equal(unitHomes.eldoretArea, "Kisumu Road");
+  assert.equal(unitHomes.landmark, "near Unit Homes");
+  assert.deepEqual(unitHomes.missingFields, []);
+
+  const tamasha = parseTikTokCaption("1 bedroom to let along kisumu road near tamasha 15k viewing fee 500");
+  assert.equal(tamasha.unitType, "1br");
+  assert.equal(tamasha.monthlyRentKes, 15000, "'15k' before 'viewing fee 500' is the rent, not the fee");
+  assert.equal(tamasha.viewingFeeKes, 500);
+  assert.equal(tamasha.depositKes, null);
+  assert.equal(tamasha.estate, "Kisumu Road");
+  assert.equal(tamasha.landmark, "near Tamasha");
+  assert.equal(formatViewingFeeNotice(tamasha.viewingFeeKes), "Viewing fee charges apply: KES 500");
+
+  const kapsoya = parseTikTokCaption("bedsitter kapsoya near kona junction 6500");
+  assert.equal(kapsoya.unitType, "bedsitter");
+  assert.equal(kapsoya.monthlyRentKes, 6500);
+  assert.equal(kapsoya.estate, "Kapsoya");
+  assert.equal(kapsoya.eldoretArea, "Kapsoya");
+  assert.equal(kapsoya.landmark, "near Kona Junction");
+  assert.equal(kapsoya.viewingFeeKes, null);
+  assert.equal(formatViewingFeeNotice(kapsoya.viewingFeeKes), "Viewing fee charges apply");
+});
+
+test("caption parser: rent formats, deposit labels and phone numbers", () => {
+  assert.equal(parseTikTokCaption("bedsitter langas KES 15000").monthlyRentKes, 15000);
+  assert.equal(parseTikTokCaption("bedsitter langas 15,000").monthlyRentKes, 15000);
+  assert.equal(parseTikTokCaption("bedsitter langas 15000/=").monthlyRentKes, 15000);
+  assert.equal(parseTikTokCaption("bedsitter langas 15k/month").monthlyRentKes, 15000);
+  assert.equal(parseTikTokCaption("bedsitter langas rent is 15k").monthlyRentKes, 15000);
+  assert.equal(parseTikTokCaption("bedsitter langas KSh 15k").monthlyRentKes, 15000);
+
+  // A deposit-only caption has no rent to guess at.
+  const depositOnly = parseTikTokCaption("bedsitter langas 15k deposit");
+  assert.equal(depositOnly.monthlyRentKes, null);
+  assert.equal(depositOnly.depositKes, 15000);
+  assert.ok(depositOnly.missingFields.includes(CAPTION_MISSING_RENT_LABEL));
+
+  // Label-first phrasing: the "rent"-labelled amount wins.
+  const labelled = parseTikTokCaption("deposit 15k, rent 20000, kapsoya");
+  assert.equal(labelled.monthlyRentKes, 20000);
+  assert.equal(labelled.depositKes, 15000);
+
+  // A phone number in the caption is never rent.
+  const withPhone = parseTikTokCaption("2bd pioneer near ndupawa 25k viewing 300 call 0712345678");
+  assert.equal(withPhone.monthlyRentKes, 25000);
+  assert.equal(withPhone.viewingFeeKes, 300, "'viewing 300' without the word 'fee' still counts");
+  assert.equal(withPhone.title.includes("0712345678"), false, "phones are stripped from the suggested title");
+});
+
+test("caption parser: viewing fee only when the caption mentions one", () => {
+  assert.equal(parseTikTokCaption("bedsitter kapsoya 6500").viewingFeeKes, null);
+  assert.equal(parseTikTokCaption("bedsitter kapsoya 6500 viewing fee 500").viewingFeeKes, 500);
+  assert.equal(parseTikTokCaption("bedsitter kapsoya 6500 viewing 300").viewingFeeKes, 300);
+  assert.equal(parseTikTokCaption("bedsitter kapsoya 6500, 500 viewing fee").viewingFeeKes, 500);
+  assert.equal(parseTikTokCaption("bedsitter kapsoya 6500 viewing fee KES 1,000").viewingFeeKes, 1000);
+  // A huge "viewing fee" is not auto-filled as a gotcha figure.
+  assert.equal(parseTikTokCaption("bedsitter kapsoya 6500 viewing fee 99999999").viewingFeeKes, null);
+});
+
+test("caption parser: unit types (and single rooms are never mapped)", () => {
+  assert.equal(parseTikTokCaption("studio to let in langas 8k").unitType, "bedsitter");
+  assert.equal(parseTikTokCaption("bedsitter to let").unitType, "bedsitter");
+  assert.equal(parseTikTokCaption("1bd to let").unitType, "1br");
+  assert.equal(parseTikTokCaption("one bedroom to let").unitType, "1br");
+  assert.equal(parseTikTokCaption("1-bedroom to let").unitType, "1br");
+  assert.equal(parseTikTokCaption("2bd to let").unitType, "2br");
+  assert.equal(parseTikTokCaption("two bedroom to let").unitType, "2br");
+  assert.equal(parseTikTokCaption("2-bedroom to let").unitType, "2br");
+  assert.equal(parseTikTokCaption("3 bedroom to let").unitType, "3br_plus");
+  assert.equal(parseTikTokCaption("3br to let").unitType, "3br_plus");
+  assert.equal(parseTikTokCaption("commercial shop to let in pioneer").unitType, "commercial_shop");
+  assert.equal(parseTikTokCaption("shop to let in racecourse").unitType, "commercial_shop");
+  assert.equal(parseTikTokCaption("stall to let in huruma").unitType, "commercial_shop");
+  assert.equal(parseTikTokCaption("single room to let in langas").unitType, null);
+  assert.equal(parseTikTokCaption("house to let, call me").unitType, null);
+});
+
+test("caption parser: Eldoret estates, corridors and landmarks — nothing invented", () => {
+  for (const [caption, estate, area] of [
+    ["bedsitter pioneer 6k", "Pioneer", "Pioneer"],
+    ["bedsitter langas 6k", "Langas", "Langas"],
+    ["bedsitter kapsoya 6k", "Kapsoya", "Kapsoya"],
+    ["bedsitter racecourse 6k", "Racecourse", "Racecourse"],
+    ["bedsitter annex 6k", "Annex", "Annex"],
+    ["bedsitter west indies 6k", "West Indies", "West Indies"],
+    ["bedsitter elgon view 6k", "Elgon View", "Elgon View"],
+    ["bedsitter kimumu 6k", "Kimumu", "Kimumu"],
+    ["bedsitter action 6k", "Action", "Action"],
+    ["bedsitter along kisumu road 6k", "Kisumu Road", "Kisumu Road"],
+    ["bedsitter chepkoilel 6k", "Chepkoilel", ""],
+    ["bedsitter maili nne 6k", "Maili Nne", ""],
+    ["bedsitter huruma 6k", "Huruma", ""],
+    ["bedsitter sosiani 6k", "Sosiani", ""],
+    ["bedsitter along uganda road 6k", "Uganda Road", ""],
+  ] as const) {
+    const parsed = parseTikTokCaption(caption);
+    assert.equal(parsed.estate, estate, caption);
+    assert.equal(parsed.eldoretArea, area, `${caption} canonical area`);
+  }
+  // "Action" must not match inside other words.
+  assert.equal(findCaptionEstate("no transaction fees, bedsitter"), "");
+  assert.equal(findCaptionEstate("kisumuroad bedsitter"), "Kisumu Road");
+  assert.equal(findCaptionEstate(""), "");
+
+  // Approximate landmarks are kept; exact building/plot names are not invented.
+  assert.equal(parseTikTokCaption("1 bedroom kisumu road near tamasha 15k").landmark, "near Tamasha");
+  assert.equal(parseTikTokCaption("bedsitter near ndupawa 6k").landmark, "near Ndupawa");
+  assert.equal(parseTikTokCaption("bedsitter opposite unit homes 6k").landmark, "near Unit Homes");
+  assert.equal(parseTikTokCaption("bedsitter kapsoya blueberry apartments 6k").landmark, "");
+  assert.equal(parseTikTokCaption("bedsitter kapsoya blueberry apartments 6k").estate, "Kapsoya");
+
+  const vague = parseTikTokCaption("house to let in eldoret");
+  assert.equal(vague.estate, "");
+  assert.equal(vague.landmark, "");
+  assert.ok(vague.missingFields.includes("Estate / approximate landmark"));
+});
+
+test("caption parser: suggested title cleaning and merged parses", () => {
+  const messy = parseTikTokCaption("Check out Jane's video! 1 bedroom kapsoya near kona junction 12k #eldoret #fyp https://vm.tiktok.com/ZMabc123/");
+  assert.equal(messy.title, "1 bedroom kapsoya near kona junction 12k");
+  assert.equal(messy.monthlyRentKes, 12000, "the shared URL's digits are never rent");
+  assert.equal(cleanTikTokCaptionText("  bedsitter   kapsoya  "), "bedsitter kapsoya");
+
+  const empty = parseTikTokCaption("", null, undefined, "#fyp");
+  assert.equal(empty.title, "");
+  assert.equal(empty.monthlyRentKes, null);
+  assert.deepEqual(empty.missingFields, ["Title / caption", "Monthly rent (KES)", "Estate / approximate landmark"]);
+
+  // oEmbed parse wins, shared text only fills gaps.
+  const merged = mergeParsedCaptions(
+    parseTikTokCaption("1 bedroom kisumu road near tamasha 15k"),
+    parseTikTokCaption("1 bedroom kisumu road near tamasha viewing fee 500")
+  );
+  assert.equal(merged.monthlyRentKes, 15000);
+  assert.equal(merged.viewingFeeKes, 500);
+  assert.equal(merged.landmark, "near Tamasha");
+});
+
+test("share params: TikTok link extraction and ?shared=1 pre-fill inputs", () => {
+  assert.equal(extractTikTokUrlFromText("Watch this https://vm.tiktok.com/ZMabc123/ please"), "https://vm.tiktok.com/ZMabc123/");
+  assert.equal(extractTikTokUrlFromText("see https://www.tiktok.com/@ambuanestrealty/video/7312345678901234567!"), "https://www.tiktok.com/@ambuanestrealty/video/7312345678901234567");
+  assert.equal(extractTikTokUrlFromText("vm.tiktok.com/ZMabc123/"), "https://vm.tiktok.com/ZMabc123/");
+  assert.equal(extractTikTokUrlFromText("no link here 12k"), "");
+  assert.equal(extractTikTokUrlFromText(null), "");
+  assert.equal(extractTikTokUrlFromText(42), "");
+
+  const fromParams = parseTikTokShareParams(new URLSearchParams("shared=1&url=https%3A%2F%2Fvm.tiktok.com%2FZMabc123%2F&text=1%20bedroom%20kapsoya%2012k"));
+  assert.equal(fromParams.isShared, true);
+  assert.equal(fromParams.tiktokUrl, "https://vm.tiktok.com/ZMabc123/");
+  assert.equal(fromParams.sharedText, "1 bedroom kapsoya 12k");
+
+  // TikTok often puts the link inside the text param instead of `url`.
+  const fromText = parseTikTokShareParams(new URLSearchParams("text=Check%20this%20https%3A%2F%2Fvt.tiktok.com%2Fxyz%2F%20now"));
+  assert.equal(fromText.tiktokUrl, "https://vt.tiktok.com/xyz/");
+  const fromTitle = parseTikTokShareParams({ title: "bedsitter kapsoya 6500 https://vm.tiktok.com/ZM9/" });
+  assert.equal(fromTitle.tiktokUrl, "https://vm.tiktok.com/ZM9/");
+  assert.equal(fromTitle.sharedText, "bedsitter kapsoya 6500 https://vm.tiktok.com/ZM9/");
+
+  const plain = parseTikTokShareParams(new URLSearchParams(""));
+  assert.deepEqual(plain, { isShared: false, tiktokUrl: "", sharedText: "", sharedTitle: "" });
+  const unrelated = parseTikTokShareParams("?code=ANR-ELD-001");
+  assert.equal(unrelated.isShared, false);
+});
+
+test("auto-fill patch: fills only untouched, still-empty fields and reports gaps", () => {
+  const parsed = parseTikTokCaption("1 bedroom to let along kisumu road near tamasha 15k viewing fee 500");
+  const fresh = buildCaptionAutoFillPatch(parsed, {});
+  assert.equal(fresh.title, parsed.title);
+  assert.equal(fresh.unitType, "1br");
+  assert.equal(fresh.eldoretArea, "Kisumu Road");
+  assert.equal(fresh.monthlyRentKes, 15000);
+  assert.equal(fresh.viewingFeeKes, 500);
+  assert.equal(fresh.depositKes, undefined);
+  assert.equal(fresh.description, undefined, "caption already carries the landmark in the title");
+  assert.equal(fresh.estate, "Kisumu Road");
+  assert.equal(fresh.landmark, "near Tamasha");
+  assert.deepEqual(fresh.missingFields, []);
+
+  // Fields the user already edited (or filled) are never overwritten.
+  const edited = buildCaptionAutoFillPatch(
+    parsed,
+    { title: "My own caption", monthlyRentKes: "9000", viewingFeeKes: "250" },
+    ["title", "monthlyRentKes", "unitType", "eldoretArea"]
+  );
+  assert.equal(edited.title, undefined);
+  assert.equal(edited.monthlyRentKes, undefined);
+  assert.equal(edited.viewingFeeKes, undefined, "a typed viewing fee is kept");
+  assert.equal(edited.unitType, undefined);
+  assert.equal(edited.eldoretArea, undefined);
+  assert.deepEqual(edited.missingFields, [], "user-supplied values are not 'missing'");
+
+  // Untouched-but-filled fields are kept too (manual flow first).
+  const typedRent = buildCaptionAutoFillPatch(parsed, { monthlyRentKes: 11000 });
+  assert.equal(typedRent.monthlyRentKes, undefined);
+  assert.equal(typedRent.title, parsed.title);
+
+  // Rent omitted from the caption stays missing, in plain English.
+  const noRent = buildCaptionAutoFillPatch(parseTikTokCaption("bedsitter kapsoya near kona junction"), {});
+  assert.equal(noRent.monthlyRentKes, undefined);
+  assert.deepEqual(noRent.missingFields, [CAPTION_MISSING_RENT_LABEL]);
+  assert.equal(noRent.landmark, "near Kona Junction");
+
+  // A caption longer than the title still lands its landmark in Description.
+  const longCaption = `${"x".repeat(150)} near Tamasha`;
+  const longParsed = parseTikTokCaption(`bedsitter kapsoya ${longCaption} 6k`);
+  const longPatch = buildCaptionAutoFillPatch(longParsed, {});
+  assert.ok((longPatch.title ?? "").length <= 140);
+  assert.match(longPatch.description ?? "", /near Tamasha/);
+});
+
+test("caption preview: resolves share links via oEmbed and never saves", async () => {
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.startsWith("https://vm.tiktok.com/")) {
+      return new Response(null, { status: 302, headers: { location: VIDEO_URL } });
+    }
+    if (url.startsWith("https://www.tiktok.com/oembed")) {
+      return new Response(
+        JSON.stringify({
+          author_unique_id: "ambuanestrealty",
+          author_nickname: "Ambua Nest",
+          title: "1 bedroom to let along Kisumu Road near Tamasha 15k viewing fee 500",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  const preview = await resolveTikTokCaptionPreview(
+    { tiktokUrl: "https://vm.tiktok.com/ZMabc123/", text: "bedsitter kapsoya" },
+    fakeFetch
+  );
+  assert.equal(preview.videoId, VIDEO_ID);
+  assert.equal(preview.videoUrl, VIDEO_URL);
+  assert.equal(preview.handle, "ambuanestrealty");
+  assert.equal(preview.authorName, "Ambua Nest");
+  assert.equal(preview.parsed.unitType, "1br");
+  assert.equal(preview.parsed.monthlyRentKes, 15000);
+  assert.equal(preview.parsed.viewingFeeKes, 500);
+  assert.equal(preview.parsed.estate, "Kisumu Road");
+  assert.equal(preview.parsed.landmark, "near Tamasha");
+  assert.equal(preview.oembedWarning, undefined);
+});
+
+test("caption preview: shared-text fallback and typed failures", async () => {
+  const deadOembed: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.startsWith("https://www.tiktok.com/oembed")) {
+      return new Response("nope", { status: 404 });
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  const fallback = await resolveTikTokCaptionPreview(
+    { tiktokUrl: VIDEO_URL, text: "bedsitter kapsoya near kona junction 6500 viewing 300" },
+    deadOembed
+  );
+  assert.match(fallback.oembedWarning ?? "", /shared/i);
+  assert.equal(fallback.parsed.unitType, "bedsitter");
+  assert.equal(fallback.parsed.monthlyRentKes, 6500);
+  assert.equal(fallback.parsed.viewingFeeKes, 300);
+  assert.equal(fallback.handle, "ambuanestrealty", "canonical handle survives an oEmbed outage");
+
+  await assert.rejects(
+    () => resolveTikTokCaptionPreview({}, deadOembed),
+    (error: unknown) => error instanceof TikTokCaptionPreviewError && error.code === "TIKTOK_URL_REQUIRED" && error.status === 400
+  );
+  await assert.rejects(
+    () => resolveTikTokCaptionPreview({ tiktokUrl: "https://www.tiktok.com/@ambuanestrealty" }, deadOembed),
+    (error: unknown) => error instanceof TikTokCaptionPreviewError && error.code === "TIKTOK_LINK_INVALID"
+  );
+  await assert.rejects(
+    () => resolveTikTokCaptionPreview({ tiktokUrl: VIDEO_URL }, deadOembed),
+    (error: unknown) => error instanceof TikTokCaptionPreviewError && error.code === "TIKTOK_OEMBED_FAILED" && error.status === 502
+  );
+});
+
+test("auto-filled listings still pass through the full Anti-Scam Audit Gate", () => {
+  // A caption-parsed listing is audited exactly like a manually typed one:
+  // handle check, rent bands, landmark location and the viewing fee rule.
+  const parsed = parseTikTokCaption("1 bedroom to let along kisumu road near tamasha 15k viewing fee 500");
+  const cleanAgent = agent({ operatingEstates: ["Kisumu Road"] });
+  const result = evaluateListingAudit(input({
+    agent: cleanAgent,
+    listing: listing({
+      title: parsed.title,
+      unitType: parsed.unitType ?? "1br",
+      eldoretArea: parsed.eldoretArea || "Kisumu Road",
+      monthlyRentKes: parsed.monthlyRentKes ?? 0,
+      viewingFeeKes: parsed.viewingFeeKes,
+    }),
+    oembed: { author_unique_id: "ambuanestrealty", title: parsed.caption },
+  }));
+  assert.equal(result.auditStatus, "clean", JSON.stringify(codes(result)));
+
+  // Rent omitted from the caption is caught by the gate, not waved through.
+  const noRentParsed = parseTikTokCaption("bedsitter kapsoya near kona junction");
+  const missingRent = evaluateListingAudit(input({
+    agent: agent(),
+    listing: listing({
+      title: noRentParsed.title,
+      unitType: noRentParsed.unitType ?? "bedsitter",
+      eldoretArea: noRentParsed.eldoretArea || "Kapsoya",
+      monthlyRentKes: noRentParsed.monthlyRentKes ?? undefined,
+      viewingFeeKes: noRentParsed.viewingFeeKes,
+    }),
+  }));
+  assert.ok(codes(missingRent).includes("price_missing"));
+
+  // Denylist / duplicate protections apply to auto-filled submissions too.
+  const denied = evaluateListingAudit(input({
+    agent: cleanAgent,
+    listing: listing({
+      title: parsed.title,
+      unitType: "1br",
+      eldoretArea: "Kisumu Road",
+      monthlyRentKes: 15000,
+      viewingFeeKes: 500,
+    }),
+    oembed: { author_unique_id: "cribhunterseldoret", author_nickname: "Crib Hunters Eldoret" },
+  }));
+  assert.equal(denied.auditStatus, "blocked");
+  assert.ok(codes(denied).includes("denylist_hit"));
+});
+
+test("share target manifest and preview endpoints are wired, authenticated and save-free", () => {
+  const manifest = JSON.parse(readFileSync(path.join(ROOT, "public/manifest.webmanifest"), "utf8")) as {
+    share_target?: { action?: string; method?: string; params?: Record<string, string> };
+  };
+  assert.equal(manifest.share_target?.action, "/scout?shared=1");
+  assert.equal(manifest.share_target?.method, "GET");
+  assert.deepEqual(manifest.share_target?.params, { title: "title", text: "text", url: "url" });
+
+  const scoutRoute = readFileSync(path.join(ROOT, "src/app/api/scout/parse-tiktok/route.ts"), "utf8");
+  const marketRoute = readFileSync(path.join(ROOT, "src/app/api/marketplace/parse-tiktok/route.ts"), "utf8");
+  assert.match(scoutRoute, /handleParseTikTok/);
+  assert.match(marketRoute, /handleParseTikTok/);
+
+  const handler = readFileSync(path.join(ROOT, "src/lib/marketplace/parse-tiktok-server.ts"), "utf8");
+  assert.match(handler, /requireRoles\(actor, \["admin", "scout_only"\]/, "preview requires a signed-in scout/agent");
+  assert.match(handler, /resolveMarketplaceActor/);
+  assert.match(handler, /NO_AGENT_PROFILE/);
+  assert.match(handler, /AGENT_SUSPENDED/);
+  assert.match(handler, /SCOUT_PROFILE_REQUIRED/, "scout_only isolation is preserved");
+  assert.match(handler, /resolveTikTokCaptionPreview/);
+  assert.equal(/db\.insert|insert\(propertyListings\)/.test(handler), false, "preview never saves a listing");
+
+  const preview = readFileSync(path.join(ROOT, "src/lib/marketplace/caption-preview.ts"), "utf8");
+  assert.match(preview, /fetchTikTokOEmbed/);
+  assert.match(preview, /resolveTikTokVideo/);
+  assert.match(preview, /mergeParsedCaptions/);
+});
+
+test("both listing forms keep manual paste and gain auto-fill, auto-trigger and share handling", () => {
+  assert.equal(CAPTION_AUTOFILL_BUTTON, "Auto-fill from TikTok caption");
+  assert.equal(CAPTION_AUTOFILL_BANNER, "Auto-filled from your TikTok caption — review and tap Publish");
+
+  const shared = readFileSync(path.join(ROOT, "src/components/marketplace/TikTokAutoFill.tsx"), "utf8");
+  assert.match(shared, /CAPTION_AUTOFILL_BANNER/);
+  assert.match(shared, /Monthly rent was not mentioned in the TikTok caption/);
+  assert.match(shared, /isEmptyForm/, "auto-trigger only fires for a link pasted into an empty form");
+  assert.match(shared, /markTouched/, "edited fields are protected from overwrite");
+
+  const scout = readFileSync(path.join(ROOT, "src/components/scout/ScoutPortal.tsx"), "utf8");
+  assert.match(scout, /\/api\/scout\/parse-tiktok/);
+  assert.match(scout, /parseTikTokShareParams/);
+  assert.match(scout, /setTab\("post"\)/, "a shared TikTok opens the post form");
+  assert.match(scout, /TikTokAutoFillButton/);
+  assert.match(scout, /TikTokAutoFillBanner/);
+  assert.match(scout, /CAPTION_MISSING_RENT_LABEL/, "missing rent is highlighted");
+  assert.match(scout, /TikTok video URL/, "manual TikTok field stays");
+  assert.match(scout, /\/api\/scout\/listings/, "manual submit path stays");
+
+  const agentWs = readFileSync(path.join(ROOT, "src/components/marketplace/AgentWorkspace.tsx"), "utf8");
+  assert.match(agentWs, /\/api\/marketplace\/parse-tiktok/);
+  assert.match(agentWs, /parseTikTokShareParams/);
+  assert.match(agentWs, /setTab\("new"\)/, "a shared TikTok opens the new-listing form");
+  assert.match(agentWs, /TikTokAutoFillButton/);
+  assert.match(agentWs, /TikTokAutoFillBanner/);
+  assert.match(agentWs, /Paste TikTok video link/, "manual paste source stays");
+  assert.match(agentWs, /\/api\/marketplace\/listings/, "manual publish path stays");
+
+  // Shared params survive scout sign-in (the /scout page renders the login
+  // form inline, then redirects back with the query string intact).
+  const login = readFileSync(path.join(ROOT, "src/components/scout/ScoutLoginForm.tsx"), "utf8");
+  assert.match(login, /window\.location\.search/);
+});
+
+test("edge scope: scout preview API allowed, agent preview API stays scout-isolated", async () => {
+  const { NextRequest } = await import("next/server");
+  const { middleware } = await import("../src/middleware");
+  const scoutReq = (pathname: string) => new NextRequest(`https://portal.ambuanestrealty.co.ke${pathname}`, {
+    headers: { cookie: "ambua_scout_only=1" },
+  });
+  assert.notEqual(middleware(scoutReq("/api/scout/parse-tiktok")).status, 403);
+  assert.equal(middleware(scoutReq("/api/marketplace/parse-tiktok")).status, 403);
+  assert.notEqual(middleware(scoutReq("/scout?shared=1&url=https://vm.tiktok.com/ZMabc/")).status, 403);
+});
+

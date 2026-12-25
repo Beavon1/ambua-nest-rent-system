@@ -16,7 +16,7 @@ icons/*.png              → /icons/
 Then:
 
 1. Add `<link rel="manifest" href="/manifest.webmanifest">` to `index.html` and a
-   banner linking to `/houses` (e.g. "🎥 Watch Eldoret houses"), and append
+   banner linking to `/houses` (e.g. "🎥 Watch houses in Eldoret"), and append
    `https://www.ambuanestrealty.co.ke/houses` to `sitemap.xml`.
 2. GitHub Pages serves `houses/index.html` at both `/houses` and `/houses/`.
 3. Nothing else is required — CORS for `https://www.ambuanestrealty.co.ke` is
@@ -34,7 +34,10 @@ The portal serves an identical React version at
 The site repo already contains the `/houses` bundle (commit `c13a67c`). The
 `ambuanestrealty-site.patch` in this folder is the incremental update on top of
 that commit: the TikTok video embeds, TikTok profile and "Open on TikTok" links,
-and `?agent=` deep links in `houses/index.html`.
+and `?agent=` deep links in `houses/index.html`. The same patch also carries the
+Ambua Nest Realty branding fixes and the resilient House Request modal (explicit
+portal API base, "Failed to fetch" → Retry + WhatsApp fallback). It replaces the
+previous version of this patch; apply only this one to commit `c13a67c`.
 
 ```bash
 git clone https://github.com/Beavon1/ambuanestrealty-site && cd ambuanestrealty-site

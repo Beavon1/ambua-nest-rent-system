@@ -20,6 +20,8 @@ import { listingPatchSchema } from "../src/lib/marketplace/listing-input";
 import type { ActorContext } from "../src/lib/rbac";
 import { canManageListing } from "../src/lib/marketplace/policy";
 import { adminMarketplaceAgentDto, marketplaceAgentDto } from "../src/lib/marketplace/dto";
+import { normalizeKenyanPhone } from "../src/lib/phone";
+import { readdirSync, statSync } from "node:fs";
 
 const ROOT = path.resolve(__dirname, "..");
 const VIDEO_ID = "7312345678901234567";
@@ -360,4 +362,76 @@ test("route integration keeps audit, phone history and admin-only trust controls
   assert.match(admin, /requireMarketplaceAdmin/);
   assert.match(admin, /grant_trusted_bypass/);
   assert.match(moderation, /AUDIT_BLOCKED/);
+});
+
+test("phone normalization accepts +254, 254, 07xx and 7xx forms and rejects junk", () => {
+  for (const raw of ["+254 712 345 678", "254712345678", "0712 345 678", "0712-345-678", "712345678", "+254-712-345-678"]) {
+    assert.equal(normalizeKenyanPhone(raw), "254712345678", raw);
+  }
+  for (const raw of ["", "12345", "+1 415 555 0100", "0812345678x"]) {
+    assert.equal(normalizeKenyanPhone(raw), "", raw);
+  }
+});
+
+test("scout registration returns a field-specific error code for each invalid input", () => {
+  const base = { fullName: "Jane", callPhone: "0712345678", tiktokHandle: "jane.eldoret", estates: ["Langas"], termsAccepted: true };
+  const badPhone = parseScoutRegistration({ ...base, callPhone: "12345" }, NOW);
+  assert.equal(badPhone.success, false);
+  if (!badPhone.success) assert.equal(badPhone.code, "PHONE_INVALID");
+  const badWa = parseScoutRegistration({ ...base, whatsappNumber: "999" }, NOW);
+  assert.equal(badWa.success, false);
+  if (!badWa.success) assert.equal(badWa.code, "WHATSAPP_INVALID");
+  const badHandle = parseScoutRegistration({ ...base, tiktokHandle: "x" }, NOW);
+  assert.equal(badHandle.success, false);
+  if (!badHandle.success) assert.equal(badHandle.code, "TIKTOK_HANDLE_INVALID");
+  const noTerms = parseScoutRegistration({ ...base, termsAccepted: false }, NOW);
+  assert.equal(noTerms.success, false);
+  if (!noTerms.success) assert.equal(noTerms.code, "SCOUT_TERMS_REQUIRED");
+});
+
+test("scout registration and agent/profile validation return 422 for invalid values, 400 for malformed JSON", () => {
+  const register = readFileSync(path.join(ROOT, "src/app/api/scout/register/route.ts"), "utf8");
+  assert.match(register, /INVALID_JSON[\s\S]*status: 400/);
+  assert.match(register, /parsed\.error[\s\S]*status: 422/);
+  assert.match(register, /SCOUT_ALREADY_REGISTERED[\s\S]*status: 409/);
+  const agents = readFileSync(path.join(ROOT, "src/app/api/marketplace/agents/route.ts"), "utf8");
+  assert.match(agents, /Enter a valid|valid Kenyan number[\s\S]*status: 422/);
+  assert.match(agents, /already registered to another agent[\s\S]*status: 409/);
+  const profile = readFileSync(path.join(ROOT, "src/app/api/scout/profile/route.ts"), "utf8");
+  assert.match(profile, /PHONE_INVALID[\s\S]*status: 422/);
+});
+
+test("www static house-request bundle stays in sync with the patch and never sends raw requests blind", () => {
+  const html = readFileSync(path.join(ROOT, "www-site/houses/index.html"), "utf8");
+  const patch = readFileSync(path.join(ROOT, "www-site/ambuanestrealty-site.patch"), "utf8");
+  // The patch's post-image for houses/index.html must equal the bundled file.
+  const post = patch.split("diff --git a/houses/index.html")[1] ?? "";
+  const added = post.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++")).map((line) => line.slice(1));
+  for (const line of ["  <title>Ambua Nest Realty — Houses to rent, video walkthroughs from verified agents</title>", "function requestFallbackHtml(err, waHref, waLabel) {"]) {
+    assert.ok(html.includes(line), `bundle missing: ${line}`);
+    assert.ok(added.some((a) => a.includes(line.trim())), `patch missing: ${line.trim()}`);
+  }
+  assert.match(html, /API \+ '\/api\/public\/house-requests'/);
+  assert.match(html, /isNetworkError/);
+  assert.match(html, /data-retry/);
+  assert.equal(/Eldoret House Finder/i.test(html), false);
+});
+
+test("trading-name guard: no legacy 'Eldoret House Finder' defaults outside migration/bootstrap cleanup", () => {
+  const offenders: string[] = [];
+  const allowed = new Set(["src/db/bootstrap.ts", "drizzle/0000_baseline_schema.sql", "drizzle/0018_platform_billing_security.sql", "drizzle/meta/0000_snapshot.json", "sql/002_phase2_upgrades.sql", "docs/platform-billing.md"]);
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      if (["node_modules", ".git", ".next"].includes(entry)) continue;
+      const full = path.join(dir, entry);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (/\.(tsx?|html|md|patch|json|sql)$/.test(entry)) {
+        const rel = path.relative(ROOT, full);
+        if (allowed.has(rel) || rel.endsWith("test-scout-portal.ts")) continue;
+        if (/eldoret house finder/i.test(readFileSync(full, "utf8"))) offenders.push(rel);
+      }
+    }
+  };
+  walk(ROOT);
+  assert.deepEqual(offenders, []);
 });

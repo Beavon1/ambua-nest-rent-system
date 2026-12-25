@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
-  <title>Eldoret Houses — Video walkthroughs from verified agents | Ambua Nest Realty</title>
+  <title>Ambua Nest Realty — Houses to rent, video walkthroughs from verified agents</title>
   <meta name="description" content="Bedsitters, 1-bedroom, 2-bedroom and shops to rent in Eldoret — Pioneer, Langas, Kapsoya, Elgon View, West Indies and more. Watch the video, call or WhatsApp the verified agent." />
   <link rel="canonical" href="https://www.ambuanestrealty.co.ke/houses" />
   <link rel="manifest" href="/manifest.webmanifest" />
@@ -12,13 +12,13 @@
   <meta name="theme-color" content="#000000" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="Eldoret Houses" />
-  <meta property="og:title" content="Eldoret Houses — Ambua Nest Realty" />
+  <meta name="apple-mobile-web-app-title" content="Ambua Nest Realty" />
+  <meta property="og:title" content="Ambua Nest Realty — Houses" />
   <meta property="og:description" content="Watch verified video walkthroughs of houses to rent in Eldoret and WhatsApp the agent directly." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://www.ambuanestrealty.co.ke/houses" />
   <script type="application/ld+json">
-  {"@context":"https://schema.org","@type":"WebApplication","name":"Eldoret Houses — Ambua Nest Realty","url":"https://www.ambuanestrealty.co.ke/houses","applicationCategory":"RealEstateApplication","operatingSystem":"Android, iOS, Web","provider":{"@type":"RealEstateAgent","name":"Ambua Nest Realty","telephone":"+254722712935","areaServed":"Eldoret"}}
+  {"@context":"https://schema.org","@type":"WebApplication","name":"Ambua Nest Realty — Houses","url":"https://www.ambuanestrealty.co.ke/houses","applicationCategory":"RealEstateApplication","operatingSystem":"Android, iOS, Web","provider":{"@type":"RealEstateAgent","name":"Ambua Nest Realty","areaServed":"Eldoret"}}
   </script>
   <style>
     :root { --forest:#0f3d2e; --green:#34d399; --wa:#25D366; }
@@ -94,7 +94,7 @@
     <header class="top">
       <div class="brand">
         <small>Ambua Nest Realty</small>
-        <h1>Eldoret Houses</h1>
+        <h1>Ambua Nest Realty · Houses</h1>
         <p id="count">Verified video walkthroughs</p>
       </div>
       <div style="display:flex;gap:8px">
@@ -292,9 +292,25 @@
       document.getElementById('applyFilters').addEventListener('click', function () { var c = parseInt(document.getElementById('customRent').value, 10); if (c > 0) state.maxRent = c; closeSheet(); load(0); });
     });
 
+    /* House-request network errors (offline, CORS, portal down) surface as an
+       opaque "Failed to fetch" TypeError in the browser. Translate them into an
+       actionable message with a retry + WhatsApp fallback instead of a dead end. */
+    function isNetworkError(err) {
+      return err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(String((err && err.message) || ''));
+    }
+    function networkMessage() {
+      return 'Could not reach the Ambua Nest Realty portal. Check your connection and tap Retry, or message us on WhatsApp instead.';
+    }
     function post(body) {
       return fetch(API + '/api/public/house-requests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not send'); return d; }); });
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var e = new Error(d.error || 'Could not send'); e.code = d.code || ''; e.status = r.status; throw e; } return d; }); })
+        .catch(function (err) { if (isNetworkError(err)) { var e2 = new Error(networkMessage()); e2.code = 'NETWORK_ERROR'; e2.network = true; throw e2; } throw err; });
+    }
+    function requestFallbackHtml(err, waHref, waLabel) {
+      var msg = esc(err && err.message ? err.message : 'Could not send. Please try again.');
+      var retry = '<button type="button" class="primary" data-retry style="margin-top:8px">↻ Retry</button>';
+      var wa = waHref ? '<a class="wa-btn" style="margin-top:8px" href="' + esc(waHref) + '" target="_blank" rel="noopener noreferrer">💬 ' + esc(waLabel || 'Continue on WhatsApp') + '</a>' : '';
+      return '<p class="err" role="alert">' + msg + '</p>' + retry + wa;
     }
 
     function openInquiry(l) {
@@ -307,9 +323,23 @@
         '<form id="inq"><input name="clientName" placeholder="Your name (optional)" maxlength="120"><input name="clientPhone" placeholder="Your phone e.g. 0712 345 678" inputmode="tel" required maxlength="20"><input class="honey" name="website" tabindex="-1" autocomplete="off"><p class="err" id="inqErr"></p><button class="primary" type="submit">Request a call back</button></form>');
       document.getElementById('inq').addEventListener('submit', function (e) {
         e.preventDefault(); var f = e.target; var btn = f.querySelector('button'); btn.disabled = true; btn.textContent = 'Sending…';
-        post({ clientName: f.clientName.value, clientPhone: f.clientPhone.value, listingCode: l.listingCode, unitType: l.unitType, preferredAreas: [l.eldoretArea], maxBudgetKes: l.monthlyRentKes, notes: pre, website: f.website.value })
-          .then(function (d) { f.outerHTML = '<p class="ok">' + esc(d.message || 'Sent. The agent will confirm on WhatsApp.') + '</p>'; })
-          .catch(function (err) { document.getElementById('inqErr').textContent = err.message; btn.disabled = false; btn.textContent = 'Request a call back'; });
+        var payload = { clientName: f.clientName.value, clientPhone: f.clientPhone.value, listingCode: l.listingCode, unitType: l.unitType, preferredAreas: [l.eldoretArea], maxBudgetKes: l.monthlyRentKes, notes: pre, website: f.website.value };
+        var waHref = wa(l.agent.whatsappPhone || l.agent.phone, pre);
+        function send() {
+          btn.disabled = true; btn.textContent = 'Sending…';
+          post(payload)
+            .then(function (d) { f.outerHTML = '<p class="ok">' + esc(d.message || 'Sent. The agent will confirm on WhatsApp.') + '</p>'; })
+            .catch(function (err) {
+              var box = document.getElementById('inqErr');
+              if (box) {
+                box.outerHTML = '<div id="inqErr">' + requestFallbackHtml(err, waHref, 'Ask on WhatsApp now') + '</div>';
+                var retry = box.parentElement.querySelector('[data-retry]');
+                if (retry) retry.addEventListener('click', send);
+              }
+              btn.disabled = false; btn.textContent = 'Request a call back';
+            });
+        }
+        send();
       });
     }
 
@@ -329,9 +359,24 @@
       });
       document.getElementById('req').addEventListener('submit', function (e) {
         e.preventDefault(); var f = e.target; var btn = f.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Sending…';
-        post({ clientName: f.clientName.value, clientPhone: f.clientPhone.value, unitType: sel.type, preferredAreas: sel.areas, maxBudgetKes: parseInt(f.maxBudgetKes.value, 10) || 0, notes: f.notes.value, website: f.website.value })
-          .then(function (d) { f.outerHTML = '<p class="ok">' + esc(d.message || 'Request received.') + '</p>'; })
-          .catch(function (err) { document.getElementById('reqErr').textContent = err.message; btn.disabled = false; btn.textContent = 'Send request to verified agents'; });
+        var payload = { clientName: f.clientName.value, clientPhone: f.clientPhone.value, unitType: sel.type, preferredAreas: sel.areas, maxBudgetKes: parseInt(f.maxBudgetKes.value, 10) || 0, notes: f.notes.value, website: f.website.value };
+        var waText = 'Hi Ambua Nest Realty, I would like to post a house request.' + (sel.type ? ' Looking for: ' + (ALL_TYPES[sel.type] || sel.type) + '.' : '') + (sel.areas.length ? ' Areas: ' + sel.areas.join(', ') + '.' : '') + (payload.maxBudgetKes ? ' Budget: KES ' + payload.maxBudgetKes.toLocaleString('en-KE') + '/month.' : '') + (payload.notes ? ' ' + payload.notes : '');
+        var waHref = 'https://wa.me/254722712935?text=' + encodeURIComponent(waText);
+        function send() {
+          btn.disabled = true; btn.textContent = 'Sending…';
+          post(payload)
+            .then(function (d) { f.outerHTML = '<p class="ok">' + esc(d.message || 'Request received.') + '</p>'; })
+            .catch(function (err) {
+              var box = document.getElementById('reqErr');
+              if (box) {
+                box.outerHTML = '<div id="reqErr">' + requestFallbackHtml(err, waHref, 'Continue on WhatsApp') + '</div>';
+                var retry = box.parentElement.querySelector('[data-retry]');
+                if (retry) retry.addEventListener('click', send);
+              }
+              btn.disabled = false; btn.textContent = 'Send request to verified agents';
+            });
+        }
+        send();
       });
     }
 

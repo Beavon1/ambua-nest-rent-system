@@ -295,6 +295,60 @@ test("edge scope allows Scout/public routes and denies management pages and APIs
   assert.notEqual(middleware(request("/api/scout/profile")).status, 403);
 });
 
+test("edge CORS: public house-request APIs honour the marketplace allowlist, other APIs stay strict", async () => {
+  const { NextRequest } = await import("next/server");
+  const { middleware } = await import("../src/middleware");
+  const call = (pathname: string, method: string, origin: string) =>
+    middleware(
+      new NextRequest(`https://portal.ambuanestrealty.co.ke${pathname}`, {
+        method,
+        headers: { origin },
+      })
+    );
+
+  // "Post a House Request" from the apex domain: the route-level public CORS
+  // always allowed this origin, but the edge rejected it with a bare 403
+  // before the route ever ran, so the browser reported only a CORS failure.
+  const apexPreflight = call("/api/public/house-requests", "OPTIONS", "https://ambuanestrealty.co.ke");
+  assert.equal(apexPreflight.status, 204);
+  assert.equal(apexPreflight.headers.get("access-control-allow-origin"), "https://ambuanestrealty.co.ke");
+  assert.match(apexPreflight.headers.get("access-control-allow-methods") ?? "", /POST/);
+
+  const wwwPreflight = call("/api/public/house-requests", "OPTIONS", "https://www.ambuanestrealty.co.ke");
+  assert.equal(wwwPreflight.status, 204);
+  assert.equal(wwwPreflight.headers.get("access-control-allow-origin"), "https://www.ambuanestrealty.co.ke");
+
+  // Actual (non-preflight) public POSTs pass the edge and carry ACAO so the
+  // browser can read the JSON response (including rate-limit errors).
+  const apexPost = call("/api/public/house-requests", "POST", "https://ambuanestrealty.co.ke");
+  assert.notEqual(apexPost.status, 403);
+  assert.equal(apexPost.headers.get("access-control-allow-origin"), "https://ambuanestrealty.co.ke");
+
+  // Unknown origins are still refused, without an ACAO header to read.
+  const evilPreflight = call("/api/public/house-requests", "OPTIONS", "https://evil.example.com");
+  assert.equal(evilPreflight.status, 403);
+  assert.equal(evilPreflight.headers.get("access-control-allow-origin"), null);
+
+  // The wider public list must never widen workspace/billing APIs.
+  const billingPost = call("/api/payments/stk-push", "POST", "https://ambuanestrealty.co.ke");
+  assert.equal(billingPost.status, 403);
+  assert.equal(billingPost.headers.get("access-control-allow-origin"), null);
+  const listingsPreflight = call("/api/marketplace/listings", "OPTIONS", "https://portal.ambuanestrealty.co.ke");
+  assert.equal(listingsPreflight.status, 204);
+
+  // Deployment-configured extra public origins work at the edge too.
+  const previous = process.env.PUBLIC_API_EXTRA_ORIGINS;
+  process.env.PUBLIC_API_EXTRA_ORIGINS = "https://houses.example.co.ke";
+  try {
+    const extraPreflight = call("/api/public/listings", "OPTIONS", "https://houses.example.co.ke");
+    assert.equal(extraPreflight.status, 204);
+    assert.equal(extraPreflight.headers.get("access-control-allow-origin"), "https://houses.example.co.ke");
+  } finally {
+    if (previous === undefined) delete process.env.PUBLIC_API_EXTRA_ORIGINS;
+    else process.env.PUBLIC_API_EXTRA_ORIGINS = previous;
+  }
+});
+
 test("route integration keeps audit, phone history and admin-only trust controls wired", () => {
   const create = readFileSync(path.join(ROOT, "src/app/api/marketplace/listings/route.ts"), "utf8");
   const edit = readFileSync(path.join(ROOT, "src/app/api/marketplace/listings/[id]/route.ts"), "utf8");

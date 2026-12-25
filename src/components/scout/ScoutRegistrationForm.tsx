@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { useRouter } from "next/navigation";
 import { BadgeCheck, ShieldCheck } from "lucide-react";
 import { api, card, errorText, field, Field, primaryButton } from "@/components/ui-kit";
 import { ELDORET_AREAS } from "@/lib/marketplace/constants";
@@ -11,6 +12,7 @@ interface RegistrationResult {
 }
 
 export function ScoutRegistrationForm() {
+  const router = useRouter();
   const [fullName, setFullName] = useState("");
   const [callPhone, setCallPhone] = useState("");
   const [whatsappPhone, setWhatsappPhone] = useState("");
@@ -59,7 +61,7 @@ export function ScoutRegistrationForm() {
         <p className="text-sm text-slate-600">Save this one-time sign-in code. It is not stored in plain text and will not be shown again.</p>
         <code className="block select-all break-all rounded-xl bg-slate-900 p-4 text-center text-lg font-bold text-white">{result.accessCode}</code>
         <p className="text-xs text-slate-500">{result.agent.fullName} · {result.agent.verificationStatus}. Ambua Nest Realty must verify your profile before ordinary listings can go live.</p>
-        <button type="button" className={primaryButton} onClick={() => { window.location.href = "/scout"; }}>Open Scout Portal</button>
+        <button type="button" className={primaryButton} onClick={() => router.push("/scout")}>Open Scout Portal</button>
       </section>
     );
   }
@@ -68,7 +70,7 @@ export function ScoutRegistrationForm() {
     <form onSubmit={submit} className={`${card} space-y-4`}>
       <div className="flex items-start gap-3">
         <ShieldCheck className="mt-0.5 h-6 w-6 shrink-0 text-forest" />
-        <div><h2 className="text-lg font-extrabold text-slate-900">Become an Ambua Nest scout</h2><p className="mt-1 text-xs text-slate-500">Register your identity and TikTok page for an Anti-Scam Audit review.</p></div>
+        <div><h2 className="text-lg font-extrabold text-slate-900">Become an Ambua Nest Realty scout</h2><p className="mt-1 text-xs text-slate-500">Register your identity and TikTok page for an Anti-Scam Audit review.</p></div>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Full name"><input className={field} required minLength={2} maxLength={120} value={fullName} onChange={(e) => setFullName(e.target.value)} autoComplete="name" /></Field>

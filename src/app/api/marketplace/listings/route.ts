@@ -9,6 +9,7 @@ import { writeAuditLog } from "@/lib/audit";
 import { canonicalArea } from "@/lib/marketplace/constants";
 import { decidePublish, validateUnitType } from "@/lib/marketplace/policy";
 import { listingInputSchema, verifyMediaUrl } from "@/lib/marketplace/listing-input";
+import { planListingMedia } from "@/lib/marketplace/listing-media";
 import { isUniqueViolation, newId, nextListingCode, resolveMarketplaceActor } from "@/lib/marketplace/server";
 
 export const dynamic = "force-dynamic";
@@ -61,8 +62,15 @@ export async function POST(request: NextRequest) {
     const area = canonicalArea(data.eldoretArea);
     if (!area) return Response.json({ error: "Pick a supported Eldoret estate." }, { status: 400 });
 
+    // One walkthrough per listing: an R2 upload OR a TikTok link (resolved here, never trusted from the client).
+    const media = await planListingMedia(
+      { videoUrl: "", tiktokVideoId: null, tiktokVideoUrl: null },
+      { videoUrl: data.videoUrl ?? "", tiktokVideoUrl: data.tiktokVideoUrl ?? "" }
+    );
+    if (!media.ok) return Response.json({ error: media.error, code: media.code }, { status: 400 });
+
     const mediaErrors = await Promise.all([
-      verifyMediaUrl(data.videoUrl, "video"),
+      verifyMediaUrl(media.patch.videoUrl, "video"),
       verifyMediaUrl(data.thumbnailUrl, "image"),
       ...data.photoUrls.map((url) => verifyMediaUrl(url, "image")),
     ]);
@@ -78,7 +86,9 @@ export async function POST(request: NextRequest) {
       eldoretArea: area,
       monthlyRentKes: data.monthlyRentKes,
       depositKes: data.depositKes,
-      videoUrl: data.videoUrl,
+      videoUrl: media.patch.videoUrl,
+      tiktokVideoId: media.patch.tiktokVideoId,
+      tiktokVideoUrl: media.patch.tiktokVideoUrl,
       thumbnailUrl: data.thumbnailUrl,
       photoUrls: data.photoUrls,
       amenities: data.amenities.map((item) => sanitizePlainLine(item, 40)).filter(Boolean),

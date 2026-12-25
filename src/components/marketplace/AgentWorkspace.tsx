@@ -11,9 +11,10 @@
  *  3. Manage own listings: mark taken / available, re-confirm, archive.
  */
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { BadgeCheck, CheckCircle2, Clock3, ShieldAlert, Upload, Video } from "lucide-react";
+import { AtSign, BadgeCheck, CheckCircle2, Clock3, Link2, ShieldAlert, Upload, Video } from "lucide-react";
 import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
 import { ELDORET_AREAS, UNIT_TYPE_LABELS, UNIT_TYPES, type UnitType } from "@/lib/marketplace/constants";
+import { normalizeTikTokHandle, parseTikTokVideoLink, tiktokProfileUrl } from "@/lib/marketplace/tiktok";
 import type { MarketplaceAgentRow, PropertyListingRow } from "@/db/schema";
 
 interface AgentResponse {
@@ -130,7 +131,9 @@ function AgentProfileForm({ agent, onSaved }: { agent: MarketplaceAgentRow | nul
   const [whatsappPhone, setWhatsappPhone] = useState(agent?.whatsappPhone ? `+${agent.whatsappPhone}` : "");
   const [idOrBrsRef, setIdOrBrsRef] = useState(agent?.idOrBrsRef ?? "");
   const [areas, setAreas] = useState<string[]>(agent?.eldoretAreas ?? []);
+  const [tiktok, setTiktok] = useState(agent?.tiktokHandle ? `@${agent.tiktokHandle}` : "");
   const [busy, setBusy] = useState(false);
+  const tiktokUnlocked = agent?.verificationStatus === "verified";
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
@@ -142,7 +145,8 @@ function AgentProfileForm({ agent, onSaved }: { agent: MarketplaceAgentRow | nul
     try {
       const result = await api<{ agent: MarketplaceAgentRow; reverify?: boolean }>("/api/marketplace/agents", {
         method: "POST",
-        body: JSON.stringify({ fullName, agencyName, phone, whatsappPhone, idOrBrsRef, eldoretAreas: areas }),
+        // TikTok is only sent once verified; the server enforces the same rule.
+        body: JSON.stringify({ fullName, agencyName, phone, whatsappPhone, idOrBrsRef, eldoretAreas: areas, ...(tiktokUnlocked ? { tiktokHandle: tiktok } : {}) }),
       });
       setMessage(result.agent.verificationStatus === "verified" ? "Profile saved — you are verified." : "Profile saved. Ambua Nest Realty will verify you shortly.");
       onSaved();
@@ -166,6 +170,30 @@ function AgentProfileForm({ agent, onSaved }: { agent: MarketplaceAgentRow | nul
           <input className={field} value={idOrBrsRef} onChange={(e) => setIdOrBrsRef(e.target.value)} placeholder="ID 12345678 or BN-XXXXXXX" required minLength={3} maxLength={60} />
         </Field>
       </div>
+      {agent ? (
+        <div className="rounded-xl border border-hairline-strong p-3">
+          <Field label="TikTok username">
+            <input
+              className={field}
+              value={tiktok}
+              onChange={(e) => setTiktok(e.target.value)}
+              placeholder="@ambuanestrealty"
+              maxLength={120}
+              disabled={!tiktokUnlocked}
+            />
+          </Field>
+          <p className="mt-2 text-[11px] text-slate-500">
+            {tiktokUnlocked
+              ? "Connect your TikTok so tenants can follow you. Your profile button appears on every listing and your walkthroughs can be posted straight from TikTok."
+              : "TikTok connects once Ambua Nest Realty verifies your profile."}
+          </p>
+          {tiktokUnlocked && normalizeTikTokHandle(tiktok) ? (
+            <a href={tiktokProfileUrl(normalizeTikTokHandle(tiktok))} target="_blank" rel="noopener noreferrer" className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-forest">
+              <AtSign className="h-3 w-3" /> Preview {tiktokProfileUrl(normalizeTikTokHandle(tiktok)).replace("https://www.tiktok.com/", "")}
+            </a>
+          ) : null}
+        </div>
+      ) : null}
       <div>
         <p className="mb-1 text-xs font-semibold text-slate-600">Eldoret estates you operate in</p>
         <div className="flex flex-wrap gap-2">
@@ -219,6 +247,8 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
   const [deposit, setDeposit] = useState("");
   const [amenities, setAmenities] = useState<string[]>([]);
   const [videoUrl, setVideoUrl] = useState("");
+  const [source, setSource] = useState<"upload" | "tiktok">("upload");
+  const [tiktokUrl, setTiktokUrl] = useState("");
   const [thumbnailUrl, setThumbnailUrl] = useState("");
   const [videoPct, setVideoPct] = useState<number | null>(null);
   const [thumbPct, setThumbPct] = useState<number | null>(null);
@@ -254,7 +284,18 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
     try {
       const created = await api<{ listing: PropertyListingRow; published: boolean; message: string }>("/api/marketplace/listings", {
         method: "POST",
-        body: JSON.stringify({ title, description, unitType, eldoretArea: area, monthlyRentKes: Number(rent), depositKes: Number(deposit) || 0, videoUrl, thumbnailUrl, amenities }),
+        // One walkthrough per listing: the R2 upload OR the pasted TikTok link (the server parses the link).
+        body: JSON.stringify({
+          title,
+          description,
+          unitType,
+          eldoretArea: area,
+          monthlyRentKes: Number(rent),
+          depositKes: Number(deposit) || 0,
+          ...(source === "tiktok" ? { videoUrl: "", tiktokVideoUrl: tiktokUrl.trim() } : { videoUrl, tiktokVideoUrl: "" }),
+          thumbnailUrl,
+          amenities,
+        }),
       });
       setResult(created.message);
       setTimeout(onCreated, 1200);
@@ -265,21 +306,31 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
     }
   };
 
-  const canSubmit = Boolean(videoUrl && title.length >= 4 && Number(rent) >= 1000);
+  const hasWalkthrough = source === "tiktok" ? tiktokUrl.trim().length > 0 : Boolean(videoUrl);
+  const canSubmit = Boolean(hasWalkthrough && title.length >= 4 && Number(rent) >= 1000);
 
   return (
     <form onSubmit={submit} className={`${card} space-y-3`}>
       <h2 className="text-base font-extrabold text-slate-900">New video listing</h2>
       <p className="text-xs text-slate-500">Film a 30–90 second vertical walkthrough on your phone: gate → compound → door → every room → water point. Single rooms are not accepted.</p>
 
+      <div className="flex gap-2">
+        <TabButton active={source === "upload"} onClick={() => setSource("upload")}>Upload video</TabButton>
+        <TabButton active={source === "tiktok"} onClick={() => setSource("tiktok")}>Paste TikTok video link</TabButton>
+      </div>
+
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className={`${card} flex cursor-pointer flex-col items-center justify-center gap-2 border-dashed p-6 text-center hover:bg-group`}>
-          <Video className="h-7 w-7 text-forest" />
-          <span className="text-sm font-bold text-slate-800">{videoUrl ? "Video uploaded ✓" : "Upload walkthrough video"}</span>
-          <span className="text-[11px] text-slate-500">MP4 / WebM / MOV · up to 200 MB</span>
-          {videoPct !== null && videoPct < 100 ? <Progress pct={videoPct} /> : null}
-          <input type="file" accept="video/mp4,video/webm,video/quicktime" className="hidden" onChange={(e) => void handleFile(e.target.files?.[0], "video")} />
-        </label>
+        {source === "upload" ? (
+          <label className={`${card} flex cursor-pointer flex-col items-center justify-center gap-2 border-dashed p-6 text-center hover:bg-group`}>
+            <Video className="h-7 w-7 text-forest" />
+            <span className="text-sm font-bold text-slate-800">{videoUrl ? "Video uploaded ✓" : "Upload walkthrough video"}</span>
+            <span className="text-[11px] text-slate-500">MP4 / WebM / MOV · up to 200 MB</span>
+            {videoPct !== null && videoPct < 100 ? <Progress pct={videoPct} /> : null}
+            <input type="file" accept="video/mp4,video/webm,video/quicktime" className="hidden" onChange={(e) => void handleFile(e.target.files?.[0], "video")} />
+          </label>
+        ) : (
+          <TikTokLinkField value={tiktokUrl} onChange={setTiktokUrl} />
+        )}
         <label className={`${card} flex cursor-pointer flex-col items-center justify-center gap-2 border-dashed p-6 text-center hover:bg-group`}>
           <Upload className="h-7 w-7 text-forest" />
           <span className="text-sm font-bold text-slate-800">{thumbnailUrl ? "Cover photo uploaded ✓" : "Cover photo (optional)"}</span>
@@ -288,7 +339,7 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
           <input type="file" accept="image/jpeg,image/webp" className="hidden" onChange={(e) => void handleFile(e.target.files?.[0], "image")} />
         </label>
       </div>
-      {storage && !storage.configured ? (
+      {source === "upload" && storage && !storage.configured ? (
         <div className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900">
           <p className="font-bold">Media storage is not configured on this server yet.</p>
           <p>Until R2 is set up you can paste a direct https video link below.</p>
@@ -329,6 +380,30 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
       {result ? <p className="flex items-center gap-2 text-sm font-semibold text-emerald-700"><CheckCircle2 className="h-4 w-4" /> {result}</p> : null}
       <button type="submit" disabled={busy || !canSubmit} className={primaryButton}>{busy ? "Publishing…" : "Publish listing"}</button>
     </form>
+  );
+}
+
+/** Paste-a-link alternative to the R2 upload. Format is checked live; the server re-validates and resolves share links. */
+function TikTokLinkField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const parsed = value.trim() ? parseTikTokVideoLink(value) : null;
+  return (
+    <div className={`${card} flex flex-col gap-2 p-4`}>
+      <span className="flex items-center gap-2 text-sm font-bold text-slate-800"><Link2 className="h-4 w-4 text-forest" /> TikTok video link</span>
+      <input
+        className={field}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="https://www.tiktok.com/@you/video/7312345678901234567"
+        inputMode="url"
+        autoCapitalize="none"
+        spellCheck={false}
+      />
+      <span className="text-[11px] text-slate-500">
+        Post the walkthrough on TikTok, tap Share → Copy link and paste it here. Short links (vm.tiktok.com) work too. The video plays in the feed through TikTok&apos;s player.
+      </span>
+      {parsed?.kind === "invalid" ? <span className="text-[11px] font-semibold text-rose-600">{parsed.error}</span> : null}
+      {parsed && parsed.kind !== "invalid" ? <span className="text-[11px] font-semibold text-emerald-700">✓ TikTok link recognised. It is checked again when you publish.</span> : null}
+    </div>
   );
 }
 
@@ -379,6 +454,10 @@ function MyListings({ listings, onChanged, hasAgent, onCreate }: { listings: Pro
               <img src={listing.thumbnailUrl} alt="" className="h-full w-full object-cover" />
             ) : listing.videoUrl ? (
               <video src={listing.videoUrl} muted playsInline preload="metadata" className="h-full w-full object-cover" />
+            ) : listing.tiktokVideoId ? (
+              <div className="flex h-full w-full items-center justify-center gap-1 bg-[#fe2c55] text-xs font-extrabold text-white">
+                <AtSign className="h-4 w-4" /> TikTok
+              </div>
             ) : null}
           </div>
           <div className="min-w-0 flex-1">
@@ -402,6 +481,9 @@ function MyListings({ listings, onChanged, hasAgent, onCreate }: { listings: Pro
               <button type="button" disabled={busyId === listing.id} onClick={() => void act(listing.id, "confirm")} className={quietButton}>Still available ✓</button>
               {listing.moderationStatus !== "archived" ? (
                 <button type="button" disabled={busyId === listing.id} onClick={() => { if (confirm(`Archive ${listing.listingCode}?`)) void act(listing.id, "archive"); }} className={`${quietButton} text-rose-700`}>Archive</button>
+              ) : null}
+              {listing.tiktokVideoUrl ? (
+                <a href={listing.tiktokVideoUrl} target="_blank" rel="noopener noreferrer" className={quietButton}>Open on TikTok ↗</a>
               ) : null}
               {listing.moderationStatus === "live" ? (
                 <a href={`/houses?code=${listing.listingCode}`} target="_blank" rel="noopener noreferrer" className={quietButton}>View on feed ↗</a>

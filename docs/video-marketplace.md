@@ -9,7 +9,7 @@ Phase 1 + Phase 2 of the CribHunter-style marketplace for Ambua Nest Realty.
 | Verification & moderation queue | `https://portal.ambuanestrealty.co.ke/marketplace/admin` | Platform owner only (Beavon Atambo / Ambua Nest Realty) |
 | WhatsApp auto-matcher webhook | `https://portal.ambuanestrealty.co.ke/api/webhooks/whatsapp` | Meta Cloud API |
 
-## Data model (migration `drizzle/0020_video_marketplace.sql`)
+## Data model (migrations `drizzle/0020_video_marketplace.sql` and `drizzle/0021_tiktok_integration.sql`)
 
 * `marketplace_agents` — `id, agency_id, user_id, full_name, agency_name, phone (254…), whatsapp_phone, id_or_brs_ref, eldoret_areas text[], verification_status (pending|verified|suspended), verified_by, verified_at, created_at`.
   Unique on `phone` and on `(agency_id, user_id)` — one profile per portal login.
@@ -18,6 +18,14 @@ Phase 1 + Phase 2 of the CribHunter-style marketplace for Ambua Nest Realty.
 * `whatsapp_inbound_log` — `message_id` primary key = replay protection; stores `parsed_intent`, `matched_listing_ids`, `reply_status`, `replied_at`.
 
 Beavon Atambo (`Ambua Nest Realty`, `+254 722 712 935`) is seeded as `ambua-nest-primary-agent`, **verified**, bound to the platform-owner workspace. The seed is replayable (`ON CONFLICT DO UPDATE`) and also runs from `src/db/bootstrap.ts`.
+
+## TikTok integration (migration `0021`)
+
+* **Agents:** a verified Eldoret agent (or platform admin) connects a TikTok username on their profile. The handle is stored without `@`; `""` disconnects. Unverified agents get `403 TIKTOK_REQUIRES_VERIFICATION`; malformed handles get `400 TIKTOK_HANDLE_INVALID`.
+* **Listings:** media is either an uploaded R2 `video_url` or a TikTok video, never both and never neither (`MEDIA_CONFLICT` / `MEDIA_REQUIRED`). The client never supplies `tiktok_video_id`. The server parses the link (`https://www.tiktok.com/@user/video/{id}` or a `vm.tiktok.com` share link) and stores the canonical `videoId`, handle, and URL.
+* **Share links:** `vm.tiktok.com` is resolved with manual redirect hops, limited to TikTok hosts, at most 3 hops, with a 5 s timeout (`resolveTikTokShortLink`). Failures return `TIKTOK_LINK_INVALID`.
+* **Public feed:** TikTok-only listings render `https://www.tiktok.com/player/v1/{id}?controls=1&rel=0` in a lazily loaded iframe (`frame-src https://www.tiktok.com` is allowed in both CSPs). Cards show a TikTok profile button and an "Open on TikTok" link next to Call and WhatsApp.
+* **Deep links:** `/houses?code=ANR-ELD-001` focuses one house and `/houses?agent=ambuanestrealty` focuses one agent's feed. The agent key matches agency name, TikTok handle, or agent id after lowercasing and stripping non-alphanumerics. `generateMetadata` sets `og:title`, `og:description`, and `og:image` from the listing or agent summary. Phone numbers are never included in metadata.
 
 ## Publishing rules (fail closed)
 
@@ -61,6 +69,6 @@ Reply = top 3 available houses (title, unit, estate, rent, deposit, verified age
 ## Tests
 
 ```bash
-npm run test:marketplace   # DDL idempotency, publishing block, ownership, filters, parser, HMAC, replay protection, R2 presign vector, CORS
-npm run check:ddl          # repository-wide DDL guard (includes 0020)
+npm run test:marketplace   # DDL idempotency, publishing block, ownership, filters, parser, HMAC, replay protection, R2 presign vector, CORS, TikTok parsing and short links, media planner, agent key, CSP, /houses metadata
+npm run check:ddl          # repository-wide DDL guard (includes 0020 and 0021)
 ```

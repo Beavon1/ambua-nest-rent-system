@@ -20,6 +20,8 @@ const contentSecurityPolicy = [
   `script-src 'self' 'unsafe-inline'${isProd ? "" : " 'unsafe-eval'"}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
+  // TikTok's Embed Player renders each walkthrough posted on TikTok (lazy iframe).
+  "frame-src https://www.tiktok.com",
   // Walkthrough videos stream from the public R2 bucket / CDN.
   "media-src 'self' blob: https:",
   "font-src 'self' data:",

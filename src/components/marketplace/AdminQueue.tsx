@@ -167,6 +167,12 @@ export function AdminQueue() {
             <div key={listing.id} className={`${card} flex flex-col gap-3 sm:flex-row`}>
               <div className="h-44 w-full shrink-0 overflow-hidden rounded-xl bg-slate-900 sm:h-36 sm:w-28">
                 {listing.videoUrl ? <video src={listing.videoUrl} poster={listing.thumbnailUrl || undefined} controls muted playsInline preload="metadata" className="h-full w-full object-cover" /> : null}
+                {!listing.videoUrl && listing.tiktokVideoUrl ? (
+                  <a href={listing.tiktokVideoUrl} target="_blank" rel="noopener noreferrer" className="flex h-full w-full flex-col items-center justify-center gap-1 bg-[#fe2c55] text-xs font-extrabold text-white">
+                    TikTok video ↗
+                    <span className="font-mono text-[10px] font-normal opacity-80">{listing.tiktokVideoId}</span>
+                  </a>
+                ) : null}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">

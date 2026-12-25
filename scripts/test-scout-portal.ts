@@ -16,12 +16,32 @@ import {
 } from "../src/lib/marketplace/tiktok-audit";
 import { buildPhoneHistoryEntry } from "../src/lib/marketplace/phone-history";
 import { planListingMedia } from "../src/lib/marketplace/listing-media";
-import { listingPatchSchema } from "../src/lib/marketplace/listing-input";
+import { listingInputSchema, listingPatchSchema } from "../src/lib/marketplace/listing-input";
+import {
+  LISTING_LANDMARK_HELPER,
+  LISTING_LANDMARK_LABEL,
+  LISTING_LANDMARK_PLACEHOLDER,
+  LISTING_TITLE_LABEL,
+  LISTING_TITLE_PLACEHOLDER,
+  MAX_VIEWING_FEE_KES,
+  VIEWING_FEE_FIELD,
+  VIEWING_FEE_HELPER,
+  VIEWING_FEE_LABEL,
+  VIEWING_FEE_PLACEHOLDER,
+  formatViewingFeeNotice,
+  parseViewingFeeKes,
+} from "../src/lib/marketplace/listing-copy";
+import {
+  extractApproximateLandmark,
+  formatListingLocation,
+  isCompleteApproximateLocation,
+} from "../src/lib/marketplace/location";
 import type { ActorContext } from "../src/lib/rbac";
 import { canManageListing } from "../src/lib/marketplace/policy";
 import { adminMarketplaceAgentDto, marketplaceAgentDto } from "../src/lib/marketplace/dto";
 import { normalizeKenyanPhone } from "../src/lib/phone";
 import { readdirSync, statSync } from "node:fs";
+import crypto from "node:crypto";
 
 const ROOT = path.resolve(__dirname, "..");
 const VIDEO_ID = "7312345678901234567";
@@ -434,4 +454,370 @@ test("trading-name guard: no legacy 'Eldoret House Finder' defaults outside migr
   };
   walk(ROOT);
   assert.deepEqual(offenders, []);
+});
+
+// ---------------------------------------------------------------------------
+// Real Eldoret house-hunter workflow: optional viewing fee + approximate
+// locations (migration 0023, Scout Portal & Agent Workspace listing forms).
+// ---------------------------------------------------------------------------
+
+const LISTINGS_ROUTE = path.join(ROOT, "src/app/api/marketplace/listings/route.ts");
+const LISTING_ROUTE = path.join(ROOT, "src/app/api/marketplace/listings/[id]/route.ts");
+const SCOUT_LISTINGS_ROUTE = path.join(ROOT, "src/app/api/scout/listings/route.ts");
+const SCOUT_LISTING_ROUTE = path.join(ROOT, "src/app/api/scout/listings/[id]/route.ts");
+const MIGRATION_VIEWING_FEE = path.join(ROOT, "drizzle/0023_viewing_fee.sql");
+
+test("viewing fee: blank/omitted stays NULL, a KES amount is kept, junk is rejected", () => {
+  // Omitted (PATCH keeps the stored value).
+  assert.deepEqual(parseViewingFeeKes(undefined), { ok: true, value: undefined });
+  // Blank means "no fixed figure" on both create and edit.
+  for (const blank of [null, "", "   ", "KES "]) {
+    assert.deepEqual(parseViewingFeeKes(blank), { ok: true, value: null }, String(blank));
+  }
+  // Positive integers, including the way people type them.
+  assert.deepEqual(parseViewingFeeKes(500), { ok: true, value: 500 });
+  assert.deepEqual(parseViewingFeeKes("500"), { ok: true, value: 500 });
+  assert.deepEqual(parseViewingFeeKes(" 1,500 "), { ok: true, value: 1500 });
+  assert.deepEqual(parseViewingFeeKes("KES 500"), { ok: true, value: 500 });
+  assert.deepEqual(parseViewingFeeKes(0), { ok: true, value: 0 });
+  // Non-numeric and negative values are field-level errors (both routes → 422).
+  for (const bad of ["abc", "5oo", 12.5, "12.5", true, {}, []]) {
+    const parsed = parseViewingFeeKes(bad);
+    assert.equal(parsed.ok, false, JSON.stringify(bad));
+    if (!parsed.ok) assert.match(parsed.message, /Viewing fee/i);
+  }
+  const negative = parseViewingFeeKes(-100);
+  assert.equal(negative.ok, false);
+  if (!negative.ok) assert.match(negative.message, /cannot be negative/i);
+  const huge = parseViewingFeeKes(MAX_VIEWING_FEE_KES + 1);
+  assert.equal(huge.ok, false);
+
+  // The listing payload itself is nullable and optional (create default NULL).
+  const base = {
+    title: "1 bedroom to let along Kisumu Road near Tamasha",
+    unitType: "1br",
+    eldoretArea: "Kisumu Road",
+    monthlyRentKes: 12000,
+    tiktokVideoUrl: VIDEO_URL,
+  };
+  const omitted = listingInputSchema.parse(base);
+  assert.equal(omitted.viewingFeeKes, null);
+  assert.equal(listingInputSchema.parse({ ...base, viewingFeeKes: 500 }).viewingFeeKes, 500);
+  assert.equal(listingInputSchema.parse({ ...base, viewingFeeKes: null }).viewingFeeKes, null);
+  // PATCH must not reapply the create default: omitted means "keep".
+  assert.equal("viewingFeeKes" in listingPatchSchema.parse({}), false);
+  assert.equal(listingPatchSchema.parse({ viewingFeeKes: null }).viewingFeeKes, null);
+  assert.equal(listingPatchSchema.parse({ viewingFeeKes: 500 }).viewingFeeKes, 500);
+});
+
+test("viewing fee: Scout Portal and Agent Workspace endpoints answer 422 with a field-level message", () => {
+  for (const route of [LISTINGS_ROUTE, LISTING_ROUTE]) {
+    const source = readFileSync(route, "utf8");
+    assert.match(source, /parseViewingFeeKes/, `${route} normalises the raw amount`);
+    assert.match(source, /field: VIEWING_FEE_FIELD/, `${route} names the field`);
+    assert.match(source, /VIEWING_FEE_INVALID[\s\S]*?status: 422/, `${route} answers 422`);
+  }
+  // /api/scout/listings + /api/scout/listings/[id] reuse the same handlers, so
+  // scouts get exactly the same validation and payload.
+  assert.match(readFileSync(SCOUT_LISTINGS_ROUTE, "utf8"), /marketplacePOST/);
+  assert.match(readFileSync(SCOUT_LISTING_ROUTE, "utf8"), /marketplacePATCH/);
+  // The edit route only writes the fee when the key was actually submitted.
+  assert.match(readFileSync(LISTING_ROUTE, "utf8"), /if \(data\.viewingFeeKes !== undefined\) patch\.viewingFeeKes = data\.viewingFeeKes;/);
+});
+
+test("migration 0023 adds a nullable, replayable viewing_fee_kes and bootstrap mirrors it", () => {
+  const sql = readFileSync(MIGRATION_VIEWING_FEE, "utf8");
+  assert.match(sql, /ALTER TABLE "property_listings" ADD COLUMN IF NOT EXISTS "viewing_fee_kes" INTEGER NULL;/);
+  assert.match(sql, /conname = 'chk_property_listings_viewing_fee'[\s\S]*conrelid = to_regclass\('public\.property_listings'\)/);
+  assert.match(sql, /CHECK \("viewing_fee_kes" IS NULL OR "viewing_fee_kes" >= 0\)/);
+  assert.equal((sql.match(/^CREATE\s+TABLE\s+"/gim) ?? []).length, 0, "no bare CREATE TABLE");
+  assert.equal((sql.match(/\bADD\s+COLUMN\s+(?!IF\s+NOT\s+EXISTS)/gi) ?? []).length, 0, "every ADD COLUMN is IF NOT EXISTS");
+
+  const bootstrap = readFileSync(path.join(ROOT, "src/db/bootstrap.ts"), "utf8");
+  assert.match(bootstrap, /ALTER TABLE property_listings ADD COLUMN IF NOT EXISTS viewing_fee_kes INTEGER NULL/);
+  assert.match(bootstrap, /chk_property_listings_viewing_fee[\s\S]*conrelid = to_regclass\('public\.property_listings'\)/);
+  assert.match(bootstrap, /await client\.query\(statement\)/, "bootstrap issues its statement through the savepoint wrapper");
+
+  const schema = readFileSync(path.join(ROOT, "src/db/schema.ts"), "utf8");
+  assert.match(schema, /viewingFeeKes: integer\("viewing_fee_kes"\)/);
+});
+
+test("public feed formatting: exact amount vs plain viewing-fee notice", () => {
+  assert.equal(formatViewingFeeNotice(500), "Viewing fee charges apply: KES 500");
+  assert.equal(formatViewingFeeNotice(1500), "Viewing fee charges apply: KES 1,500");
+  assert.equal(formatViewingFeeNotice(null), "Viewing fee charges apply");
+  assert.equal(formatViewingFeeNotice(undefined), "Viewing fee charges apply");
+  assert.equal(formatViewingFeeNotice(0), "Viewing fee charges apply");
+  assert.equal(formatViewingFeeNotice(Number.NaN), "Viewing fee charges apply");
+});
+
+test("public listing DTO carries viewingFeeKes and the approximate landmark, never private agent data", async () => {
+  process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:5432/test";
+  const { toPublicListing } = await import("../src/lib/marketplace/server");
+  const listingRow = {
+    id: "lst_1",
+    listingCode: "ANR-ELD-001",
+    agentId: "scout-1",
+    title: "1 bedroom to let along Kisumu Road near Tamasha",
+    description: "Tiled, water 24/7",
+    unitType: "1br",
+    eldoretArea: "Kisumu Road",
+    county: "Uasin Gishu",
+    city: "Eldoret",
+    monthlyRentKes: 12000,
+    depositKes: 12000,
+    viewingFeeKes: 500,
+    callPhone: "",
+    whatsappPhone: "",
+    auditStatus: "clean",
+    riskScore: 0,
+    auditFlags: [],
+    oembedMetadata: {},
+    auditedAt: null,
+    videoUrl: "",
+    tiktokVideoUrl: null,
+    tiktokVideoId: null,
+    thumbnailUrl: "",
+    photoUrls: [],
+    amenities: [],
+    availabilityStatus: "available",
+    moderationStatus: "live",
+    moderationNote: "",
+    lastConfirmedAt: NOW,
+    viewsCount: 3,
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+  const agentRow = {
+    id: "scout-1",
+    fullName: "Scout Jane",
+    agencyName: "Ambua Nest Realty",
+    phone: "254712345678",
+    whatsappPhone: "254712345678",
+    verificationStatus: "verified",
+    tiktokHandle: "ambuanestrealty",
+  };
+  const dto = toPublicListing({
+    listing: listingRow as unknown as Parameters<typeof toPublicListing>[0]["listing"],
+    agent: agentRow as unknown as Parameters<typeof toPublicListing>[0]["agent"],
+  });
+  assert.equal(dto.viewingFeeKes, 500);
+  assert.equal(dto.landmark, "near Tamasha");
+  assert.equal(formatViewingFeeNotice(dto.viewingFeeKes), "Viewing fee charges apply: KES 500");
+  // A blank/null fee in the database survives as NULL (plain notice publicly).
+  const cleared = toPublicListing({
+    listing: { ...listingRow, viewingFeeKes: null } as unknown as Parameters<typeof toPublicListing>[0]["listing"],
+    agent: agentRow as unknown as Parameters<typeof toPublicListing>[0]["agent"],
+  });
+  assert.equal(cleared.viewingFeeKes, null);
+  assert.equal(formatViewingFeeNotice(cleared.viewingFeeKes), "Viewing fee charges apply");
+  // Public DTO keys only — no access-code hash, trust decision or ID/BRS ref.
+  assert.equal("scoutAccessCodeHash" in dto.agent, false);
+  assert.equal("trustedBypass" in dto.agent, false);
+  assert.equal("idOrBrsRef" in dto.agent, false);
+  assert.deepEqual(Object.keys(dto.agent).sort(), [
+    "agencyName",
+    "id",
+    "name",
+    "phone",
+    "tiktokHandle",
+    "tiktokProfileUrl",
+    "verified",
+    "whatsappPhone",
+  ]);
+  // The public feed route returns that DTO directly (no widening of the payload).
+  const route = readFileSync(path.join(ROOT, "src/app/api/public/listings/route.ts"), "utf8");
+  assert.match(route, /listPublicListings/);
+  const server = readFileSync(path.join(ROOT, "src/lib/marketplace/server.ts"), "utf8");
+  assert.match(server, /viewingFeeKes: typeof listing\.viewingFeeKes === "number"/);
+});
+
+test("approximate landmark display: '1-Bedroom · Kisumu Road (near Tamasha)'", () => {
+  assert.equal(extractApproximateLandmark("1 bedroom to let along Kisumu Road near Tamasha"), "near Tamasha");
+  assert.equal(extractApproximateLandmark("Bedsitter near Ndupawa"), "near Ndupawa");
+  assert.equal(extractApproximateLandmark("2 bedroom, opposite Unit Homes"), "near Unit Homes");
+  assert.equal(extractApproximateLandmark("Shop near Tamasha or Ndupawa"), "near Tamasha");
+  assert.equal(extractApproximateLandmark("3 bedroom apartment in Langas"), "");
+  assert.equal(extractApproximateLandmark("", null, undefined), "");
+  // Falls back to a landmark named without a lead word.
+  assert.equal(extractApproximateLandmark("Kona Junction bedsitter, tiled"), "near Kona Junction");
+  assert.equal(formatListingLocation("1-Bedroom", "Kisumu Road", "near Tamasha"), "1-Bedroom · Kisumu Road (near Tamasha)");
+  assert.equal(formatListingLocation("1-Bedroom", "Kisumu Road", ""), "1-Bedroom · Kisumu Road");
+  assert.equal(formatListingLocation("Bedsitter", "near Ndupawa", "near Ndupawa"), "Bedsitter · near Ndupawa");
+  assert.equal(
+    formatListingLocation("1-Bedroom", "Kisumu Road", extractApproximateLandmark("1 bedroom to let along Kisumu Road near Tamasha")),
+    "1-Bedroom · Kisumu Road (near Tamasha)"
+  );
+});
+
+test("audit gate accepts Uasin Gishu corridor/estate + approximate landmark captions as complete", () => {
+  const corridor = evaluateListingAudit(input({
+    agent: agent({ operatingEstates: ["Kisumu Road"] }),
+    listing: listing({
+      title: "1 bedroom to let along Kisumu Road near Tamasha",
+      description: "Tiled, water 24/7, own meter",
+      eldoretArea: "Kisumu Road",
+    }),
+  }));
+  assert.equal(corridor.auditStatus, "clean", JSON.stringify(codes(corridor)));
+
+  for (const area of ["near Ndupawa", "near Unit Homes", "near Kona Junction"]) {
+    const landmark = evaluateListingAudit(input({
+      listing: listing({ title: `Bedsitter to let, ${area}`, description: "Tiled, water 24/7", eldoretArea: area }),
+    }));
+    assert.equal(landmark.auditStatus, "clean", `${area}: ${JSON.stringify(codes(landmark))}`);
+  }
+  // Trusted bypass is not needed for these, and no exact plot/building is ever required.
+  assert.equal(isCompleteApproximateLocation("1 bedroom to let along Kisumu Road near Tamasha"), true);
+  assert.equal(isCompleteApproximateLocation("near Ndupawa"), true);
+  assert.equal(isCompleteApproximateLocation("Eldoret"), false);
+});
+
+test("audit gate still flags vague city-only and out-of-county locations", () => {
+  const vague = evaluateListingAudit(input({
+    listing: listing({ title: "House to let", description: "Call me", eldoretArea: "Eldoret", city: "Eldoret" }),
+  }));
+  assert.equal(vague.auditStatus, "flagged_review");
+  assert.ok(codes(vague).includes("vague_location"));
+  assert.equal(isCompleteApproximateLocation("Eldoret", "House to let"), false);
+
+  const outside = evaluateListingAudit(input({ listing: listing({ county: "Nakuru" }) }));
+  assert.ok(codes(outside).includes("out_of_county"));
+
+  // A different canonical estate (not a landmark) is still an estate mismatch.
+  const wrongEstate = evaluateListingAudit(input({
+    listing: listing({ title: "1 bedroom to let in Kapsoya", eldoretArea: "Kapsoya" }),
+  }));
+  assert.ok(codes(wrongEstate).includes("outside_operating_estates"));
+
+  // The new review flag is bypassable by a verified trusted scout, like the rest.
+  const trusted = evaluateListingAudit(input({
+    agent: agent({ trustedBypass: true }),
+    listing: listing({ title: "House to let", description: "Call me", eldoretArea: "Eldoret", city: "Eldoret" }),
+  }));
+  assert.equal(trusted.auditStatus, "clean");
+  assert.ok(trusted.bypassedFlags.some((flag) => flag.code === "vague_location"));
+});
+
+test("viewing_fee_kes never distorts the monthly rent anomaly checks", () => {
+  const withFee = evaluateListingAudit(input({ listing: listing({ monthlyRentKes: 12000, viewingFeeKes: 50000 }) }));
+  assert.equal(withFee.auditStatus, "clean", JSON.stringify(codes(withFee)));
+  assert.equal(codes(withFee).some((code) => code.startsWith("price_")), false);
+
+  const bait = evaluateListingAudit(input({ listing: listing({ monthlyRentKes: 999999, viewingFeeKes: 500 }) }));
+  assert.ok(codes(bait).includes("price_outlier"), "rent is still audited on its own");
+
+  const missingRent = evaluateListingAudit(input({
+    listing: listing({ monthlyRentKes: undefined, viewingFeeKes: 500 }),
+  }));
+  assert.ok(codes(missingRent).includes("price_missing"), "a viewing fee is not a rent");
+});
+
+test("listing forms use the standard Eldoret house-hunter copy and the optional viewing fee field", () => {
+  // The copy itself is shared, so the portals can never drift apart.
+  assert.equal(LISTING_TITLE_PLACEHOLDER, "e.g., 1 bedroom to let along Kisumu Road near Tamasha");
+  assert.equal(LISTING_LANDMARK_PLACEHOLDER, "e.g., near Tamasha or Ndupawa (do not enter exact plot/apartment name)");
+  assert.equal(
+    LISTING_LANDMARK_HELPER,
+    "Protect your viewing fee—always share the road/estate and a nearby landmark (like near Tamasha or Ndupawa), never the exact plot or apartment name."
+  );
+  assert.equal(VIEWING_FEE_LABEL, "Viewing Fee (KES — Optional)");
+  assert.equal(
+    VIEWING_FEE_PLACEHOLDER,
+    "e.g., 500 (leave blank to show 'Viewing fee charges apply' without a fixed figure)"
+  );
+  assert.equal(
+    VIEWING_FEE_HELPER,
+    "Public listings always state that viewing fee charges apply. Enter an exact KES amount if you want it shown upfront, or leave blank."
+  );
+
+  for (const file of ["src/components/scout/ScoutPortal.tsx", "src/components/marketplace/AgentWorkspace.tsx"]) {
+    const source = readFileSync(path.join(ROOT, file), "utf8");
+    for (const copy of [
+      "LISTING_TITLE_PLACEHOLDER",
+      "LISTING_LANDMARK_PLACEHOLDER",
+      "LISTING_LANDMARK_HELPER",
+      "LISTING_LANDMARK_LABEL",
+      "VIEWING_FEE_LABEL",
+      "VIEWING_FEE_PLACEHOLDER",
+      "VIEWING_FEE_HELPER",
+    ]) {
+      assert.ok(source.includes(copy), `${file} must render ${copy}`);
+    }
+    assert.match(source, /viewingFeeKes/, `${file} submits the fee`);
+    assert.match(source, /parseViewingFeeKes/, `${file} validates the fee before submitting`);
+    assert.match(source, /formatViewingFeeNotice/, `${file} shows the public notice on its own cards`);
+    assert.match(source, /formatListingLocation/, `${file} shows the approximate location`);
+  }
+  // Scout Portal shares one form for create and edit; the agent workspace edits
+  // the fee in place on its listing cards.
+  assert.match(readFileSync(path.join(ROOT, "src/components/scout/ScoutPortal.tsx"), "utf8"), /initial\?\.viewingFeeKes/);
+  assert.match(readFileSync(path.join(ROOT, "src/components/marketplace/AgentWorkspace.tsx"), "utf8"), /VIEWING_FEE_FIELD\]: fee\.value/);
+});
+
+test("public feed (portal + static bundle) shows the location and the fee notice next to Call/WhatsApp", () => {
+  const feed = readFileSync(path.join(ROOT, "src/components/marketplace/HouseFeed.tsx"), "utf8");
+  assert.match(feed, /formatViewingFeeNotice\(listing\.viewingFeeKes\)/);
+  assert.match(feed, /formatListingLocation/);
+  assert.match(feed, /data-viewing-fee=\{listing\.viewingFeeKes \?\? ""\}/);
+
+  const html = readFileSync(path.join(ROOT, "www-site/houses/index.html"), "utf8");
+  assert.match(html, /function feeNotice\(l\)/);
+  assert.match(html, /'Viewing fee charges apply: ' \+ kes\(n\) : 'Viewing fee charges apply'/);
+  assert.match(html, /function locationLabel\(l\)/);
+  assert.match(html, /'<p class="fee" data-fee="/);
+  assert.match(html, /data-fee=/);
+});
+
+test("www bundle and ambuanestrealty-site.patch are byte-identical (base 9933364)", () => {
+  const html = readFileSync(path.join(ROOT, "www-site/houses/index.html"), "utf8");
+  const patch = readFileSync(path.join(ROOT, "www-site/ambuanestrealty-site.patch"), "utf8");
+  const section = patch.split("diff --git a/houses/index.html b/houses/index.html")[1] ?? "";
+  assert.ok(section, "patch carries houses/index.html");
+
+  // The patch's post-image blob hash must be the bundle's real git blob hash,
+  // so the two files can never drift apart.
+  const blob = (content: string) =>
+    crypto.createHash("sha1").update(`blob ${Buffer.byteLength(content)}\0${content}`).digest("hex");
+  const index = /index ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})/.exec(section);
+  assert.ok(index, "patch has an index line");
+  assert.equal(index![1].slice(0, 7), "9933364", "generated against base 9933364");
+  assert.equal(index![2].slice(0, 7), blob(html).slice(0, 7), "post-image is the bundled file");
+
+  // Replay every hunk against the bundle: context + added lines must match the
+  // file at the exact line numbers the patch claims.
+  const bundleLines = html.split("\n");
+  const patchLines = section.split("\n");
+  const mismatches: string[] = [];
+  let hunks = 0;
+  let i = 0;
+  while (i < patchLines.length) {
+    const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(patchLines[i] ?? "");
+    if (!header) {
+      i += 1;
+      continue;
+    }
+    hunks += 1;
+    let cursor = Number(header[1]) - 1;
+    i += 1;
+    while (i < patchLines.length && !(patchLines[i] ?? "").startsWith("@@") && !(patchLines[i] ?? "").startsWith("diff --git")) {
+      const line = patchLines[i] ?? "";
+      const tag = line.slice(0, 1);
+      if (tag === " " || tag === "+") {
+        if (bundleLines[cursor] !== line.slice(1)) {
+          mismatches.push(`line ${cursor + 1}: ${JSON.stringify(line.slice(1))} ≠ ${JSON.stringify(bundleLines[cursor])}`);
+        }
+        cursor += 1;
+      }
+      i += 1;
+    }
+  }
+  assert.ok(hunks > 0, "patch has hunks");
+  assert.deepEqual(mismatches.slice(0, 5), []);
+
+  // The viewing-fee work is what this patch adds, on top of the existing bundle.
+  const added = section.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++"));
+  assert.ok(added.some((line) => line.includes("Viewing fee charges apply")), "patch adds the fee notice");
+  assert.ok(added.some((line) => line.includes("function feeNotice(l)")), "patch adds the fee formatter");
+  assert.ok(added.some((line) => line.includes("function locationLabel(l)")), "patch adds the approximate location");
 });

@@ -18,6 +18,7 @@ import {
 } from "@/db/schema";
 import type { ActorContext } from "@/lib/rbac";
 import { formatListingCode, LISTING_CODE_PREFIX, type EldoretArea } from "./constants";
+import { extractApproximateLandmark } from "./location";
 import { normalizeAgentKey, type ListingFilters } from "./filters";
 import type { HouseHuntIntent } from "./intent-parser";
 import type { InboundTextMessage, MatchOutcome, MatchedListing, MatcherStore } from "./matcher";
@@ -107,6 +108,13 @@ export interface PublicListing {
   eldoretArea: string;
   monthlyRentKes: number;
   depositKes: number;
+  /**
+   * Optional upfront viewing fee in KES. The feed always states that viewing
+   * fee charges apply; this is the figure when the agent published one.
+   */
+  viewingFeeKes: number | null;
+  /** Approximate landmark parsed from the public caption ("near Tamasha"), or "". */
+  landmark: string;
   videoUrl: string;
   /** Canonical TikTok video URL when the walkthrough is a TikTok post (else null). */
   tiktokVideoUrl: string | null;
@@ -163,6 +171,9 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
     eldoretArea: listing.eldoretArea,
     monthlyRentKes: listing.monthlyRentKes,
     depositKes: listing.depositKes,
+    // Public by design: no agent-private field ever rides along with the fee.
+    viewingFeeKes: typeof listing.viewingFeeKes === "number" && listing.viewingFeeKes > 0 ? listing.viewingFeeKes : null,
+    landmark: extractApproximateLandmark(listing.title, listing.description),
     videoUrl: listing.videoUrl,
     tiktokVideoUrl: listing.tiktokVideoUrl || null,
     tiktokVideoId,

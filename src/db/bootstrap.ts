@@ -18,7 +18,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
  */
-export const BOOTSTRAP_VERSION = "2026-12-25.8";
+export const BOOTSTRAP_VERSION = "2026-12-25.9";
 
 export interface BootstrapStatus {
   version: string;
@@ -3989,6 +3989,28 @@ $$ LANGUAGE plpgsql`,
         WHERE id = 'ambua-nest-primary-agent'`,
     ];
     for (const statement of scoutPortalDdl) await client.query(statement);
+
+    // Migration 0023 — the real Eldoret house-hunter workflow: an optional
+    // per-listing viewing fee in KES. Mirrors drizzle/0023_viewing_fee.sql.
+    // Nullable, so existing listings keep the plain "Viewing fee charges apply"
+    // notice and no legacy table is touched. Every statement runs through the
+    // savepoint wrapper, so a stale constraint can never poison the boot.
+    const viewingFeeDdl: string[] = [
+      `ALTER TABLE property_listings ADD COLUMN IF NOT EXISTS viewing_fee_kes INTEGER NULL`,
+      `DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conname = 'chk_property_listings_viewing_fee'
+            AND conrelid = to_regclass('public.property_listings')
+        ) THEN
+          ALTER TABLE property_listings
+            ADD CONSTRAINT chk_property_listings_viewing_fee
+            CHECK (viewing_fee_kes IS NULL OR viewing_fee_kes >= 0);
+        END IF;
+      END $$`,
+    ];
+    for (const statement of viewingFeeDdl) await client.query(statement);
 
     // Beavon Atambo / Ambua Nest Realty (+254 722 712 935) is the verified
     // primary agency profile on the marketplace. Optional: a stale schema must

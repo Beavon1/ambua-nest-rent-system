@@ -13,7 +13,8 @@ import {
   tiktokVideoUrl,
   TIKTOK_VIDEO_ID_PATTERN,
 } from "./tiktok";
-import { normalizeAreaKey } from "./constants";
+import { canonicalArea, normalizeAreaKey } from "./constants";
+import { findEldoretLocationAlias, isCompleteApproximateLocation } from "./location";
 
 export type AuditStatus = "clean" | "flagged_review" | "blocked";
 export type AuditSeverity = "review" | "block";
@@ -67,6 +68,11 @@ export interface AuditListing {
   county?: string;
   city?: string;
   monthlyRentKes?: number;
+  /**
+   * Optional one-off viewing fee (KES). Informational only: it is never added to
+   * `monthlyRentKes`, so it cannot shift the rent-band anomaly checks.
+   */
+  viewingFeeKes?: number | null;
   tiktokVideoId?: string | null;
   tiktokVideoUrl?: string | null;
   /** A non-TikTok R2 URL is a hard error for scout_only accounts. */
@@ -201,6 +207,7 @@ export const HARD_BLOCK_FLAG_CODES = new Set([
  */
 export const TRUSTED_BYPASS_REVIEW_CODES = new Set([
   "handle_mismatch",
+  "vague_location",
   "secondary_page_post",
   "first_post_probation",
   "out_of_county",
@@ -347,6 +354,17 @@ function bandFor(config: AuditConfig, unitType: string, estate: string): RentBan
   return null;
 }
 
+/**
+ * Location policy for the real Eldoret house-hunter workflow.
+ *
+ * A Uasin Gishu corridor/estate plus an approximate landmark is a **complete**
+ * location — "1 bedroom to let along Kisumu Road near Tamasha", "near Ndupawa",
+ * "near Unit Homes", "near Kona Junction" all pass without an exact plot,
+ * building or apartment name (that is what protects the viewing fee).
+ *
+ * Only vague city-only strings ("Eldoret" on its own) and locations outside the
+ * scout's registered county are held for review.
+ */
 function locationFlags(input: ListingAuditInput, flags: AuditFlag[]): void {
   const { agent, listing } = input;
   const primaryCounty = agent.primaryCounty || "Uasin Gishu";
@@ -359,18 +377,47 @@ function locationFlags(input: ListingAuditInput, flags: AuditFlag[]): void {
   if (countyKey !== primaryKey) {
     addFlag(flags, flag("out_of_county", "review", `Listing county ${county} is outside the scout's registered county ${primaryCounty}.`, 24, county));
   }
+
   const operating = agent.operatingEstates?.length ? agent.operatingEstates : agent.eldoretAreas ?? [];
-  const area = listing.eldoretArea;
+  const area = (listing.eldoretArea ?? "").trim();
+  const areaLandmark = findEldoretLocationAlias(area);
+  const captionLandmark = findEldoretLocationAlias(`${listing.title ?? ""} ${listing.description ?? ""}`);
+  const approximate = Boolean(areaLandmark || captionLandmark);
+
+  // "Eldoret" alone (or a blank area) tells a house-hunter nothing about where
+  // to meet, so it is held for review until a road/estate + landmark is given.
+  if (!isCompleteApproximateLocation(area, listing.title, listing.description)) {
+    addFlag(
+      flags,
+      flag(
+        "vague_location",
+        "review",
+        "Location is too vague. Name the road/estate and a nearby landmark (e.g. '1 bedroom to let along Kisumu Road near Tamasha') — never the exact plot or apartment name.",
+        15,
+        area || listing.city
+      )
+    );
+  }
+
   if (area && operating.length) {
     const allowed = new Set(operating.map((item) => normalizeAreaKey(item)));
     if (!allowed.has(normalizeAreaKey(area))) {
-      addFlag(flags, flag("outside_operating_estates", "review", `Estate ${area} is outside the scout's registered operating estates.`, 20, area));
+      // An approximate landmark/corridor ("near Ndupawa") is a complete Uasin
+      // Gishu location, not an estate mismatch. A *different canonical estate*
+      // (Kapsoya vs Langas) still needs review.
+      const canonical = canonicalArea(area);
+      if (canonical || !approximate) {
+        addFlag(flags, flag("outside_operating_estates", "review", `Estate ${area} is outside the scout's registered operating estates.`, 20, area));
+      }
     }
   }
 }
 
 function priceFlags(input: ListingAuditInput, config: AuditConfig, flags: AuditFlag[]): void {
   const { listing } = input;
+  // `viewing_fee_kes` is a separate one-off charge and is deliberately never
+  // added to the monthly rent here: a KES 500 viewing fee must not push a
+  // KES 12,000 bedsitter out of its rent band.
   const rent = Number(listing.monthlyRentKes);
   if (!Number.isFinite(rent) || rent <= 0) {
     addFlag(flags, flag("price_missing", "review", "Monthly rent is missing or invalid.", 20));

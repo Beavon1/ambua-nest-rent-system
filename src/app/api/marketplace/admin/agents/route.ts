@@ -4,6 +4,7 @@ import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
 import { agencies, marketplaceAgents, propertyListings } from "@/db/schema";
 import { requireMarketplaceAdmin } from "@/lib/marketplace/admin-guard";
+import { adminMarketplaceAgentDto } from "@/lib/marketplace/dto";
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +38,10 @@ export async function GET(request: NextRequest) {
         live: sql<number>`COUNT(*) FILTER (WHERE moderation_status = 'live')::int`,
       })
       .from(propertyListings);
-    return Response.json({ agents: rows, counts, listingCounts });
+    return Response.json({
+      agents: rows.map(({ agent, ...rest }) => ({ ...rest, agent: adminMarketplaceAgentDto(agent) })),
+      counts,
+      listingCounts,
+    });
   });
 }

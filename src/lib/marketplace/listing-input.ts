@@ -9,6 +9,12 @@ export const listingInputSchema = z.object({
   description: z.string().trim().max(2000).optional().default(""),
   unitType: z.string().trim().max(40),
   eldoretArea: z.string().trim().max(40),
+  /** Optional location overrides; routes default them from the scout profile. */
+  county: z.string().trim().max(80).optional(),
+  city: z.string().trim().max(80).optional(),
+  /** Per-listing contact overrides, normalized and audited by the server. */
+  callPhone: z.string().trim().max(30).optional(),
+  whatsappPhone: z.string().trim().max(30).optional(),
   monthlyRentKes: z.coerce.number().int().min(1000).max(2_000_000),
   depositKes: z.coerce.number().int().min(0).max(5_000_000).optional().default(0),
   /** R2 walkthrough. Either this OR `tiktokVideoUrl` is set (checked in the route). */
@@ -22,6 +28,19 @@ export const listingInputSchema = z.object({
 });
 
 export type ListingInput = z.infer<typeof listingInputSchema>;
+
+/**
+ * PATCH must not reapply CREATE defaults. In particular, an omitted description
+ * or photo list means "leave unchanged", not an empty value.
+ */
+export const listingPatchSchema = listingInputSchema.partial().extend({
+  description: listingInputSchema.shape.description.removeDefault().optional(),
+  depositKes: listingInputSchema.shape.depositKes.removeDefault().optional(),
+  thumbnailUrl: listingInputSchema.shape.thumbnailUrl.removeDefault().optional(),
+  photoUrls: listingInputSchema.shape.photoUrls.removeDefault().optional(),
+  amenities: listingInputSchema.shape.amenities.removeDefault().optional(),
+  availabilityStatus: listingInputSchema.shape.availabilityStatus.removeDefault().optional(),
+});
 
 /**
  * Media must live in our R2 bucket (no hot-linking) and, when the bucket is

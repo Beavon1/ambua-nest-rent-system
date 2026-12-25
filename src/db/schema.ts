@@ -3542,8 +3542,24 @@ export const marketplaceAgents = pgTable(
     eldoretAreas: text("eldoret_areas").array().notNull().default(sql`'{}'::text[]`),
     /** Verified agents only. TikTok username WITHOUT the leading `@` (NULL = not connected). */
     tiktokHandle: text("tiktok_handle"),
-    /** `pending` | `verified` | `suspended` */
+    /** `manager` (existing workspace agent), `admin`, or `scout_only`. */
+    accountType: text("account_type").notNull().default("manager"),
+    /** `pending` | `verified` | `flagged` | `suspended` */
     verificationStatus: text("verification_status").notNull().default("pending"),
+    /** Admin-only trust decision. It never overrides a hard anti-scam block. */
+    trustedBypass: boolean("trusted_bypass").notNull().default(false),
+    /** Additional TikTok pages approved for this scout (handles without `@`). */
+    allowedSecondaryHandles: text("allowed_secondary_handles").array().notNull().default(sql`'{}'::text[]`),
+    primaryCounty: text("primary_county").notNull().default("Uasin Gishu"),
+    primaryCity: text("primary_city").notNull().default("Eldoret"),
+    /** PostgreSQL TEXT[] of estates/neighbourhoods the scout is authorised to cover. */
+    operatingEstates: text("operating_estates").array().notNull().default(sql`'{}'::text[]`),
+    /** Number of live, approved listings; used for first-post probation. */
+    approvedListingsCount: integer("approved_listings_count").notNull().default(0),
+    /** Server-recorded acceptance of the scout terms during onboarding. */
+    scoutTermsAcceptedAt: timestamp("scout_terms_accepted_at", { withTimezone: true }),
+    /** SHA-256 of the one-time scout sign-in code; plaintext is never stored. */
+    scoutAccessCodeHash: text("scout_access_code_hash").notNull().default(""),
     verificationNote: text("verification_note").notNull().default(""),
     verifiedBy: text("verified_by").notNull().default(""),
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
@@ -3572,8 +3588,20 @@ export const propertyListings = pgTable(
     /** `bedsitter` | `1br` | `2br` | `3br_plus` | `commercial_shop` */
     unitType: text("unit_type").notNull(),
     eldoretArea: text("eldoret_area").notNull(),
+    /** Location is audited separately from the legacy Eldoret estate label. */
+    county: text("county").notNull().default("Uasin Gishu"),
+    city: text("city").notNull().default("Eldoret"),
     monthlyRentKes: integer("monthly_rent_kes").notNull(),
     depositKes: integer("deposit_kes").notNull().default(0),
+    /** Optional per-listing contact overrides; blank falls back to the agent. */
+    callPhone: text("call_phone").notNull().default(""),
+    whatsappPhone: text("whatsapp_phone").notNull().default(""),
+    /** Server-side anti-scam result. `clean` is the legacy/R2 default. */
+    auditStatus: text("audit_status").notNull().default("clean"),
+    riskScore: integer("risk_score").notNull().default(0),
+    auditFlags: jsonb("audit_flags").$type<Record<string, unknown>[]>().notNull().default(sql`'[]'::jsonb`),
+    oembedMetadata: jsonb("oembed_metadata").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+    auditedAt: timestamp("audited_at", { withTimezone: true }),
     /** Uploaded walkthrough on R2. Mutually exclusive with `tiktokVideoId`. */
     videoUrl: text("video_url").notNull().default(""),
     /** Canonical TikTok video URL (NULL unless the walkthrough is a TikTok post). */
@@ -3604,8 +3632,54 @@ export const propertyListings = pgTable(
       table.monthlyRentKes
     ),
     index("idx_property_listings_created").on(table.createdAt),
+    index("idx_property_listings_audit").on(table.auditStatus, table.moderationStatus),
   ]
 );
+
+/**
+ * Append-only contact audit trail. A listing can override the agent's Call and
+ * WhatsApp numbers; every actual old → new change is recorded here, including
+ * the actor and whether it came from the scout portal or an administrator.
+ */
+export const listingPhoneHistory = pgTable(
+  "listing_phone_history",
+  {
+    id: text("id").primaryKey(),
+    listingId: text("listing_id")
+      .notNull()
+      .references(() => propertyListings.id, { onDelete: "cascade" }),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+    /** `call` | `whatsapp` */
+    phoneType: text("phone_type").notNull().default("call"),
+    oldPhone: text("old_phone").notNull().default(""),
+    newPhone: text("new_phone").notNull(),
+    changedBy: text("changed_by").notNull(),
+    /** `scout` | `admin` | `profile` | `system` */
+    source: text("source").notNull(),
+    changedAt: timestamp("changed_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_listing_phone_history_listing").on(table.listingId, table.changedAt),
+    index("idx_listing_phone_history_agent").on(table.agentId, table.changedAt),
+  ]
+);
+
+/**
+ * Database-tunable anti-scam policy. Environment variables remain the deployment
+ * override; this single row is intentionally optional and defaults are seeded by
+ * migration 0022. JSON values keep the schema additive and easy to back up.
+ */
+export const marketplaceAuditSettings = pgTable("marketplace_audit_settings", {
+  id: text("id").primaryKey().default("default"),
+  denylistHandles: jsonb("denylist_handles").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  denylistNames: jsonb("denylist_names").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  rentBands: jsonb("rent_bands").$type<Record<string, { minKes: number; maxKes: number }>>().notNull().default(sql`'{}'::jsonb`),
+  firstPostProbationListings: integer("first_post_probation_listings").notNull().default(2),
+  phoneChangeWindowDays: integer("phone_change_window_days").notNull().default(7),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
 
 /** "I am looking for a house" requests from tenants (web form or WhatsApp). */
 export const houseRequests = pgTable(
@@ -3651,5 +3725,7 @@ export const whatsappInboundLog = pgTable(
 
 export type MarketplaceAgentRow = typeof marketplaceAgents.$inferSelect;
 export type PropertyListingRow = typeof propertyListings.$inferSelect;
+export type ListingPhoneHistoryRow = typeof listingPhoneHistory.$inferSelect;
+export type MarketplaceAuditSettingsRow = typeof marketplaceAuditSettings.$inferSelect;
 export type HouseRequestRow = typeof houseRequests.$inferSelect;
 export type WhatsappInboundLogRow = typeof whatsappInboundLog.$inferSelect;

@@ -12,7 +12,8 @@ export type StampPosition =
   | "top-right"
   | "center-watermark";
 
-export type ViewRole = "admin" | "caretaker" | "landlord" | "tenant";
+/** `scout_only` is a separate, least-privilege portal role, not an agency admin. */
+export type ViewRole = "admin" | "caretaker" | "landlord" | "tenant" | "scout_only";
 
 export type AgreementWorkflowStage =
   | "draft"

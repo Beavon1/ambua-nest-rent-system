@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getServerSession } from "@/lib/session";
+import { actorFromSession } from "@/lib/rbac";
+import { findAgentForActor } from "@/lib/marketplace/server";
 import { AgentWorkspace } from "@/components/marketplace/AgentWorkspace";
 import { PoweredByCredit } from "@/components/ComplianceFooter";
 
@@ -15,7 +17,14 @@ export const metadata: Metadata = {
 /** /marketplace — Eldoret agents register, upload walkthrough videos and manage listings. */
 export default async function MarketplacePage() {
   const session = await getServerSession();
-  if (!session || session.role !== "admin") {
+  if (!session) {
+    redirect("/agency-login?next=/marketplace");
+  }
+  const boundAgent = await findAgentForActor(actorFromSession(session)).catch(() => null);
+  if (boundAgent?.accountType === "scout_only" || session.role === "scout_only") {
+    redirect("/scout");
+  }
+  if (session.role !== "admin") {
     redirect("/agency-login?next=/marketplace");
   }
   return (

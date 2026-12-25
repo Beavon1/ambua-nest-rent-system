@@ -34,6 +34,7 @@ import {
  */
 
 const SESSION_COOKIE = "ambua_session";
+const SCOUT_ONLY_COOKIE = "ambua_scout_only";
 
 const PUBLIC_TOKEN_PORTAL = /^\/portal\/(caretaker|landlord|tenant)\/[A-Za-z0-9_-]{24,200}\/?$/;
 
@@ -62,7 +63,82 @@ const PRIVATE_PREFIXES = [
   "/agreement",
   "/sign",
   "/marketplace",
+  "/scout",
 ];
+
+// A scout marker is only defence in depth; the database session and account_type
+// are re-checked by every protected route. These prefixes must never be exposed
+// to a scout_only session, even if a legacy cookie was copied or a marker was set.
+const SCOUT_FORBIDDEN_PREFIXES = [
+  "/dashboard",
+  "/portal",
+  "/admin",
+  "/super-admin",
+  "/marketplace/admin",
+  "/api/workspace",
+  "/api/payments",
+  "/api/mpesa",
+  "/api/admin/payments",
+  "/api/plots",
+  "/api/tenants",
+  "/api/remittances",
+  "/api/commissions",
+  "/api/leases",
+  "/api/rent",
+  "/api/landlord",
+  "/api/marketplace/admin",
+  "/api/marketplace/agents",
+  "/api/marketplace/uploads",
+  "/api/auth/access-codes",
+  "/api/auth/agency-login",
+  "/api/auth/login",
+  "/api/auth/workspace",
+  "/api/onboarding",
+  "/api/team",
+  "/api/account",
+  "/api/whatsapp",
+];
+
+function isScoutForbiddenPath(pathname: string): boolean {
+  return SCOUT_FORBIDDEN_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+}
+
+// API isolation is allowlist-based, so adding a new management endpoint cannot
+// accidentally expose it to a scout_only session. These are the only API
+// families the Scout Portal itself uses (plus public feed/session utilities).
+const SCOUT_ALLOWED_API_PREFIXES = [
+  "/api/scout",
+  "/api/marketplace/listings",
+  "/api/public",
+  "/api/auth/session",
+  "/api/auth/refresh",
+  "/api/health",
+];
+
+function isScoutAllowedApiPath(pathname: string): boolean {
+  return SCOUT_ALLOWED_API_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+}
+
+const SCOUT_ALLOWED_PUBLIC_PAGES = new Set([
+  "/",
+  "/login",
+  "/houses",
+  "/robots.txt",
+  "/sitemap.xml",
+  "/manifest.webmanifest",
+]);
+
+function isScoutAllowedPagePath(pathname: string): boolean {
+  if (SCOUT_ALLOWED_PUBLIC_PAGES.has(pathname)) return true;
+  if (pathname === "/scout" || pathname.startsWith("/scout/")) return true;
+  if (pathname === "/houses" || pathname.startsWith("/houses/")) return true;
+  // Next.js runtime requests must remain available for the Scout UI.
+  return pathname.startsWith("/_next/");
+}
 
 /** `/signup` shares the `/sign` prefix, so it is explicitly protected here. */
 const PUBLIC_ROUTES = new Set(["/", "/signup", "/houses", "/robots.txt", "/sitemap.xml"]);
@@ -111,6 +187,9 @@ function withNoIndex(response: NextResponse): NextResponse {
 function isPrivatePath(pathname: string): boolean {
   if (PUBLIC_ROUTES.has(pathname)) return false;
   if (pathname === "/signup" || pathname.startsWith("/signup/")) return false;
+  // Registration and scout sign-in are public entry points; the portal itself
+  // remains private/noindex and is authorised by the server component/API.
+  if (pathname === "/scout/register" || pathname === "/scout/login") return false;
   return PRIVATE_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
   );
@@ -125,6 +204,17 @@ function jsonError(status: number, code: string, error: string): NextResponse {
 export function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const isApi = pathname === "/api" || pathname.startsWith("/api/");
+
+  const scoutMarked = request.cookies.get(SCOUT_ONLY_COOKIE)?.value === "1";
+  if (scoutMarked && isScoutForbiddenPath(pathname)) {
+    return jsonError(403, "SCOUT_SCOPE_DENIED", "Scout-only accounts cannot access landlord, lease, rent-ledger, reconciliation or management routes.");
+  }
+  if (scoutMarked && isApi && !isScoutAllowedApiPath(pathname)) {
+    return jsonError(403, "SCOUT_SCOPE_DENIED", "This API is outside the Scout Portal scope.");
+  }
+  if (scoutMarked && !isApi && !isScoutAllowedPagePath(pathname)) {
+    return jsonError(403, "SCOUT_SCOPE_DENIED", "This page is outside the Scout Portal scope.");
+  }
 
   if (isApi) {
     const origin = request.headers.get("origin");

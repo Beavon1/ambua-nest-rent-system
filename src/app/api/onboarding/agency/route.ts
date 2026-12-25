@@ -401,7 +401,8 @@ export async function POST(request: NextRequest) {
       session.token,
       session.session.expiresAt,
       session.refreshToken,
-      session.refreshExpiresAt
+      session.refreshExpiresAt,
+      session.session.role
     );
   });
 }

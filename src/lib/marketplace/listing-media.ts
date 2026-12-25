@@ -20,7 +20,12 @@ export interface ListingMediaInput {
   tiktokVideoUrl?: string;
 }
 
-export type ListingMediaErrorCode = "MEDIA_CONFLICT" | "MEDIA_REQUIRED" | "TIKTOK_LINK_INVALID";
+export type ListingMediaErrorCode = "MEDIA_CONFLICT" | "MEDIA_REQUIRED" | "TIKTOK_LINK_INVALID" | "SCOUT_R2_UPLOADS_DISABLED";
+
+export interface ListingMediaOptions {
+  /** scout_only accounts may use TikTok only; no R2 video or upload pivot. */
+  tiktokOnly?: boolean;
+}
 
 export type ListingMediaPlan =
   | { ok: true; patch: { videoUrl: string; tiktokVideoId: string | null; tiktokVideoUrl: string | null } }
@@ -28,14 +33,22 @@ export type ListingMediaPlan =
 
 export const MEDIA_REQUIRED_MESSAGE = "Add a walkthrough: upload a video or paste a TikTok video link.";
 export const MEDIA_CONFLICT_MESSAGE = "Use either an uploaded video or a TikTok link for this listing, not both.";
+export const SCOUT_R2_UPLOADS_DISABLED_MESSAGE = "Scout-only accounts must use a TikTok video link. R2 uploads are disabled for scout_only accounts.";
 
 export async function planListingMedia(
   current: CurrentListingMedia,
   input: ListingMediaInput,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  options: ListingMediaOptions = {}
 ): Promise<ListingMediaPlan> {
   const r2Input = (input.videoUrl ?? "").trim();
   const tiktokInput = (input.tiktokVideoUrl ?? "").trim();
+  if (options.tiktokOnly && r2Input) {
+    return { ok: false, code: "SCOUT_R2_UPLOADS_DISABLED", error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE };
+  }
+  if (options.tiktokOnly && current.videoUrl && input.tiktokVideoUrl === undefined) {
+    return { ok: false, code: "SCOUT_R2_UPLOADS_DISABLED", error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE };
+  }
   if (r2Input && tiktokInput) return { ok: false, code: "MEDIA_CONFLICT", error: MEDIA_CONFLICT_MESSAGE };
 
   let videoUrl = current.videoUrl;

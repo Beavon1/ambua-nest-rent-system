@@ -40,6 +40,9 @@ export interface ActorContext {
   actorName: string;
   sessionId: string;
   expiresAt: string;
+  /** Marketplace profile resolved server-side; never accepted from the client. */
+  marketplaceAgentId?: string;
+  accountType?: "scout_only" | "manager" | "admin" | string;
 }
 
 function anonymousActor(): ActorContext {
@@ -73,6 +76,8 @@ export function actorFromSession(session: ResolvedSession): ActorContext {
     actorName: session.actorName,
     sessionId: session.id,
     expiresAt: session.expiresAt.toISOString(),
+    ...(session.marketplaceAgentId !== undefined ? { marketplaceAgentId: session.marketplaceAgentId } : {}),
+    ...(session.accountType !== undefined ? { accountType: session.accountType } : {}),
   };
 }
 
@@ -102,6 +107,9 @@ export async function resolveActorContext(
 
   if (!agency) return anonymousActor();
 
+  // resolveSessionToken has already applied the marketplace account boundary,
+  // including downgrading a legacy admin cookie and failing closed on scope
+  // lookup errors. Keep one identity decision for APIs, refresh and pages.
   return actorFromSession(session);
 }
 
@@ -144,15 +152,30 @@ export function requireAuth(actor: ActorContext): Response | null {
   return null;
 }
 
+/** The only role check permitted on the dedicated scout APIs. */
+export function requireScoutOnly(actor: ActorContext, actionDescription = "use the Scout Portal"): Response | null {
+  const authErr = requireAuth(actor);
+  if (authErr) return authErr;
+  if (actor.role !== "scout_only" || !actor.agencyId || !actor.userId) {
+    return forbiddenResponse(`Forbidden: ${actionDescription} is reserved for scout_only accounts.`);
+  }
+  return null;
+}
+
 /**
  * 401 when unauthenticated and 403 when the session's role scope is incomplete
  * (a caretaker session with no caretaker name, a tenant session with no tenant
- * id, …). This is what makes portal isolation fail closed.
+ * id, …). Scout-only sessions are denied here by default, which protects every
+ * landlord, lease, rent-ledger and reconciliation handler that uses this guard.
+ * The scout APIs opt in explicitly through `requireScoutOnly` / `requireRoles`.
  */
 export function requireActorScope(actor: ActorContext): Response | null {
   const authErr = requireAuth(actor);
   if (authErr) return authErr;
 
+  if (actor.role === "scout_only") {
+    return forbiddenResponse("Forbidden: scout_only accounts cannot access landlord, lease, rent-ledger or reconciliation routes.");
+  }
   if (actor.role === "admin") return null;
 
   if (!actor.agencyId) {
@@ -188,7 +211,10 @@ export function requireRoles(
   allowed: ViewRole[],
   actionDescription: string
 ): Response | null {
-  const scopeErr = requireActorScope(actor);
+  const scopeErr =
+    actor.role === "scout_only" && allowed.includes("scout_only")
+      ? requireScoutOnly(actor, actionDescription)
+      : requireActorScope(actor);
   if (scopeErr) return scopeErr;
 
   if (!allowed.includes(actor.role)) {

@@ -429,8 +429,19 @@ function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire
 
       {/* Bottom info */}
       <div className="absolute inset-x-0 bottom-0 z-10 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pr-20">
-        <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/50">
-          <BadgeCheck className="h-3.5 w-3.5" /> Verified Eldoret Agent
+        <div className="mb-2 flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/50">
+            <BadgeCheck className="h-3.5 w-3.5" /> Verified Eldoret Agent
+          </span>
+          {listing.auditStatus === "clean" ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-1 text-[10px] font-bold text-sky-100 ring-1 ring-sky-300/40">
+              <BadgeCheck className="h-3 w-3" /> Anti-Scam audited
+            </span>
+          ) : listing.auditStatus === "flagged_review" ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-1 text-[10px] font-bold text-amber-100 ring-1 ring-amber-300/40">
+              <BadgeCheck className="h-3 w-3" /> Audit reviewed
+            </span>
+          ) : null}
         </div>
         {listing.tiktokVideoUrl ? (
           <a href={listing.tiktokVideoUrl} target="_blank" rel="noopener noreferrer" className="mb-2 ml-2 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white ring-1 ring-white/30 backdrop-blur">

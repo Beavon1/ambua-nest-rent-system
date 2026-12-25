@@ -1,13 +1,13 @@
 import { NextRequest } from "next/server";
-import { desc, eq, sql } from "drizzle-orm";
+import { desc, eq, inArray, sql } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
-import { marketplaceAgents, propertyListings } from "@/db/schema";
+import { listingPhoneHistory, marketplaceAgents, propertyListings } from "@/db/schema";
 import { requireMarketplaceAdmin } from "@/lib/marketplace/admin-guard";
 
 export const dynamic = "force-dynamic";
 
-/** GET /api/marketplace/admin/listings?status=pending — moderation queue across all agents. */
+/** GET /api/marketplace/admin/listings — audit evidence and contact history for AdminQueue. */
 export async function GET(request: NextRequest) {
   return withDatabaseReady(async () => {
     const { denied } = await requireMarketplaceAdmin(request);
@@ -20,12 +20,20 @@ export async function GET(request: NextRequest) {
         agencyName: marketplaceAgents.agencyName,
         agentPhone: marketplaceAgents.phone,
         agentStatus: marketplaceAgents.verificationStatus,
+        agentAccountType: marketplaceAgents.accountType,
+        trustedBypass: marketplaceAgents.trustedBypass,
       })
       .from(propertyListings)
       .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
       .where(status ? eq(propertyListings.moderationStatus, status) : undefined)
       .orderBy(sql`CASE ${propertyListings.moderationStatus} WHEN 'pending' THEN 0 WHEN 'live' THEN 1 ELSE 2 END`, desc(propertyListings.createdAt))
       .limit(300);
-    return Response.json({ listings: rows });
+    const ids = rows.map((row) => row.listing.id);
+    const history = ids.length
+      ? await db.select().from(listingPhoneHistory).where(inArray(listingPhoneHistory.listingId, ids)).orderBy(desc(listingPhoneHistory.changedAt)).limit(1000)
+      : [];
+    const byListing = new Map<string, typeof history>();
+    for (const entry of history) byListing.set(entry.listingId, [...(byListing.get(entry.listingId) ?? []), entry]);
+    return Response.json({ listings: rows.map((row) => ({ ...row, phoneHistory: byListing.get(row.listing.id) ?? [] })) });
   });
 }

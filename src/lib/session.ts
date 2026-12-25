@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { cookies } from "next/headers";
 import { db } from "@/db";
-import { agencies, authSessions } from "@/db/schema";
+import { agencies, authSessions, marketplaceAgents } from "@/db/schema";
 import { and, eq, gt, sql } from "drizzle-orm";
 import type { ViewRole } from "./types";
 
@@ -53,6 +53,9 @@ export interface ResolvedSession {
   /** `agency_owner` | `office_manager` | `field_agent` ("" = agency owner). */
   staffRole: string;
   expiresAt: Date;
+  /** Server-resolved marketplace binding; never accepted from a client. */
+  marketplaceAgentId?: string;
+  accountType?: string;
 }
 
 /** The agency's shared admin code: no login of their own, so no name to print. */
@@ -62,6 +65,7 @@ export function isSharedCodeSession(session: ResolvedSession): boolean {
 
 export function normalizeRole(raw: string | null | undefined): ViewRole {
   const val = (raw ?? "").trim().toLowerCase();
+  if (val === "scout" || val === "scout_only") return "scout_only";
   if (val === "caretaker" || val === "landlord" || val === "tenant") {
     return val;
   }
@@ -88,6 +92,9 @@ export function refreshTtlMs(role: ViewRole): number {
   return role === "admin" ? ADMIN_REFRESH_TTL_MS : PORTAL_REFRESH_TTL_MS;
 }
 
+/** Edge-only defence-in-depth marker; authorization still uses the DB session. */
+export const SCOUT_ONLY_COOKIE = "ambua_scout_only";
+
 function resolvedFromRow(row: typeof authSessions.$inferSelect): ResolvedSession {
   return {
     id: row.id,
@@ -100,6 +107,69 @@ function resolvedFromRow(row: typeof authSessions.$inferSelect): ResolvedSession
     userId: row.userId,
     staffRole: row.staffRole,
     expiresAt: row.expiresAt,
+  };
+}
+
+/**
+ * Apply the marketplace account boundary to a database-backed session.
+ *
+ * A legacy admin cookie can be bound to a marketplace profile. If that profile
+ * is scout_only, every consumer of this session—including refresh and server
+ * components—must see the same downgraded identity. Other portal roles keep
+ * their existing scope and do not need a marketplace lookup.
+ */
+async function applyMarketplaceScope(session: ResolvedSession): Promise<ResolvedSession> {
+  if (session.role !== "admin" && session.role !== "scout_only") return session;
+
+  const [profile] = await db
+    .select({ id: marketplaceAgents.id, accountType: marketplaceAgents.accountType })
+    .from(marketplaceAgents)
+    .where(
+      session.role === "scout_only"
+        ? and(
+            eq(marketplaceAgents.id, session.userId),
+            eq(marketplaceAgents.agencyId, session.agencyId)
+          )
+        : and(
+            eq(marketplaceAgents.agencyId, session.agencyId),
+            eq(marketplaceAgents.userId, session.userId)
+          )
+    )
+    .limit(1);
+
+  if (session.role === "scout_only") {
+    if (!profile || profile.accountType !== "scout_only") {
+      // A stale or deleted Scout profile must not leave a usable scoped id.
+      return {
+        ...session,
+        userId: "",
+        staffRole: "",
+        landlordName: "",
+        caretakerName: "",
+        tenantId: "",
+        marketplaceAgentId: "",
+        accountType: profile?.accountType,
+      };
+    }
+    return { ...session, marketplaceAgentId: profile.id, accountType: profile.accountType };
+  }
+
+  if (profile?.accountType === "scout_only") {
+    return {
+      ...session,
+      role: "scout_only",
+      userId: profile.id,
+      staffRole: "",
+      landlordName: "",
+      caretakerName: "",
+      tenantId: "",
+      marketplaceAgentId: profile.id,
+      accountType: profile.accountType,
+    };
+  }
+  return {
+    ...session,
+    ...(profile ? { marketplaceAgentId: profile.id, accountType: profile.accountType } : {}),
   };
 }
 
@@ -155,7 +225,9 @@ export async function createSession(
     token,
     refreshToken,
     refreshExpiresAt,
-    session: resolvedFromRow(row),
+    // Apply the marketplace boundary before returning credentials or a redirect
+    // target. A scope lookup failure aborts the login response fail-closed.
+    session: await applyMarketplaceScope(resolvedFromRow(row)),
   };
 }
 
@@ -247,13 +319,20 @@ export async function rotateRefreshSession(
     if (row.familyId) await revokeSessionFamily(row.familyId);
     return { ok: false, reuseDetected: true };
   }
+  const scopedSession = await applyMarketplaceScope(resolvedFromRow(created)).catch(() => null);
+  if (!scopedSession) {
+    // Never issue a refreshed admin credential when its marketplace scope
+    // cannot be verified. The caller can require a fresh sign-in.
+    if (row.familyId) await revokeSessionFamily(row.familyId);
+    return { ok: false, reuseDetected: false };
+  }
   return {
     ok: true,
     reuseDetected: false,
     token,
     refreshToken: nextRefreshToken,
     refreshExpiresAt,
-    session: resolvedFromRow(created),
+    session: scopedSession,
   };
 }
 
@@ -296,6 +375,15 @@ export async function resolveSessionToken(
     expiresAt: session.expiresAt,
   };
 
+  let scoped: ResolvedSession;
+  try {
+    scoped = await applyMarketplaceScope(resolved);
+  } catch {
+    // A session whose marketplace/account scope cannot be verified is not
+    // allowed to retain management access.
+    return null;
+  }
+
   // Throttled "last seen" heartbeat so every request does not write.
   const lastSeen = session.lastSeenAt?.getTime() ?? 0;
   if (Date.now() - lastSeen > LAST_SEEN_THROTTLE_MS) {
@@ -306,7 +394,7 @@ export async function resolveSessionToken(
       .catch(() => undefined);
   }
 
-  return resolved;
+  return scoped;
 }
 
 export function readSessionTokenFromRequest(request: {
@@ -331,7 +419,11 @@ export async function readSessionTokenFromCookies(): Promise<string | null> {
 
 export async function getServerSession(): Promise<ResolvedSession | null> {
   const token = await readSessionTokenFromCookies();
-  return resolveSessionToken(token);
+  try {
+    return await resolveSessionToken(token);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -366,7 +458,8 @@ export function withSessionCookie(
   token: string,
   expiresAt: Date,
   refreshToken?: string,
-  refreshExpiresAt?: Date
+  refreshExpiresAt?: Date,
+  role?: ViewRole
 ): Response {
   response.headers.append("Set-Cookie", cookieHeader(SESSION_COOKIE, token, expiresAt));
   if (refreshToken) {
@@ -375,13 +468,21 @@ export function withSessionCookie(
       cookieHeader(REFRESH_COOKIE, refreshToken, refreshExpiresAt ?? null)
     );
   }
+  // The marker lets the edge reject sensitive URLs before a handler runs. It is
+  // never an authorization credential: `resolveActorContext` re-checks the
+  // marketplace account_type on every protected API request.
+  response.headers.append(
+    "Set-Cookie",
+    cookieHeader(SCOUT_ONLY_COOKIE, role === "scout_only" ? "1" : "", role === "scout_only" ? expiresAt : null)
+  );
   return response;
 }
 
-/** Clears the access and refresh cookies on a response. */
+/** Clears the access, refresh and scout-marker cookies on a response. */
 export function withClearedSessionCookie(response: Response): Response {
   response.headers.append("Set-Cookie", cookieHeader(SESSION_COOKIE, "", null));
   response.headers.append("Set-Cookie", cookieHeader(REFRESH_COOKIE, "", null));
+  response.headers.append("Set-Cookie", cookieHeader(SCOUT_ONLY_COOKIE, "", null));
   return response;
 }
 
@@ -492,6 +593,8 @@ export function describeScope(session: {
       return session.tenantId
         ? `Tenant portal — ${session.tenantId}`
         : "Tenant portal";
+    case "scout_only":
+      return "Scout portal — marketplace listings only";
     default:
       return "Scoped portal";
   }
@@ -506,6 +609,8 @@ export function portalPathForRole(role: ViewRole): string {
       return "/portal/caretaker";
     case "tenant":
       return "/portal/tenant";
+    case "scout_only":
+      return "/scout";
     default:
       return "/dashboard";
   }

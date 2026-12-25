@@ -45,6 +45,8 @@ export function auditFieldsFromActor(
     parts.push(`caretaker:${actor.caretakerName}`);
   } else if (actor.role === "tenant" && actor.tenantId) {
     parts.push(`tenant:${actor.tenantId}`);
+  } else if (actor.role === "scout_only") {
+    parts.push(`scout:${actor.marketplaceAgentId || actor.userId}`);
   }
 
   return {

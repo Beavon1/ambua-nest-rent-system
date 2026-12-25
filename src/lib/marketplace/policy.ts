@@ -55,6 +55,45 @@ export function decidePublish(agent: AgentLike | null | undefined): PublishDecis
   };
 }
 
+/**
+ * Publish decision after the server-side anti-scam gate. A clean audit never
+ * overrides verification: pending/flagged/suspended profiles remain held (or
+ * blocked for suspension). Hard audit blocks always win over trusted bypass.
+ */
+export function decideAuditedPublish(
+  agent: AgentLike | null | undefined,
+  auditStatus: "clean" | "flagged_review" | "blocked" | string,
+  auditReason = ""
+): PublishDecision {
+  if (!agent) {
+    return { allowed: false, moderationStatus: "pending", reason: "Register a scout profile before publishing listings." };
+  }
+  if (agent.verificationStatus === "suspended" || auditStatus === "blocked") {
+    return {
+      allowed: false,
+      moderationStatus: "pending",
+      reason: auditStatus === "blocked" ? auditReason || "This listing was blocked by the Anti-Scam Audit Gate." : "This agent profile is suspended. Contact Ambua Nest Realty to restore access.",
+    };
+  }
+  if (agent.verificationStatus !== "verified") {
+    return {
+      allowed: false,
+      moderationStatus: "pending",
+      reason: agent.verificationStatus === "flagged"
+        ? "This scout profile is flagged for review. The listing is held in AdminQueue."
+        : "Your scout profile is awaiting verification. The listing is saved as pending.",
+    };
+  }
+  if (auditStatus === "flagged_review") {
+    return {
+      allowed: false,
+      moderationStatus: "pending",
+      reason: auditReason || "The Anti-Scam Audit Gate held this listing for AdminQueue review.",
+    };
+  }
+  return { allowed: true, moderationStatus: "live" };
+}
+
 /** Owner-or-admin check for edit / mark-taken / archive. */
 export function canManageListing(actor: MarketplaceActor, listing: ListingOwnerLike): boolean {
   if (actor.isPlatformAdmin) return true;

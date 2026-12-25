@@ -1,0 +1,112 @@
+import { NextRequest } from "next/server";
+import { eq } from "drizzle-orm";
+import { withDatabaseReady } from "@/db/bootstrap";
+import { db } from "@/db";
+import { marketplaceAgents } from "@/db/schema";
+import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/rate-limit";
+import { writeAuditLog } from "@/lib/audit";
+import { canonicalArea } from "@/lib/marketplace/constants";
+import { isUniqueViolation, newId } from "@/lib/marketplace/server";
+import { parseScoutRegistration } from "@/lib/marketplace/scout-registration";
+import {
+  createScoutSession,
+  generateScoutAccessCode,
+  hashScoutAccessCode,
+  primaryAgencyForScout,
+  scoutAgentDto,
+} from "@/lib/marketplace/scout-server";
+import { withSessionCookie } from "@/lib/session";
+
+export const dynamic = "force-dynamic";
+
+/** POST /api/scout/register — public, rate-limited scout onboarding. */
+export async function POST(request: NextRequest) {
+  const ip = clientIpFromRequest(request);
+  const limit = checkRateLimit({ key: "scout-register", limit: 10, windowMs: 10 * 60 * 1000, identity: ip });
+  if (!limit.ok) return rateLimitResponse(limit.retryAfterMs);
+
+  return withDatabaseReady(async () => {
+    const body = await request.json().catch(() => null);
+    const parsed = parseScoutRegistration(body);
+    if (!parsed.success) {
+      return Response.json({ error: parsed.error, code: parsed.code ?? "INVALID_INPUT" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    }
+    const data = parsed.data;
+    const [existing] = await db.select({ id: marketplaceAgents.id }).from(marketplaceAgents).where(eq(marketplaceAgents.phone, data.callPhone)).limit(1);
+    if (existing) {
+      return Response.json(
+        { error: "That phone number is already registered. Use Scout sign-in or contact Ambua Nest Realty.", code: "SCOUT_ALREADY_REGISTERED" },
+        { status: 409, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    const agencyId = await primaryAgencyForScout();
+    const id = newId("agent");
+    const accessCode = generateScoutAccessCode();
+    const knownEstates = data.estates.map((estate) => canonicalArea(estate)).filter(Boolean);
+    try {
+      const [agent] = await db
+        .insert(marketplaceAgents)
+        .values({
+          id,
+          agencyId,
+          // Public scouts do not have an agency_users login. The marketplace id
+          // is a unique scoped identity and avoids the legacy blank-user unique index.
+          userId: id,
+          fullName: data.fullName,
+          agencyName: "",
+          phone: data.callPhone,
+          whatsappPhone: data.whatsappPhone,
+          idOrBrsRef: "",
+          eldoretAreas: knownEstates,
+          tiktokHandle: data.tiktokHandle,
+          accountType: "scout_only",
+          verificationStatus: "pending",
+          trustedBypass: false,
+          allowedSecondaryHandles: [],
+          primaryCounty: data.primaryCounty,
+          primaryCity: data.primaryCity,
+          operatingEstates: data.estates,
+          approvedListingsCount: 0,
+          scoutTermsAcceptedAt: data.termsAcceptedAt,
+          scoutAccessCodeHash: hashScoutAccessCode(accessCode),
+          updatedAt: new Date(),
+        })
+        .returning();
+
+      await writeAuditLog({
+        agencyId,
+        actorRole: "scout_only",
+        actorName: agent.fullName,
+        actorPortal: "scout",
+        actorScope: `scout:${agent.id}`,
+        action: "scout.registration",
+        entityType: "marketplace_agent",
+        entityId: agent.id,
+        summary: `Scout registered: ${agent.fullName} (${agent.verificationStatus})`,
+        after: { county: agent.primaryCounty, city: agent.primaryCity, estates: agent.operatingEstates, tiktokHandle: agent.tiktokHandle },
+        ip,
+        userAgent: request.headers.get("user-agent") ?? "",
+      });
+
+      const session = await createScoutSession(agent, { ip, userAgent: request.headers.get("user-agent") ?? "" });
+      const response = Response.json(
+        {
+          ok: true,
+          agent: scoutAgentDto(agent),
+          // Shown once so the scout can sign in from another device.
+          accessCode,
+          redirect: "/scout",
+          message: "Scout profile created. Ambua Nest Realty will verify it before listings go live.",
+        },
+        { status: 201, headers: { "Cache-Control": "no-store" } }
+      );
+      return withSessionCookie(response, session.token, session.session.expiresAt, session.refreshToken, session.refreshExpiresAt, session.session.role);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        return Response.json({ error: "That phone number or scout identity is already registered.", code: "SCOUT_ALREADY_REGISTERED" }, { status: 409 });
+      }
+      throw error;
+    }
+  });
+}

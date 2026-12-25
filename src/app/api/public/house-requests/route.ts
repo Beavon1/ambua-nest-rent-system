@@ -74,6 +74,6 @@ export async function POST(request: NextRequest) {
       listingCode,
       status: "open",
     });
-    return publicJson(request, { ok: true, id, message: "Request received. A verified Ambua Nest agent will contact you on WhatsApp." }, { status: 201, methods: METHODS });
+    return publicJson(request, { ok: true, id, message: "Request received. A verified Ambua Nest Realty agent will contact you on WhatsApp." }, { status: 201, methods: METHODS });
   });
 }

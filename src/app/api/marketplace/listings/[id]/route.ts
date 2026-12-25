@@ -3,60 +3,67 @@ import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
-import { propertyListings } from "@/db/schema";
+import { marketplaceAgents, propertyListings } from "@/db/schema";
 import { forbiddenResponse, notFoundResponse, requireRoles, resolveActorContext } from "@/lib/rbac";
 import { sanitizeMultilineText, sanitizePlainLine } from "@/lib/sanitize";
 import { writeAuditLog } from "@/lib/audit";
+import { normalizeKenyanPhone } from "@/lib/phone";
 import { canonicalArea } from "@/lib/marketplace/constants";
-import { canManageListing, decidePublish, validateUnitType } from "@/lib/marketplace/policy";
+import { canManageListing, decideAuditedPublish, decidePublish, validateUnitType } from "@/lib/marketplace/policy";
 import { resolveMarketplaceActor } from "@/lib/marketplace/server";
-import { listingInputSchema, verifyMediaUrl } from "@/lib/marketplace/listing-input";
-import { planListingMedia } from "@/lib/marketplace/listing-media";
+import { listingPatchSchema, verifyMediaUrl } from "@/lib/marketplace/listing-input";
+import { planListingMedia, SCOUT_R2_UPLOADS_DISABLED_MESSAGE } from "@/lib/marketplace/listing-media";
+import { auditPatch, getListingPhoneHistory, recordListingPhoneChanges, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
+import { evaluateListingAudit, type ListingAuditResult } from "@/lib/marketplace/tiktok-audit";
 
 export const dynamic = "force-dynamic";
 
-const patchSchema = listingInputSchema.partial().extend({
+const patchSchema = listingPatchSchema.extend({
   /** `confirm` re-stamps `last_confirmed_at` without other changes. */
   action: z.enum(["update", "mark_taken", "mark_available", "mark_reserved", "confirm", "archive"]).optional().default("update"),
+  /** Marks a contact edit as following an inquiry; this only adds a review flag. */
+  inquiryContext: z.boolean().optional().default(false),
 });
 
-/** GET /api/marketplace/listings/[id] — owner or admin. */
+/** GET /api/marketplace/listings/[id] — owner or platform admin, plus phone history. */
 export async function GET(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   return withDatabaseReady(async () => {
     const actor = await resolveActorContext(request);
-    const denied = requireRoles(actor, ["admin"], "view a marketplace listing");
+    const denied = requireRoles(actor, ["admin", "scout_only"], "view a marketplace listing");
     if (denied) return denied;
     const { id } = await context.params;
     const [listing] = await db.select().from(propertyListings).where(eq(propertyListings.id, id)).limit(1);
     if (!listing) return notFoundResponse("Listing not found");
     const resolved = await resolveMarketplaceActor(actor);
     if (!canManageListing(resolved, listing)) return forbiddenResponse("Forbidden: you can only view your own listings.");
-    return Response.json({ listing });
+    return Response.json({ listing, phoneHistory: await getListingPhoneHistory(id) });
   });
 }
 
 /**
  * PATCH /api/marketplace/listings/[id]
  *
- * Ownership is enforced server-side: an agent can only touch listings whose
- * `agent_id` is their own profile; the platform admin can touch all of them.
+ * Ownership is enforced server-side. Contact edits are appended to
+ * listing_phone_history before the re-audit reads recent-change evidence.
  */
 export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   return withDatabaseReady(async () => {
     const body = await request.json().catch(() => null);
     const actor = await resolveActorContext(request, body);
-    const denied = requireRoles(actor, ["admin"], "edit marketplace listings");
+    const denied = requireRoles(actor, ["admin", "scout_only"], "edit marketplace listings");
     if (denied) return denied;
 
     const { id } = await context.params;
     const [listing] = await db.select().from(propertyListings).where(eq(propertyListings.id, id)).limit(1);
     if (!listing) return notFoundResponse("Listing not found");
+    const [listingAgent] = await db.select().from(marketplaceAgents).where(eq(marketplaceAgents.id, listing.agentId)).limit(1);
+    if (!listingAgent) return notFoundResponse("Listing agent not found");
 
     const resolved = await resolveMarketplaceActor(actor);
     if (!canManageListing(resolved, listing)) {
       return forbiddenResponse("Forbidden: you can only edit or mark your own listings.");
     }
-    if (!resolved.isPlatformAdmin && resolved.agent?.verificationStatus === "suspended") {
+    if (!resolved.isPlatformAdmin && listingAgent.verificationStatus === "suspended") {
       return forbiddenResponse("This agent profile is suspended.");
     }
 
@@ -65,7 +72,13 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid update" }, { status: 400 });
     }
     const data = parsed.data;
+    const isScout = listingAgent.accountType === "scout_only" || actor.role === "scout_only";
+    if (isScout && actor.role !== "scout_only" && !resolved.isPlatformAdmin) {
+      return forbiddenResponse("Forbidden: scout_only listing edits require the Scout Portal session.");
+    }
     const patch: Partial<typeof propertyListings.$inferInsert> = { updatedAt: new Date() };
+    let audit: ListingAuditResult | null = null;
+    const phoneChanges: Array<{ phoneType: "call" | "whatsapp"; oldPhone: string; newPhone: string }> = [];
 
     switch (data.action) {
       case "mark_taken":
@@ -99,6 +112,10 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
           if (!area) return Response.json({ error: "Pick a supported Eldoret estate." }, { status: 400 });
           patch.eldoretArea = area;
         }
+        if (data.county !== undefined) patch.county = sanitizePlainLine(data.county, 80) || listingAgent.primaryCounty || "Uasin Gishu";
+        if (data.city !== undefined) {
+          patch.city = sanitizePlainLine(data.city, 80) || "Eldoret";
+        }
         if (data.monthlyRentKes !== undefined) patch.monthlyRentKes = data.monthlyRentKes;
         if (data.depositKes !== undefined) patch.depositKes = data.depositKes;
         if (data.availabilityStatus !== undefined) {
@@ -106,58 +123,164 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
           patch.lastConfirmedAt = new Date();
         }
         if (data.amenities !== undefined) patch.amenities = data.amenities.map((item) => sanitizePlainLine(item, 40)).filter(Boolean);
+
+        if (isScout && (data.videoUrl || data.thumbnailUrl || data.photoUrls?.length)) {
+          return Response.json({ error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE, code: "SCOUT_R2_UPLOADS_DISABLED" }, { status: 400 });
+        }
         const mediaChecks: Array<Promise<string | null>> = [];
         if (data.videoUrl !== undefined || data.tiktokVideoUrl !== undefined) {
           const media = await planListingMedia(
             { videoUrl: listing.videoUrl, tiktokVideoId: listing.tiktokVideoId, tiktokVideoUrl: listing.tiktokVideoUrl },
-            { videoUrl: data.videoUrl, tiktokVideoUrl: data.tiktokVideoUrl }
+            { videoUrl: data.videoUrl, tiktokVideoUrl: data.tiktokVideoUrl },
+            fetch,
+            { tiktokOnly: isScout }
           );
           if (!media.ok) return Response.json({ error: media.error, code: media.code }, { status: 400 });
           patch.videoUrl = media.patch.videoUrl;
           patch.tiktokVideoId = media.patch.tiktokVideoId;
           patch.tiktokVideoUrl = media.patch.tiktokVideoUrl;
-          mediaChecks.push(verifyMediaUrl(media.patch.videoUrl, "video"));
+          if (!isScout) mediaChecks.push(verifyMediaUrl(media.patch.videoUrl, "video"));
         }
         if (data.thumbnailUrl !== undefined) {
-          patch.thumbnailUrl = data.thumbnailUrl;
-          mediaChecks.push(verifyMediaUrl(data.thumbnailUrl, "image"));
+          patch.thumbnailUrl = isScout ? "" : data.thumbnailUrl;
+          if (!isScout) mediaChecks.push(verifyMediaUrl(data.thumbnailUrl, "image"));
         }
         if (data.photoUrls !== undefined) {
-          patch.photoUrls = data.photoUrls;
-          mediaChecks.push(...data.photoUrls.map((url) => verifyMediaUrl(url, "image")));
+          patch.photoUrls = isScout ? [] : data.photoUrls;
+          if (!isScout) mediaChecks.push(...data.photoUrls.map((url) => verifyMediaUrl(url, "image")));
         }
         const mediaError = (await Promise.all(mediaChecks)).find(Boolean);
         if (mediaError) return Response.json({ error: mediaError, code: "MEDIA_REJECTED" }, { status: 400 });
 
-        // Re-moderate edited content from agents who are not verified; an
-        // already-live listing by a verified agent stays live.
-        if (!resolved.isPlatformAdmin) {
-          const publish = decidePublish(resolved.agent);
-          if (!publish.allowed) {
-            patch.moderationStatus = "pending";
-            patch.moderationNote = publish.reason;
-          } else if (listing.moderationStatus === "rejected") {
-            patch.moderationStatus = "pending";
-            patch.moderationNote = "Resubmitted after edits.";
-          }
+        const oldCallPhone = listing.callPhone || listingAgent.phone;
+        const oldWhatsappPhone = listing.whatsappPhone || listingAgent.whatsappPhone || listingAgent.phone;
+        if (data.callPhone !== undefined) {
+          const phone = normalizeKenyanPhone(data.callPhone);
+          if (!phone) return Response.json({ error: "Enter a valid Kenyan Call number.", code: "PHONE_INVALID" }, { status: 400 });
+          patch.callPhone = phone;
+          if (phone !== oldCallPhone) phoneChanges.push({ phoneType: "call", oldPhone: oldCallPhone, newPhone: phone });
+        }
+        if (data.whatsappPhone !== undefined) {
+          const phone = normalizeKenyanPhone(data.whatsappPhone);
+          if (!phone) return Response.json({ error: "Enter a valid Kenyan WhatsApp number.", code: "PHONE_INVALID" }, { status: 400 });
+          patch.whatsappPhone = phone;
+          if (phone !== oldWhatsappPhone) phoneChanges.push({ phoneType: "whatsapp", oldPhone: oldWhatsappPhone, newPhone: phone });
         }
         break;
       }
     }
 
+    // Apply the base edit first, then append contact history. The audit below
+    // therefore sees the new edit in its seven-day window.
     const [updated] = await db.update(propertyListings).set(patch).where(eq(propertyListings.id, id)).returning();
+    if (data.action === "update" && phoneChanges.length) {
+      await recordListingPhoneChanges(
+        id,
+        listing.agentId,
+        phoneChanges,
+        resolved.agent?.id || actor.userId || actor.actorName || "unknown",
+        actor.role === "scout_only" ? "scout" : resolved.isPlatformAdmin ? "admin" : "profile"
+      );
+    }
+
+    const hasTikTok = Boolean(updated.tiktokVideoId || updated.tiktokVideoUrl);
+    const shouldAudit = data.action === "update" && (isScout || hasTikTok);
+    if (shouldAudit) {
+      const prospective = {
+        ...updated,
+        // The row now contains the base edit; auditPatch is applied below.
+      };
+      try {
+        audit = await runListingAudit({
+          agent: listingAgent,
+          listing: prospective,
+          currentListingId: id,
+          rawUrl: data.tiktokVideoUrl || updated.tiktokVideoUrl || undefined,
+          postInquiryPhoneChange: data.inquiryContext && phoneChanges.length > 0,
+        });
+      } catch (error) {
+        // Fail closed if the evidence store itself is unavailable.
+        audit = evaluateListingAudit({
+          agent: listingAgent,
+          listing: prospective,
+          videoExists: false,
+          oembedError: error instanceof Error ? error.message : "Audit evidence is unavailable.",
+        });
+      }
+      const publish = decideAuditedPublish(listingAgent, audit.auditStatus, audit.reasons.join("; "));
+      const moderationStatus = audit.auditStatus === "blocked" ? "rejected" : publish.moderationStatus;
+      const moderationNote = audit.auditStatus === "blocked"
+        ? audit.reasons.join("; ") || "Blocked by the Anti-Scam Audit Gate."
+        : publish.allowed
+          ? updated.moderationStatus === "rejected" ? "Resubmitted after edits; ready for review." : ""
+          : publish.reason;
+      const [audited] = await db
+        .update(propertyListings)
+        .set({ ...auditPatch(audit), moderationStatus, moderationNote, updatedAt: new Date() })
+        .where(eq(propertyListings.id, id))
+        .returning();
+      Object.assign(updated, audited);
+    } else if (data.action === "update" && !resolved.isPlatformAdmin) {
+      // Preserve the legacy verification behavior for non-TikTok manager listings.
+      const publish = decidePublish(listingAgent);
+      if (!publish.allowed) {
+        const [held] = await db
+          .update(propertyListings)
+          .set({ moderationStatus: "pending", moderationNote: publish.reason, updatedAt: new Date() })
+          .where(eq(propertyListings.id, id))
+          .returning();
+        Object.assign(updated, held);
+      }
+    }
+    await syncApprovedListingsCount(listing.agentId);
+
     await writeAuditLog({
       agencyId: actor.agencyId,
       actor,
       action: `marketplace.listing.${data.action}`,
       entityType: "property_listing",
       entityId: id,
-      summary: `${listing.listingCode} ${data.action} → ${updated.availabilityStatus}/${updated.moderationStatus}`,
-      before: { availabilityStatus: listing.availabilityStatus, moderationStatus: listing.moderationStatus },
-      after: { availabilityStatus: updated.availabilityStatus, moderationStatus: updated.moderationStatus },
+      summary: `${listing.listingCode} ${data.action} → ${updated.availabilityStatus}/${updated.moderationStatus}/${updated.auditStatus}`,
+      before: { availabilityStatus: listing.availabilityStatus, moderationStatus: listing.moderationStatus, auditStatus: listing.auditStatus },
+      after: {
+        availabilityStatus: updated.availabilityStatus,
+        moderationStatus: updated.moderationStatus,
+        auditStatus: updated.auditStatus,
+        riskScore: updated.riskScore,
+        phoneChanges: phoneChanges.map((change) => ({ phoneType: change.phoneType, oldPhone: change.oldPhone, newPhone: change.newPhone })),
+      },
       ip: request.headers.get("x-forwarded-for") ?? "",
       userAgent: request.headers.get("user-agent") ?? "",
     });
-    return Response.json({ listing: updated });
+    return Response.json({ listing: updated, audit, phoneHistory: await getListingPhoneHistory(id) });
+  });
+}
+
+/** DELETE /api/marketplace/listings/[id] — owner or platform admin only. */
+export async function DELETE(request: NextRequest, context: { params: Promise<{ id: string }> }) {
+  return withDatabaseReady(async () => {
+    const actor = await resolveActorContext(request);
+    const denied = requireRoles(actor, ["admin", "scout_only"], "delete marketplace listings");
+    if (denied) return denied;
+    const { id } = await context.params;
+    const [listing] = await db.select().from(propertyListings).where(eq(propertyListings.id, id)).limit(1);
+    if (!listing) return notFoundResponse("Listing not found");
+    const resolved = await resolveMarketplaceActor(actor);
+    if (!canManageListing(resolved, listing)) return forbiddenResponse("Forbidden: you can only delete your own listings.");
+    if (!resolved.isPlatformAdmin && resolved.agent?.verificationStatus === "suspended") return forbiddenResponse("This agent profile is suspended.");
+    await db.delete(propertyListings).where(eq(propertyListings.id, id));
+    await syncApprovedListingsCount(listing.agentId);
+    await writeAuditLog({
+      agencyId: actor.agencyId,
+      actor,
+      action: "marketplace.listing.delete",
+      entityType: "property_listing",
+      entityId: id,
+      summary: `${listing.listingCode} deleted by ${resolved.agent?.fullName || "platform admin"}`,
+      before: { moderationStatus: listing.moderationStatus, auditStatus: listing.auditStatus },
+      ip: request.headers.get("x-forwarded-for") ?? "",
+      userAgent: request.headers.get("user-agent") ?? "",
+    });
+    return Response.json({ ok: true, id });
   });
 }

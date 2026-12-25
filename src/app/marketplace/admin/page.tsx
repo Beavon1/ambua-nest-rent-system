@@ -3,7 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getServerSession } from "@/lib/session";
 import { actorFromSession } from "@/lib/rbac";
-import { isPlatformOwnerActor } from "@/lib/marketplace/server";
+import { findAgentForActor, isPlatformOwnerActor } from "@/lib/marketplace/server";
 import { AdminQueue } from "@/components/marketplace/AdminQueue";
 import { PoweredByCredit } from "@/components/ComplianceFooter";
 
@@ -17,10 +17,18 @@ export const metadata: Metadata = {
 /** /marketplace/admin — Ambua Nest Realty (platform owner) only. */
 export default async function MarketplaceAdminPage() {
   const session = await getServerSession();
-  if (!session || session.role !== "admin") {
+  if (!session) {
     redirect("/agency-login?next=/marketplace/admin");
   }
-  const isOwner = await isPlatformOwnerActor(actorFromSession(session)).catch(() => false);
+  const actor = actorFromSession(session);
+  const boundAgent = await findAgentForActor(actor).catch(() => null);
+  if (boundAgent?.accountType === "scout_only" || session.role === "scout_only") {
+    redirect("/scout");
+  }
+  if (session.role !== "admin") {
+    redirect("/agency-login?next=/marketplace/admin");
+  }
+  const isOwner = await isPlatformOwnerActor(actor).catch(() => false);
   if (!isOwner) {
     redirect("/marketplace");
   }

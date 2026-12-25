@@ -11,6 +11,7 @@ import { writeAuditLog } from "@/lib/audit";
 import { canonicalArea, ELDORET_AREAS } from "@/lib/marketplace/constants";
 import { isUniqueViolation, newId, resolveMarketplaceActor } from "@/lib/marketplace/server";
 import { normalizeTikTokHandle } from "@/lib/marketplace/tiktok";
+import { marketplaceAgentDto } from "@/lib/marketplace/dto";
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +46,7 @@ export async function GET(request: NextRequest) {
         .where(eq(propertyListings.agentId, resolved.agent.id));
       if (row) stats = row;
     }
-    return Response.json({ agent: resolved.agent, isPlatformAdmin: resolved.isPlatformAdmin, stats, areas: ELDORET_AREAS });
+    return Response.json({ agent: resolved.agent ? marketplaceAgentDto(resolved.agent) : null, isPlatformAdmin: resolved.isPlatformAdmin, stats, areas: ELDORET_AREAS });
   });
 }
 
@@ -129,7 +130,7 @@ export async function POST(request: NextRequest) {
           ip: request.headers.get("x-forwarded-for") ?? "",
           userAgent: request.headers.get("user-agent") ?? "",
         });
-        return Response.json({ agent: updated, reverify });
+        return Response.json({ agent: marketplaceAgentDto(updated), reverify });
       }
 
       const [created] = await db
@@ -157,7 +158,7 @@ export async function POST(request: NextRequest) {
         ip: request.headers.get("x-forwarded-for") ?? "",
         userAgent: request.headers.get("user-agent") ?? "",
       });
-      return Response.json({ agent: created }, { status: 201 });
+      return Response.json({ agent: marketplaceAgentDto(created) }, { status: 201 });
     } catch (error) {
       if (isUniqueViolation(error)) {
         return Response.json({ error: "That phone number is already registered to another agent. Use a different number or contact Ambua Nest Realty." }, { status: 409 });

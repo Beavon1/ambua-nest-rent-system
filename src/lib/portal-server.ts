@@ -20,6 +20,8 @@ export { portalPathForRole } from "./session";
 
 /** Resolves the current session for a Server Component. */
 export async function loadPortalContext(): Promise<PortalContext | null> {
+  // getServerSession applies the same marketplace scope as the API guards,
+  // including legacy admin-cookie downgrades, before any workspace payload.
   const session = await getServerSession();
   if (!session) return null;
 

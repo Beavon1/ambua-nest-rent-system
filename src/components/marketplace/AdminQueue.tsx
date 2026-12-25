@@ -10,16 +10,16 @@ import React, { useCallback, useEffect, useState } from "react";
 import { BadgeCheck, Ban, CheckCircle2, MessageSquareText, RotateCcw } from "lucide-react";
 import { api, card, errorText, Pill, primaryButton, quietButton } from "@/components/ui-kit";
 import { UNIT_TYPE_LABELS, type UnitType } from "@/lib/marketplace/constants";
-import type { HouseRequestRow, MarketplaceAgentRow, PropertyListingRow, WhatsappInboundLogRow } from "@/db/schema";
+import type { HouseRequestRow, ListingPhoneHistoryRow, MarketplaceAgentRow, PropertyListingRow, WhatsappInboundLogRow } from "@/db/schema";
 import { AvailabilityPill, ModerationPill, StatusPill } from "./AgentWorkspace";
 
 interface AgentsResponse {
-  agents: Array<{ agent: MarketplaceAgentRow; workspaceName: string | null; listingCount: number; liveCount: number }>;
+  agents: Array<{ agent: Omit<MarketplaceAgentRow, "scoutAccessCodeHash">; workspaceName: string | null; listingCount: number; liveCount: number }>;
   counts: { pending: number; verified: number; suspended: number };
   listingCounts: { pending: number; live: number };
 }
 interface ListingsResponse {
-  listings: Array<{ listing: PropertyListingRow; agentName: string; agencyName: string; agentPhone: string; agentStatus: string }>;
+  listings: Array<{ listing: PropertyListingRow; agentName: string; agencyName: string; agentPhone: string; agentStatus: string; agentAccountType: string; trustedBypass: boolean; phoneHistory: ListingPhoneHistoryRow[] }>;
 }
 interface RequestsResponse {
   requests: HouseRequestRow[];
@@ -61,7 +61,7 @@ export function AdminQueue() {
     void refresh();
   }, [refresh]);
 
-  const agentAction = async (id: string, action: "verify" | "suspend" | "reset_pending") => {
+  const agentAction = async (id: string, action: "verify" | "suspend" | "reset_pending" | "grant_trusted_bypass" | "revoke_trusted_bypass") => {
     const note = action === "suspend" ? prompt("Reason for suspension (shown to the agent):") ?? "" : "";
     if (action === "suspend" && note === null) return;
     setBusy(id);
@@ -132,6 +132,8 @@ export function AdminQueue() {
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-extrabold text-slate-900">{agent.fullName}</h3>
                   <StatusPill status={agent.verificationStatus} />
+                  {agent.accountType === "scout_only" ? <Pill tone="neutral">Scout</Pill> : null}
+                  {agent.trustedBypass ? <Pill tone="good">Trusted bypass</Pill> : null}
                 </div>
                 <p className="text-xs text-slate-600">{agent.agencyName || "Independent scout"} · workspace: {workspaceName ?? agent.agencyId}</p>
                 <p className="text-xs text-slate-600">
@@ -140,13 +142,17 @@ export function AdminQueue() {
                   <a className="font-semibold text-forest" href={`https://wa.me/${agent.whatsappPhone || agent.phone}`} target="_blank" rel="noopener noreferrer">WhatsApp</a>
                   {" · "}ID/BRS: <span className="font-mono">{agent.idOrBrsRef || "—"}</span>
                 </p>
-                <p className="text-[11px] text-slate-500">Estates: {agent.eldoretAreas.join(", ") || "—"} · {listingCount} listing(s), {liveCount} live · registered {fmt(agent.createdAt)}</p>
+                <p className="text-[11px] text-slate-500">Estates: {(agent.operatingEstates?.length ? agent.operatingEstates : agent.eldoretAreas).join(", ") || "—"} · {agent.primaryCounty}/{agent.primaryCity} · {listingCount} listing(s), {liveCount} live · registered {fmt(agent.createdAt)}</p>
+                {agent.accountType === "scout_only" ? <p className="text-[11px] text-slate-500">TikTok: {agent.tiktokHandle ? `@${agent.tiktokHandle}` : "—"} · Allowed secondary pages: {agent.allowedSecondaryHandles.join(", ") || "—"}</p> : null}
                 {agent.verifiedAt ? <p className="text-[11px] text-slate-500">Verified by {agent.verifiedBy} on {fmt(agent.verifiedAt)}</p> : null}
                 {agent.verificationNote ? <p className="text-[11px] italic text-amber-800">{agent.verificationNote}</p> : null}
               </div>
               <div className="flex shrink-0 flex-wrap gap-2">
                 {agent.verificationStatus !== "verified" ? (
-                  <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, "verify")} className={primaryButton}><BadgeCheck className="h-4 w-4" /> Verify</button>
+                  <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, "verify")} className={primaryButton}><BadgeCheck className="h-4 w-4" /> {agent.accountType === "scout_only" ? "Verify Scout" : "Verify"}</button>
+                ) : null}
+                {agent.accountType === "scout_only" && agent.verificationStatus === "verified" ? (
+                  <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, agent.trustedBypass ? "revoke_trusted_bypass" : "grant_trusted_bypass")} className={agent.trustedBypass ? quietButton : primaryButton}><BadgeCheck className="h-4 w-4" /> {agent.trustedBypass ? "Revoke Bypass" : "Trusted Bypass"}</button>
                 ) : null}
                 {agent.verificationStatus !== "suspended" && agent.id !== "ambua-nest-primary-agent" ? (
                   <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, "suspend")} className={`${quietButton} text-rose-700`}><Ban className="h-4 w-4" /> Suspend</button>
@@ -163,7 +169,7 @@ export function AdminQueue() {
 
       {tab === "listings" ? (
         <div className="space-y-3">
-          {(listings?.listings ?? []).map(({ listing, agentName, agencyName, agentPhone, agentStatus }) => (
+          {(listings?.listings ?? []).map(({ listing, agentName, agencyName, agentPhone, agentStatus, agentAccountType, trustedBypass, phoneHistory }) => (
             <div key={listing.id} className={`${card} flex flex-col gap-3 sm:flex-row`}>
               <div className="h-44 w-full shrink-0 overflow-hidden rounded-xl bg-slate-900 sm:h-36 sm:w-28">
                 {listing.videoUrl ? <video src={listing.videoUrl} poster={listing.thumbnailUrl || undefined} controls muted playsInline preload="metadata" className="h-full w-full object-cover" /> : null}
@@ -179,6 +185,8 @@ export function AdminQueue() {
                   <span className="font-mono text-xs font-bold text-slate-500">{listing.listingCode}</span>
                   <ModerationPill status={listing.moderationStatus} />
                   <AvailabilityPill status={listing.availabilityStatus} />
+                  <Pill tone={listing.auditStatus === "clean" ? "good" : listing.auditStatus === "blocked" ? "bad" : "warn"}>Audit: {listing.auditStatus.replace("_", " ")} · risk {listing.riskScore}</Pill>
+                  {agentAccountType === "scout_only" ? <Pill tone="neutral">Scout{trustedBypass ? " · trusted" : ""}</Pill> : null}
                   {agentStatus !== "verified" ? <Pill tone="warn">Agent {agentStatus}</Pill> : null}
                 </div>
                 <h3 className="mt-1 text-sm font-extrabold text-slate-900">{listing.title}</h3>
@@ -187,8 +195,24 @@ export function AdminQueue() {
                 <p className="text-[11px] text-slate-500">Created {fmt(listing.createdAt)} · last confirmed {fmt(listing.lastConfirmedAt)} · {listing.viewsCount} views</p>
                 {listing.description ? <p className="mt-1 line-clamp-2 text-xs text-slate-600">{listing.description}</p> : null}
                 {listing.moderationNote ? <p className="text-[11px] italic text-amber-800">{listing.moderationNote}</p> : null}
+                {listing.auditFlags.length ? (
+                  <div className="mt-2 rounded-lg bg-amber-50 p-2 text-[11px] text-amber-900">
+                    <p className="font-bold">Anti-Scam audit flags</p>
+                    <ul className="mt-1 space-y-1">{listing.auditFlags.map((flag, index) => <li key={index}>• {typeof flag === "object" && flag && "message" in flag ? String(flag.message) : String(flag)}</li>)}</ul>
+                  </div>
+                ) : null}
+                {Object.keys(listing.oembedMetadata ?? {}).length ? (
+                  <p className="mt-2 break-words text-[11px] text-slate-600"><span className="font-bold">oEmbed:</span> @{String(listing.oembedMetadata.author_unique_id ?? listing.oembedMetadata.authorHandle ?? "unknown")} · {String(listing.oembedMetadata.title ?? listing.oembedMetadata.author_nickname ?? "Video metadata verified")}</p>
+                ) : null}
+                {phoneHistory.length ? (
+                  <div className="mt-2 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-700">
+                    <p className="font-bold">Phone-change history</p>
+                    {phoneHistory.map((entry) => <p key={entry.id} className="mt-1">{entry.phoneType}: {entry.oldPhone || "—"} → {entry.newPhone} · {entry.changedBy} · {entry.source} · {fmt(entry.changedAt)}</p>)}
+                  </div>
+                ) : null}
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {listing.moderationStatus !== "live" ? <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "approve")} className={primaryButton}><CheckCircle2 className="h-4 w-4" /> Approve &amp; go live</button> : null}
+                  {listing.moderationStatus !== "live" && listing.auditStatus !== "blocked" ? <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "approve")} className={primaryButton}><CheckCircle2 className="h-4 w-4" /> Approve &amp; go live</button> : null}
+                  <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "re_audit")} className={quietButton}><RotateCcw className="h-4 w-4" /> Re-run audit</button>
                   {listing.moderationStatus !== "rejected" ? <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "reject")} className={`${quietButton} text-rose-700`}>Reject</button> : null}
                   {listing.availabilityStatus !== "taken" ? <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "mark_taken")} className={quietButton}>Mark taken</button> : <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "mark_available")} className={quietButton}>Mark available</button>}
                   <button type="button" disabled={busy === listing.id} onClick={() => void listingAction(listing.id, "confirm")} className={quietButton}>Confirm today</button>

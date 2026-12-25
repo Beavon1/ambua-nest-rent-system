@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
 import { marketplaceAgents, propertyListings } from "@/db/schema";
@@ -9,21 +9,26 @@ import { writeAuditLog } from "@/lib/audit";
 import { sanitizePlainLine } from "@/lib/sanitize";
 import { requireMarketplaceAdmin } from "@/lib/marketplace/admin-guard";
 import { PRIMARY_AGENT_ID } from "@/lib/marketplace/constants";
+import { normalizeTikTokHandle } from "@/lib/marketplace/tiktok";
+import { auditPatch, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
+import { adminMarketplaceAgentDto } from "@/lib/marketplace/dto";
 
 export const dynamic = "force-dynamic";
 
 const schema = z.object({
-  action: z.enum(["verify", "suspend", "reset_pending"]),
+  action: z.enum(["verify", "suspend", "reset_pending", "grant_trusted_bypass", "revoke_trusted_bypass"]),
   note: z.string().trim().max(300).optional().default(""),
-  /** On verify: also push the agent's pending listings live. */
+  allowedSecondaryHandles: z.array(z.string().trim().max(120)).max(20).optional(),
   publishPending: z.boolean().optional().default(true),
 });
 
 /**
- * PATCH /api/marketplace/admin/agents/[id] — approve / suspend an agent.
+ * PATCH /api/marketplace/admin/agents/[id]
  *
- * Suspending hides every live listing of that agent immediately (back to
- * `pending`), so a suspended scout can never keep advertising.
+ * Verification, suspension and trust decisions are platform-admin only. When
+ * verification or trust changes, pending/live rows are re-audited: clean rows
+ * may publish, review rows remain held unless trusted bypass suppresses them,
+ * and hard blocks are always rejected.
  */
 export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   return withDatabaseReady(async () => {
@@ -36,43 +41,78 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     const { id } = await context.params;
     const [agent] = await db.select().from(marketplaceAgents).where(eq(marketplaceAgents.id, id)).limit(1);
     if (!agent) return notFoundResponse("Agent not found");
-    if (agent.id === PRIMARY_AGENT_ID && parsed.data.action !== "verify") {
+    const isBypassAction = parsed.data.action === "grant_trusted_bypass" || parsed.data.action === "revoke_trusted_bypass";
+    if (isBypassAction && agent.accountType !== "scout_only") {
+      return Response.json({ error: "Trusted bypass applies only to scout profiles." }, { status: 400 });
+    }
+    if (parsed.data.action === "grant_trusted_bypass" && agent.verificationStatus !== "verified") {
+      return Response.json({ error: "Verify the scout before granting trusted bypass.", code: "SCOUT_NOT_VERIFIED" }, { status: 409 });
+    }
+    if (agent.id === PRIMARY_AGENT_ID && parsed.data.action !== "verify" && !isBypassAction) {
       return Response.json({ error: "The Ambua Nest Realty primary agency profile cannot be suspended." }, { status: 400 });
     }
 
     const note = sanitizePlainLine(parsed.data.note, 300);
     const by = actor.actorName || "Ambua Nest Realty";
     const now = new Date();
-    const status = parsed.data.action === "verify" ? "verified" : parsed.data.action === "suspend" ? "suspended" : "pending";
+    let status = agent.verificationStatus;
+    if (parsed.data.action === "verify") status = "verified";
+    else if (parsed.data.action === "suspend") status = "suspended";
+    else if (parsed.data.action === "reset_pending") status = "pending";
+    const trustedBypass = parsed.data.action === "grant_trusted_bypass"
+      ? true
+      : parsed.data.action === "revoke_trusted_bypass"
+        ? false
+        : agent.trustedBypass;
+    const allowedSecondaryHandles = parsed.data.allowedSecondaryHandles === undefined
+      ? agent.allowedSecondaryHandles
+      : parsed.data.allowedSecondaryHandles.map((handle) => normalizeTikTokHandle(handle)).filter((handle): handle is string => Boolean(handle));
 
     const [updated] = await db
       .update(marketplaceAgents)
       .set({
         verificationStatus: status,
-        verificationNote: note,
+        verificationNote: note || agent.verificationNote,
         verifiedBy: status === "verified" ? by : "",
         verifiedAt: status === "verified" ? now : null,
+        trustedBypass,
+        allowedSecondaryHandles,
         updatedAt: now,
       })
       .where(eq(marketplaceAgents.id, id))
       .returning();
 
     let listingsAffected = 0;
-    if (status === "verified" && parsed.data.publishPending) {
-      const rows = await db
-        .update(propertyListings)
-        .set({ moderationStatus: "live", moderationNote: "", updatedAt: now })
-        .where(and(eq(propertyListings.agentId, id), eq(propertyListings.moderationStatus, "pending")))
-        .returning({ id: propertyListings.id });
-      listingsAffected = rows.length;
-    } else if (status !== "verified") {
+    if (status !== "verified") {
+      // Suspended/pending profiles cannot keep public listings live.
       const rows = await db
         .update(propertyListings)
         .set({ moderationStatus: "pending", moderationNote: `Agent ${status}${note ? `: ${note}` : ""}`, updatedAt: now })
         .where(and(eq(propertyListings.agentId, id), eq(propertyListings.moderationStatus, "live")))
         .returning({ id: propertyListings.id });
       listingsAffected = rows.length;
+    } else if (parsed.data.publishPending) {
+      const candidates = await db
+        .select({ listing: propertyListings })
+        .from(propertyListings)
+        .where(and(eq(propertyListings.agentId, id), inArray(propertyListings.moderationStatus, ["pending", "live"])))
+        .limit(300);
+      for (const candidate of candidates) {
+        const audit = await runListingAudit({ agent: updated, listing: candidate.listing, currentListingId: candidate.listing.id });
+        const decision = audit.auditStatus === "blocked"
+          ? { moderationStatus: "rejected" as const, moderationNote: audit.reasons.join("; ") || "Blocked by Anti-Scam Audit Gate." }
+          : audit.auditStatus === "flagged_review" && !updated.trustedBypass
+            ? { moderationStatus: "pending" as const, moderationNote: audit.reasons.join("; ") }
+            : { moderationStatus: "live" as const, moderationNote: "" };
+        const [row] = await db
+          .update(propertyListings)
+          .set({ ...auditPatch(audit), ...decision, updatedAt: now })
+          .where(eq(propertyListings.id, candidate.listing.id))
+          .returning({ moderationStatus: propertyListings.moderationStatus });
+        if (row?.moderationStatus === "live" && candidate.listing.moderationStatus !== "live") listingsAffected += 1;
+      }
     }
+    await syncApprovedListingsCount(id);
 
     await writeAuditLog({
       agencyId: actor.agencyId,
@@ -80,12 +120,12 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       action: `marketplace.agent.${parsed.data.action}`,
       entityType: "marketplace_agent",
       entityId: id,
-      summary: `${agent.fullName} (${agent.phone}) → ${status}; ${listingsAffected} listing(s) ${status === "verified" ? "published" : "hidden"}`,
-      before: { verificationStatus: agent.verificationStatus },
-      after: { verificationStatus: status, note },
+      summary: `${agent.fullName} → ${status}; trusted_bypass=${trustedBypass}; ${listingsAffected} listing(s) newly live`,
+      before: { verificationStatus: agent.verificationStatus, trustedBypass: agent.trustedBypass },
+      after: { verificationStatus: status, trustedBypass, allowedSecondaryHandles, note },
       ip: request.headers.get("x-forwarded-for") ?? "",
       userAgent: request.headers.get("user-agent") ?? "",
     });
-    return Response.json({ agent: updated, listingsAffected });
+    return Response.json({ agent: adminMarketplaceAgentDto(updated), listingsAffected });
   });
 }

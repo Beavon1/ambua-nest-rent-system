@@ -46,7 +46,17 @@ export async function isPlatformOwnerActor(actor: ActorContext): Promise<boolean
 
 /** The agent profile bound to this session (workspace + staff login). */
 export async function findAgentForActor(actor: ActorContext): Promise<MarketplaceAgentRow | null> {
-  if (!actor.authenticated || actor.role !== "admin" || !actor.agencyId) return null;
+  if (!actor.authenticated || !actor.agencyId) return null;
+  if (actor.role === "scout_only") {
+    if (!actor.userId) return null;
+    const [scout] = await db
+      .select()
+      .from(marketplaceAgents)
+      .where(and(eq(marketplaceAgents.id, actor.userId), eq(marketplaceAgents.agencyId, actor.agencyId)))
+      .limit(1);
+    return scout?.accountType === "scout_only" ? scout : null;
+  }
+  if (actor.role !== "admin") return null;
   const [row] = await db
     .select()
     .from(marketplaceAgents)
@@ -108,6 +118,12 @@ export interface PublicListing {
   photoUrls: string[];
   amenities: string[];
   availabilityStatus: string;
+  /** Public audit badge data; flags are deliberately not exposed to tenants. */
+  auditStatus: "clean" | "flagged_review" | "blocked" | string;
+  riskScore: number;
+  auditedAt: string | null;
+  county: string;
+  city: string;
   lastConfirmedAt: string;
   viewsCount: number;
   createdAt: string;
@@ -155,6 +171,11 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
     photoUrls: Array.isArray(listing.photoUrls) ? listing.photoUrls : [],
     amenities: Array.isArray(listing.amenities) ? listing.amenities : [],
     availabilityStatus: listing.availabilityStatus,
+    auditStatus: listing.auditStatus,
+    riskScore: listing.riskScore,
+    auditedAt: listing.auditedAt ? listing.auditedAt.toISOString() : null,
+    county: listing.county,
+    city: listing.city,
     lastConfirmedAt: listing.lastConfirmedAt.toISOString(),
     viewsCount: listing.viewsCount,
     createdAt: listing.createdAt.toISOString(),
@@ -162,8 +183,10 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
       id: agent.id,
       name: agent.fullName,
       agencyName: agent.agencyName,
-      phone: agent.phone,
-      whatsappPhone: agent.whatsappPhone || agent.phone,
+      // Per-listing overrides are used for the Call / WhatsApp actions. Raw
+      // numbers are never copied into Open Graph metadata by /houses.
+      phone: listing.callPhone || agent.phone,
+      whatsappPhone: listing.whatsappPhone || agent.whatsappPhone || agent.phone,
       tiktokHandle: handle,
       tiktokProfileUrl: handle ? tiktokProfileUrl(handle) : null,
       verified: true,
@@ -192,6 +215,7 @@ function publicWhere(filters: Partial<ListingFilters>) {
   const conditions = [
     eq(propertyListings.moderationStatus, "live"),
     eq(marketplaceAgents.verificationStatus, "verified"),
+    sql`${propertyListings.auditStatus} <> 'blocked'`,
   ];
   if (filters.code) conditions.push(eq(propertyListings.listingCode, filters.code));
   const agentKey = normalizeAgentKey(filters.agent ?? "");
@@ -259,7 +283,12 @@ export async function getPublicAgentSummary(
       thumbnailUrl: sql<string>`COALESCE(MAX(NULLIF(${propertyListings.thumbnailUrl}, '')), '')`,
     })
     .from(propertyListings)
-    .where(and(eq(propertyListings.agentId, agent.id), eq(propertyListings.moderationStatus, "live"), eq(propertyListings.availabilityStatus, "available")));
+    .where(and(
+      eq(propertyListings.agentId, agent.id),
+      eq(propertyListings.moderationStatus, "live"),
+      eq(propertyListings.availabilityStatus, "available"),
+      sql`${propertyListings.auditStatus} <> 'blocked'`
+    ));
   return {
     name: agent.fullName,
     agencyName: agent.agencyName,

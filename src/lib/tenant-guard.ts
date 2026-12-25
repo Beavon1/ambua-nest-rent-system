@@ -270,6 +270,12 @@ export async function requireWriteAccess(
       { status: 401, headers: { "Cache-Control": "no-store" } }
     );
   }
+  if (actor.role === "scout_only") {
+    return Response.json(
+      { error: "Forbidden: scout_only accounts cannot access landlord, lease, rent-ledger or reconciliation routes.", code: "SCOUT_SCOPE_DENIED" },
+      { status: 403, headers: { "Cache-Control": "no-store" } }
+    );
+  }
   if (!actor.agencyId) {
     return Response.json(
       { error: "Forbidden: session is not bound to a workspace.", code: "NO_WORKSPACE" },
@@ -301,6 +307,12 @@ export async function requireReadAccess(
     return Response.json(
       { error: "Authentication required.", code: "UNAUTHENTICATED" },
       { status: 401, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+  if (actor.role === "scout_only") {
+    return Response.json(
+      { error: "Forbidden: scout_only accounts cannot access landlord, lease, rent-ledger or reconciliation routes.", code: "SCOUT_SCOPE_DENIED" },
+      { status: 403, headers: { "Cache-Control": "no-store" } }
     );
   }
   const loaded = await loadAgencySubscription(actor.agencyId);

@@ -81,7 +81,8 @@ export async function POST(request: NextRequest) {
       rotated.token,
       rotated.session.expiresAt,
       rotated.refreshToken,
-      rotated.refreshExpiresAt
+      rotated.refreshExpiresAt,
+      rotated.session.role
     );
   } catch (error) {
     console.error("[POST /api/auth/refresh] Error:", error instanceof Error ? error.message : error);

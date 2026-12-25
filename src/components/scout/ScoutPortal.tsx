@@ -1,0 +1,265 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { BadgeCheck, Clock3, Edit3, LogOut, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
+import { ELDORET_AREAS, UNIT_TYPE_LABELS, UNIT_TYPES } from "@/lib/marketplace/constants";
+import type { PropertyListingRow } from "@/db/schema";
+import type { MarketplaceAgentDto } from "@/lib/marketplace/dto";
+
+export type ScoutAgent = MarketplaceAgentDto;
+type Tab = "profile" | "units" | "post";
+
+interface ProfileResponse { agent: ScoutAgent; stats: { total: number; live: number; pending: number; flagged: number; blocked: number }; areas: string[] }
+interface ListingsResponse { listings: PropertyListingRow[] }
+interface AuditResult { message?: string; listing?: PropertyListingRow }
+
+function dateText(value: string | Date | null | undefined): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" });
+}
+
+export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
+  const [agent, setAgent] = useState<ScoutAgent>(initialAgent);
+  const [listings, setListings] = useState<PropertyListingRow[]>([]);
+  const [stats, setStats] = useState<ProfileResponse["stats"]>({ total: 0, live: 0, pending: 0, flagged: 0, blocked: 0 });
+  const [tab, setTab] = useState<Tab>("units");
+  const [editing, setEditing] = useState<PropertyListingRow | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [profile, mine] = await Promise.all([
+        api<ProfileResponse>("/api/scout/profile"),
+        api<ListingsResponse>("/api/scout/listings"),
+      ]);
+      setAgent(profile.agent);
+      setStats(profile.stats);
+      setListings(mine.listings);
+      setError("");
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- load only this scout's own data
+    void refresh();
+  }, [refresh]);
+
+  const saveUnit = async (id: string | null, payload: object) => {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api<AuditResult>(id ? `/api/scout/listings/${id}` : "/api/scout/listings", {
+        method: id ? "PATCH" : "POST",
+        body: JSON.stringify(id ? { ...payload, action: "update" } : payload),
+      });
+      setNotice(result.message || (id ? "Listing updated and re-audited." : "Unit submitted for Anti-Scam Audit."));
+      setEditing(null);
+      setTab("units");
+      await refresh();
+    } catch (err) {
+      setError(errorText(err));
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unitAction = async (listing: PropertyListingRow, action: "mark_taken" | "mark_available" | "confirm" | "archive") => {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/api/scout/listings/${listing.id}`, { method: "PATCH", body: JSON.stringify({ action }) });
+      await refresh();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (listing: PropertyListingRow) => {
+    if (!window.confirm(`Delete ${listing.listingCode}? This cannot be undone.`)) return;
+    setBusy(true);
+    try {
+      await api(`/api/scout/listings/${listing.id}`, { method: "DELETE" });
+      await refresh();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const logout = async () => {
+    await api("/api/auth/session", { method: "DELETE" }).catch(() => undefined);
+    window.location.href = "/scout";
+  };
+
+  return (
+    <div className="space-y-4">
+      <header className={`${card} flex flex-wrap items-center justify-between gap-3`}>
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-forest">Ambua Nest Realty · Scout Portal</p>
+          <h1 className="mt-1 text-xl font-extrabold text-slate-900">{agent.fullName}</h1>
+          <p className="text-xs text-slate-500">@ {agent.tiktokHandle || "TikTok handle not set"} · {agent.primaryCity}, {agent.primaryCounty}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {agent.verificationStatus === "verified" ? <Pill tone="good"><BadgeCheck className="mr-1 h-3.5 w-3.5" /> Verified scout</Pill> : agent.verificationStatus === "suspended" ? <Pill tone="bad">Suspended</Pill> : <Pill tone="warn"><Clock3 className="mr-1 h-3.5 w-3.5" /> {agent.verificationStatus}</Pill>}
+          <button type="button" onClick={() => void logout()} className={quietButton}><LogOut className="h-4 w-4" /> Sign out</button>
+        </div>
+      </header>
+
+      {agent.verificationStatus !== "verified" ? (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" />
+          <div><p className="font-bold">{agent.verificationStatus === "suspended" ? "Your Scout account is suspended." : "Your profile is awaiting Ambua Nest Realty verification."}</p><p className="mt-1 text-xs">You can save a unit, but it will not appear publicly until verification and the Anti-Scam Audit are complete.{agent.verificationNote ? ` Note: ${agent.verificationNote}` : ""}</p></div>
+        </div>
+      ) : null}
+      {error ? <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-700">{error}</p> : null}
+      {notice ? <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{notice}</p> : null}
+
+      <nav className="flex gap-2 overflow-x-auto" aria-label="Scout Portal sections">
+        <TabButton active={tab === "profile"} onClick={() => setTab("profile")}>Profile &amp; TikTok Handle</TabButton>
+        <TabButton active={tab === "units"} onClick={() => { setTab("units"); setEditing(null); }}>My Units ({listings.length})</TabButton>
+        <TabButton active={tab === "post"} onClick={() => { setTab("post"); setEditing(null); }} disabled={agent.verificationStatus === "suspended"}>Post Unit</TabButton>
+      </nav>
+
+      {tab === "profile" ? <ProfilePanel agent={agent} onSaved={async (updated) => { setAgent(updated); setNotice(updated.verificationStatus === "verified" ? "Profile saved." : "Profile saved. Re-verification may be required."); await refresh(); }} /> : null}
+      {tab === "post" && agent.verificationStatus !== "suspended" ? <UnitForm agent={agent} onSave={(payload) => saveUnit(null, payload)} busy={busy} submitLabel="Submit unit for audit" /> : null}
+      {tab === "units" ? (
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-extrabold text-slate-900">My Units</h2><button type="button" className={quietButton} onClick={() => { setEditing(null); setTab("post"); }}><Plus className="h-4 w-4" /> Post another unit</button></div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Stat label="Total" value={stats.total} /><Stat label="Live" value={stats.live} /><Stat label="In review" value={stats.pending + stats.flagged} /><Stat label="Blocked" value={stats.blocked} /></div>
+          {editing ? <UnitForm key={editing.id} agent={agent} initial={editing} onSave={(payload) => saveUnit(editing.id, payload)} busy={busy} submitLabel="Save & re-audit" onCancel={() => setEditing(null)} /> : null}
+          <div className="space-y-3">
+            {listings.map((listing) => (
+              <article key={listing.id} className={`${card} space-y-3`}>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div><p className="font-mono text-xs font-bold text-slate-500">{listing.listingCode}</p><h3 className="mt-1 text-sm font-extrabold text-slate-900">{listing.title}</h3><p className="mt-1 text-xs text-slate-600">{UNIT_TYPE_LABELS[listing.unitType as keyof typeof UNIT_TYPE_LABELS] ?? listing.unitType} · {listing.eldoretArea} · KES {listing.monthlyRentKes.toLocaleString("en-KE")}/month</p></div>
+                  <div className="flex flex-wrap gap-1"><Pill tone={listing.moderationStatus === "live" ? "good" : listing.moderationStatus === "rejected" ? "bad" : "warn"}>{listing.moderationStatus}</Pill><Pill tone={listing.auditStatus === "clean" ? "good" : listing.auditStatus === "blocked" ? "bad" : "warn"}>{listing.auditStatus.replace("_", " ")}</Pill></div>
+                </div>
+                <p className="text-xs text-slate-500">Risk {listing.riskScore}/100 · audited {dateText(listing.auditedAt)} · {listing.availabilityStatus}</p>
+                {Array.isArray(listing.auditFlags) && listing.auditFlags.length ? <ul className="space-y-1 text-xs text-amber-800">{listing.auditFlags.map((flag, index) => <li key={index}>• {typeof flag === "object" && flag && "message" in flag ? String(flag.message) : String(flag)}</li>)}</ul> : null}
+                {listing.moderationNote ? <p className="text-xs italic text-rose-700">{listing.moderationNote}</p> : null}
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={busy} onClick={() => setEditing(listing)} className={quietButton}><Edit3 className="h-4 w-4" /> Edit</button>
+                  {listing.availabilityStatus === "taken" ? <button type="button" disabled={busy} onClick={() => void unitAction(listing, "mark_available")} className={quietButton}>Mark available</button> : <button type="button" disabled={busy} onClick={() => void unitAction(listing, "mark_taken")} className={quietButton}>Mark taken</button>}
+                  <button type="button" disabled={busy} onClick={() => void unitAction(listing, "confirm")} className={quietButton}>Confirm today</button>
+                  <button type="button" disabled={busy} onClick={() => void remove(listing)} className={`${quietButton} text-rose-700`}><Trash2 className="h-4 w-4" /> Delete</button>
+                </div>
+              </article>
+            ))}
+            {!listings.length ? <p className={`${card} text-sm text-slate-500`}>No units yet. Use Post Unit to add your first TikTok walkthrough.</p> : null}
+          </div>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+function TabButton({ active, onClick, disabled, children }: { active: boolean; onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
+  return <button type="button" disabled={disabled} onClick={onClick} className={`shrink-0 rounded-full px-3.5 py-2 text-xs font-bold disabled:opacity-40 ${active ? "bg-forest text-white" : "border border-hairline-strong bg-white text-slate-700"}`}>{children}</button>;
+}
+
+function Stat({ label, value }: { label: string; value: number }) {
+  return <div className="rounded-xl bg-group p-3"><p className="num text-xl font-extrabold text-slate-900">{value}</p><p className="text-[11px] font-semibold text-slate-500">{label}</p></div>;
+}
+
+function ProfilePanel({ agent, onSaved }: { agent: ScoutAgent; onSaved: (agent: ScoutAgent) => Promise<void> }) {
+  const [fullName, setFullName] = useState(agent.fullName);
+  const [callPhone, setCallPhone] = useState(agent.phone);
+  const [whatsappPhone, setWhatsappPhone] = useState(agent.whatsappPhone || agent.phone);
+  const [primaryCounty, setPrimaryCounty] = useState(agent.primaryCounty);
+  const [primaryCity, setPrimaryCity] = useState(agent.primaryCity);
+  const [estates, setEstates] = useState<string[]>(agent.operatingEstates ?? []);
+  const [tiktokHandle, setTiktokHandle] = useState(agent.tiktokHandle ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [accessCode, setAccessCode] = useState("");
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true); setError(""); setAccessCode("");
+    try {
+      const result = await api<{ agent: ScoutAgent }>("/api/scout/profile", { method: "PATCH", body: JSON.stringify({ fullName, callPhone, whatsappPhone, primaryCounty, primaryCity, operatingEstates: estates, tiktokHandle }) });
+      await onSaved(result.agent);
+    } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
+  };
+  const rotate = async () => {
+    setBusy(true); setError("");
+    try { const result = await api<{ accessCode: string }>("/api/scout/profile", { method: "PATCH", body: JSON.stringify({ action: "rotate_access_code" }) }); setAccessCode(result.accessCode); }
+    catch (err) { setError(errorText(err)); } finally { setBusy(false); }
+  };
+
+  return (
+    <form onSubmit={submit} className={`${card} space-y-4`}>
+      <div><h2 className="text-base font-extrabold text-slate-900">Profile &amp; TikTok Handle</h2><p className="mt-1 text-xs text-slate-500">Only you can edit this profile. Changing your identity or TikTok handle requires re-verification.</p></div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Full name"><input className={field} required minLength={2} value={fullName} onChange={(e) => setFullName(e.target.value)} /></Field>
+        <Field label="TikTok handle"><input className={field} required maxLength={120} value={tiktokHandle} onChange={(e) => setTiktokHandle(e.target.value)} /></Field>
+        <Field label="Call phone"><input className={field} required inputMode="tel" value={callPhone} onChange={(e) => setCallPhone(e.target.value)} /></Field>
+        <Field label="WhatsApp number"><input className={field} required inputMode="tel" value={whatsappPhone} onChange={(e) => setWhatsappPhone(e.target.value)} /></Field>
+        <Field label="Primary county"><input className={field} required value={primaryCounty} onChange={(e) => setPrimaryCounty(e.target.value)} /></Field>
+        <Field label="Primary city"><input className={field} required value={primaryCity} onChange={(e) => setPrimaryCity(e.target.value)} /></Field>
+      </div>
+      <div><p className="mb-2 text-xs font-semibold text-slate-600">Operating estates</p><div className="flex flex-wrap gap-2">{ELDORET_AREAS.map((area) => { const active = estates.includes(area); return <button key={area} type="button" aria-pressed={active} onClick={() => setEstates((prev) => active ? prev.filter((item) => item !== area) : [...prev, area])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${active ? "border-forest bg-forest text-white" : "border-hairline-strong bg-white text-slate-700"}`}>{area}</button>; })}</div></div>
+      {error ? <p role="alert" className="text-sm font-semibold text-rose-700">{error}</p> : null}
+      {accessCode ? <div className="rounded-xl bg-slate-900 p-3 text-white"><p className="text-xs">New one-time sign-in code — save it now:</p><code className="mt-1 block select-all break-all font-bold">{accessCode}</code></div> : null}
+      <div className="flex flex-wrap gap-2"><button type="submit" disabled={busy || !estates.length} className={primaryButton}>{busy ? "Saving…" : "Save profile"}</button><button type="button" disabled={busy} onClick={() => void rotate()} className={quietButton}>Generate new sign-in code</button></div>
+    </form>
+  );
+}
+
+interface UnitPayload { title: string; description: string; unitType: string; eldoretArea: string; county: string; city: string; monthlyRentKes: number; depositKes: number; tiktokVideoUrl: string; callPhone: string; whatsappPhone: string; amenities: string[] }
+
+function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { agent: ScoutAgent; initial?: PropertyListingRow; onSave: (payload: UnitPayload) => Promise<void>; busy: boolean; submitLabel: string; onCancel?: () => void }) {
+  const [title, setTitle] = useState(initial?.title ?? "");
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const [unitType, setUnitType] = useState(initial?.unitType ?? "bedsitter");
+  const [area, setArea] = useState(initial?.eldoretArea ?? agent.operatingEstates?.[0] ?? ELDORET_AREAS[0]);
+  const [county, setCounty] = useState(initial?.county ?? agent.primaryCounty);
+  const [city, setCity] = useState(initial?.city ?? agent.primaryCity);
+  const [rent, setRent] = useState(String(initial?.monthlyRentKes ?? ""));
+  const [deposit, setDeposit] = useState(String(initial?.depositKes ?? 0));
+  const [tiktokUrl, setTiktokUrl] = useState(initial?.tiktokVideoUrl ?? "");
+  const [callPhone, setCallPhone] = useState(initial?.callPhone || agent.phone);
+  const [whatsappPhone, setWhatsappPhone] = useState(initial?.whatsappPhone || agent.whatsappPhone || agent.phone);
+  const [amenities, setAmenities] = useState((initial?.amenities ?? []).join(", "));
+  const [error, setError] = useState("");
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault(); setError("");
+    try {
+      await onSave({ title, description, unitType, eldoretArea: area, county, city, monthlyRentKes: Number(rent), depositKes: Number(deposit || 0), tiktokVideoUrl: tiktokUrl, callPhone, whatsappPhone, amenities: amenities.split(",").map((item) => item.trim()).filter(Boolean) });
+    } catch (err) { setError(errorText(err)); }
+  };
+
+  return (
+    <form onSubmit={submit} className={`${card} space-y-4`}>
+      <div><h2 className="text-base font-extrabold text-slate-900">{initial ? `Edit ${initial.listingCode}` : "Post Unit"}</h2><p className="mt-1 text-xs text-slate-500">TikTok video link only. No file uploads. The server verifies the video and checks the handle, location, rent and scam signals.</p></div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Unit title"><input className={field} required minLength={4} maxLength={140} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+        <Field label="Unit type"><select className={field} value={unitType} onChange={(e) => setUnitType(e.target.value)}>{UNIT_TYPES.map((type) => <option key={type} value={type}>{UNIT_TYPE_LABELS[type]}</option>)}</select></Field>
+        <Field label="Estate"><select className={field} value={area} onChange={(e) => setArea(e.target.value)}>{ELDORET_AREAS.map((item) => <option key={item} value={item}>{item}</option>)}</select></Field>
+        <Field label="County"><input className={field} required maxLength={80} value={county} onChange={(e) => setCounty(e.target.value)} /></Field>
+        <Field label="City"><input className={field} required maxLength={80} value={city} onChange={(e) => setCity(e.target.value)} /></Field>
+        <Field label="Monthly rent (KES)"><input className={field} required type="number" min={1000} max={2000000} value={rent} onChange={(e) => setRent(e.target.value)} /></Field>
+        <Field label="Deposit (KES)"><input className={field} type="number" min={0} max={5000000} value={deposit} onChange={(e) => setDeposit(e.target.value)} /></Field>
+        <Field label="Call phone"><input className={field} required inputMode="tel" value={callPhone} onChange={(e) => setCallPhone(e.target.value)} /></Field>
+        <Field label="WhatsApp number"><input className={field} required inputMode="tel" value={whatsappPhone} onChange={(e) => setWhatsappPhone(e.target.value)} /></Field>
+      </div>
+      <Field label="TikTok video URL"><input className={field} required type="url" placeholder="https://vm.tiktok.com/… or https://www.tiktok.com/@page/video/…" value={tiktokUrl} onChange={(e) => setTiktokUrl(e.target.value)} /></Field>
+      <Field label="Description"><textarea className={field} rows={3} maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+      <Field label="Amenities (comma separated)"><input className={field} value={amenities} onChange={(e) => setAmenities(e.target.value)} placeholder="Water 24/7, Parking, Balcony" /></Field>
+      {error ? <p role="alert" className="text-sm font-semibold text-rose-700">{error}</p> : null}
+      <div className="flex flex-wrap gap-2"><button type="submit" disabled={busy} className={primaryButton}>{busy ? "Auditing…" : submitLabel}</button>{onCancel ? <button type="button" onClick={onCancel} className={quietButton}>Cancel</button> : null}</div>
+    </form>
+  );
+}

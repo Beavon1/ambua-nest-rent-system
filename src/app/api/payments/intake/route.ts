@@ -10,6 +10,7 @@ import {
   requireActorScope,
   requireRoles,
   resolveActorContext,
+  type ActorContext,
 } from "@/lib/rbac";
 import { requireWriteAccess } from "@/lib/tenant-guard";
 import { staffCan } from "@/lib/staff";
@@ -47,7 +48,7 @@ const bodySchema = z.object({
  * `undefined` for non-landlord actors, meaning "no restriction".
  */
 async function actorPlotScope(actor: {
-  role: "admin" | "landlord" | "caretaker" | "tenant";
+  role: ActorContext["role"];
   agencyId: string;
   landlordName: string;
   caretakerName: string;

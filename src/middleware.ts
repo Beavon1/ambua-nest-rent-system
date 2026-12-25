@@ -2,9 +2,13 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   corsHeadersForOrigin,
   edgeIpAllowed,
-  isAllowedOrigin,
+  isAllowedOrigin as isEdgeAllowedOrigin,
   isBillingKillSwitch,
 } from "@/lib/platform-billing-edge-security";
+import {
+  corsHeaders as publicApiCorsHeaders,
+  isAllowedOrigin as isPublicApiOriginAllowed,
+} from "@/lib/marketplace/cors";
 
 /**
  * Edge gate.
@@ -15,7 +19,13 @@ import {
  *     `frame-ancestors 'none'` on every response (including redirects and
  *     preflights); browser Origin locked to
  *     `https://portal.ambuanestrealty.co.ke` and
- *     `https://www.ambuanestrealty.co.ke`.
+ *     `https://www.ambuanestrealty.co.ke`. The public marketplace APIs under
+ *     `/api/public/*` (the `/houses` feed and its "Post a House Request"
+ *     form, called cross-origin from the www site) use the wider public
+ *     allowlist in `src/lib/marketplace/cors.ts` — apex domain,
+ *     `PUBLIC_API_EXTRA_ORIGINS`, and localhost/preview origins outside
+ *     production. Every other API keeps the strict billing-origin list, so
+ *     widening the public feed can never widen payment or workspace calls.
  *  2. DARAJA IP ALLOWLIST — when `MPESA_CALLBACK_ALLOWED_IPS` is set, Safaricom
  *     callbacks are checked at the edge before any route handler runs.
  *  3. BILLING KILL SWITCH — `MPESA_BILLING_KILL_SWITCH=true` rejects new STK
@@ -34,6 +44,7 @@ import {
  */
 
 const SESSION_COOKIE = "ambua_session";
+const SCOUT_ONLY_COOKIE = "ambua_scout_only";
 
 const PUBLIC_TOKEN_PORTAL = /^\/portal\/(caretaker|landlord|tenant)\/[A-Za-z0-9_-]{24,200}\/?$/;
 
@@ -62,7 +73,82 @@ const PRIVATE_PREFIXES = [
   "/agreement",
   "/sign",
   "/marketplace",
+  "/scout",
 ];
+
+// A scout marker is only defence in depth; the database session and account_type
+// are re-checked by every protected route. These prefixes must never be exposed
+// to a scout_only session, even if a legacy cookie was copied or a marker was set.
+const SCOUT_FORBIDDEN_PREFIXES = [
+  "/dashboard",
+  "/portal",
+  "/admin",
+  "/super-admin",
+  "/marketplace/admin",
+  "/api/workspace",
+  "/api/payments",
+  "/api/mpesa",
+  "/api/admin/payments",
+  "/api/plots",
+  "/api/tenants",
+  "/api/remittances",
+  "/api/commissions",
+  "/api/leases",
+  "/api/rent",
+  "/api/landlord",
+  "/api/marketplace/admin",
+  "/api/marketplace/agents",
+  "/api/marketplace/uploads",
+  "/api/auth/access-codes",
+  "/api/auth/agency-login",
+  "/api/auth/login",
+  "/api/auth/workspace",
+  "/api/onboarding",
+  "/api/team",
+  "/api/account",
+  "/api/whatsapp",
+];
+
+function isScoutForbiddenPath(pathname: string): boolean {
+  return SCOUT_FORBIDDEN_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+}
+
+// API isolation is allowlist-based, so adding a new management endpoint cannot
+// accidentally expose it to a scout_only session. These are the only API
+// families the Scout Portal itself uses (plus public feed/session utilities).
+const SCOUT_ALLOWED_API_PREFIXES = [
+  "/api/scout",
+  "/api/marketplace/listings",
+  "/api/public",
+  "/api/auth/session",
+  "/api/auth/refresh",
+  "/api/health",
+];
+
+function isScoutAllowedApiPath(pathname: string): boolean {
+  return SCOUT_ALLOWED_API_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+}
+
+const SCOUT_ALLOWED_PUBLIC_PAGES = new Set([
+  "/",
+  "/login",
+  "/houses",
+  "/robots.txt",
+  "/sitemap.xml",
+  "/manifest.webmanifest",
+]);
+
+function isScoutAllowedPagePath(pathname: string): boolean {
+  if (SCOUT_ALLOWED_PUBLIC_PAGES.has(pathname)) return true;
+  if (pathname === "/scout" || pathname.startsWith("/scout/")) return true;
+  if (pathname === "/houses" || pathname.startsWith("/houses/")) return true;
+  // Next.js runtime requests must remain available for the Scout UI.
+  return pathname.startsWith("/_next/");
+}
 
 /** `/signup` shares the `/sign` prefix, so it is explicitly protected here. */
 const PUBLIC_ROUTES = new Set(["/", "/signup", "/houses", "/robots.txt", "/sitemap.xml"]);
@@ -111,31 +197,67 @@ function withNoIndex(response: NextResponse): NextResponse {
 function isPrivatePath(pathname: string): boolean {
   if (PUBLIC_ROUTES.has(pathname)) return false;
   if (pathname === "/signup" || pathname.startsWith("/signup/")) return false;
+  // Registration and scout sign-in are public entry points; the portal itself
+  // remains private/noindex and is authorised by the server component/API.
+  if (pathname === "/scout/register" || pathname === "/scout/login") return false;
   return PRIVATE_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
   );
 }
 
-function jsonError(status: number, code: string, error: string): NextResponse {
+function jsonError(status: number, code: string, error: string, cors: Record<string, string> = {}): NextResponse {
   return withEdgeSecurityHeaders(
-    NextResponse.json({ error, code }, { status, headers: { "Cache-Control": "no-store" } })
+    NextResponse.json(
+      { error, code },
+      { status, headers: { "Cache-Control": "no-store", ...cors } }
+    )
   );
+}
+
+/** Public feed APIs (`/api/public/*`) follow the marketplace CORS allowlist. */
+function isPublicApiPath(pathname: string): boolean {
+  return pathname === "/api/public" || pathname.startsWith("/api/public/");
 }
 
 export function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const isApi = pathname === "/api" || pathname.startsWith("/api/");
+  const publicApi = isPublicApiPath(pathname);
+  const origin = request.headers.get("origin");
+  // CORS headers matching this path's allowlist. Computed once so preflights,
+  // middleware-generated errors and pass-through responses all agree — an
+  // error response without `Access-Control-Allow-Origin` surfaces in the
+  // browser as an opaque CORS failure instead of the real JSON error (this
+  // is what broke "Post a House Request" from the apex/preview origins: the
+  // edge rejected origins the route-level public CORS would have allowed).
+  const corsForPath = publicApi
+    ? publicApiCorsHeaders(request, "GET, POST, OPTIONS")
+    : corsHeadersForOrigin(origin);
+  const originAllowedForPath = (value: string | null) =>
+    publicApi ? isPublicApiOriginAllowed(value) : isEdgeAllowedOrigin(value);
+
+  const scoutMarked = request.cookies.get(SCOUT_ONLY_COOKIE)?.value === "1";
+  if (scoutMarked && isScoutForbiddenPath(pathname)) {
+    return jsonError(403, "SCOUT_SCOPE_DENIED", "Scout-only accounts cannot access landlord, lease, rent-ledger, reconciliation or management routes.", corsForPath);
+  }
+  if (scoutMarked && isApi && !isScoutAllowedApiPath(pathname)) {
+    return jsonError(403, "SCOUT_SCOPE_DENIED", "This API is outside the Scout Portal scope.", corsForPath);
+  }
+  if (scoutMarked && !isApi && !isScoutAllowedPagePath(pathname)) {
+    return jsonError(403, "SCOUT_SCOPE_DENIED", "This page is outside the Scout Portal scope.", corsForPath);
+  }
 
   if (isApi) {
-    const origin = request.headers.get("origin");
-    // Browser requests may only come from the two official portal origins.
-    // Server-to-server callers (Daraja, cron, curl) send no Origin header.
-    if (origin && !isAllowedOrigin(origin)) {
-      return jsonError(403, "CORS_ORIGIN_DENIED", "Origin is not allowed.");
+    // Browser requests may only come from the official origins (strict list
+    // for workspace/billing APIs; the public marketplace list for
+    // `/api/public/*`). Server-to-server callers (Daraja, cron, curl) send
+    // no Origin header.
+    if (origin && !originAllowedForPath(origin)) {
+      return jsonError(403, "CORS_ORIGIN_DENIED", "Origin is not allowed.", corsForPath);
     }
-    const cors = corsHeadersForOrigin(origin);
+    const cors = corsForPath;
     if (request.method === "OPTIONS") {
-      if (!origin) return jsonError(403, "CORS_ORIGIN_DENIED", "Preflight requires an allowed Origin.");
+      if (!origin) return jsonError(403, "CORS_ORIGIN_DENIED", "Preflight requires an allowed Origin.", cors);
       const response = new NextResponse(null, { status: 204 });
       for (const [key, value] of Object.entries(cors)) response.headers.set(key, value);
       response.headers.set("Cache-Control", "no-store");
@@ -150,7 +272,7 @@ export function middleware(request: NextRequest) {
         const realIp = (request.headers.get("x-real-ip") ?? "").trim();
         const ip = realIp || xff;
         if (!edgeIpAllowed(ip, allowlist)) {
-          return jsonError(403, "IP_DENIED", "Callback source is not allowlisted.");
+          return jsonError(403, "IP_DENIED", "Callback source is not allowlisted.", cors);
         }
       }
     }
@@ -158,7 +280,7 @@ export function middleware(request: NextRequest) {
     // Immediate kill switch for new STK Push prompts; manual reconciliation
     // queues remain available for funds already received.
     if (pathname === "/api/payments/stk-push" && request.method === "POST" && isBillingKillSwitch()) {
-      return jsonError(423, "BILLING_PAUSED", "M-Pesa billing is temporarily paused.");
+      return jsonError(423, "BILLING_PAUSED", "M-Pesa billing is temporarily paused.", cors);
     }
   }
 
@@ -185,7 +307,7 @@ export function middleware(request: NextRequest) {
   }
 
   const response = NextResponse.next();
-  for (const [key, value] of Object.entries(corsHeadersForOrigin(request.headers.get("origin")))) {
+  for (const [key, value] of Object.entries(corsForPath)) {
     response.headers.set(key, value);
   }
   if (isPrivatePath(pathname)) {

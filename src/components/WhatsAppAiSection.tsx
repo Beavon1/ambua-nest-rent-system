@@ -53,9 +53,7 @@ export function WhatsAppAiSection({
   onRefresh,
   onToast,
 }: WhatsAppAiSectionProps) {
-  const [simRole, setSimRole] = useState<
-    "admin" | "landlord" | "caretaker" | "tenant" | "guest"
-  >(activeRole);
+  const [simRole, setSimRole] = useState<ViewRole | "guest">(activeRole);
 
   const effectiveRole = activeRole === "admin" ? simRole : activeRole;
 

@@ -146,7 +146,8 @@ export async function POST(request: NextRequest) {
       token,
       session.expiresAt,
       refreshToken,
-      refreshExpiresAt
+      refreshExpiresAt,
+      session.role
     );
   } catch (error) {
     console.error("[POST /api/auth/workspace] Error:", error);

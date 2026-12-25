@@ -179,7 +179,8 @@ export async function POST(request: NextRequest) {
       result.token,
       result.session.expiresAt,
       result.refreshToken,
-      result.refreshExpiresAt
+      result.refreshExpiresAt,
+      result.session.role
     );
   } catch (error) {
     console.error("[POST /api/auth/login] Error:", error);

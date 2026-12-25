@@ -14,6 +14,20 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AtSign, BadgeCheck, CheckCircle2, Clock3, Link2, ShieldAlert, Upload, Video } from "lucide-react";
 import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
 import { ELDORET_AREAS, UNIT_TYPE_LABELS, UNIT_TYPES, type UnitType } from "@/lib/marketplace/constants";
+import {
+  LISTING_LANDMARK_HELPER,
+  LISTING_LANDMARK_LABEL,
+  LISTING_LANDMARK_PLACEHOLDER,
+  LISTING_TITLE_LABEL,
+  LISTING_TITLE_PLACEHOLDER,
+  formatViewingFeeNotice,
+  parseViewingFeeKes,
+  VIEWING_FEE_FIELD,
+  VIEWING_FEE_HELPER,
+  VIEWING_FEE_LABEL,
+  VIEWING_FEE_PLACEHOLDER,
+} from "@/lib/marketplace/listing-copy";
+import { extractApproximateLandmark, formatListingLocation } from "@/lib/marketplace/location";
 import { normalizeTikTokHandle, parseTikTokVideoLink, tiktokProfileUrl } from "@/lib/marketplace/tiktok";
 import type { MarketplaceAgentRow, PropertyListingRow } from "@/db/schema";
 
@@ -245,6 +259,10 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
   const [area, setArea] = useState<string>(ELDORET_AREAS[0]);
   const [rent, setRent] = useState("");
   const [deposit, setDeposit] = useState("");
+  const [viewingFee, setViewingFee] = useState("");
+  const parsedFee = parseViewingFeeKes(viewingFee);
+  // Live preview of exactly what the public feed will say.
+  const feePreview = parsedFee.ok ? formatViewingFeeNotice(parsedFee.value) : null;
   const [amenities, setAmenities] = useState<string[]>([]);
   const [videoUrl, setVideoUrl] = useState("");
   const [source, setSource] = useState<"upload" | "tiktok">("upload");
@@ -281,6 +299,13 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
     event.preventDefault();
     setBusy(true);
     setError("");
+    // Same parser as the API so a negative/junk amount is caught before upload.
+    const fee = parseViewingFeeKes(viewingFee);
+    if (!fee.ok) {
+      setError(fee.message);
+      setBusy(false);
+      return;
+    }
     try {
       const created = await api<{ listing: PropertyListingRow; published: boolean; message: string }>("/api/marketplace/listings", {
         method: "POST",
@@ -292,6 +317,7 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
           eldoretArea: area,
           monthlyRentKes: Number(rent),
           depositKes: Number(deposit) || 0,
+          viewingFeeKes: fee.value ?? null,
           ...(source === "tiktok" ? { videoUrl: "", tiktokVideoUrl: tiktokUrl.trim() } : { videoUrl, tiktokVideoUrl: "" }),
           thumbnailUrl,
           amenities,
@@ -348,19 +374,42 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
       ) : null}
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Title"><input className={field} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Spacious 1BR with balcony, Kapsoya" required minLength={4} maxLength={140} /></Field>
+        <Field label={LISTING_TITLE_LABEL}><input className={field} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={LISTING_TITLE_PLACEHOLDER} required minLength={4} maxLength={140} /></Field>
         <Field label="Unit type">
           <select className={field} value={unitType} onChange={(e) => setUnitType(e.target.value as UnitType)}>
             {UNIT_TYPES.map((type) => <option key={type} value={type}>{UNIT_TYPE_LABELS[type]}</option>)}
           </select>
         </Field>
-        <Field label="Eldoret estate">
+        <Field label={LISTING_LANDMARK_LABEL}>
           <select className={field} value={area} onChange={(e) => setArea(e.target.value)}>
             {ELDORET_AREAS.map((name) => <option key={name} value={name}>{name}</option>)}
           </select>
         </Field>
+        <div className="sm:col-span-2 -mt-1 space-y-1 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
+          <p className="text-[11px] font-bold text-amber-900">{LISTING_LANDMARK_PLACEHOLDER}</p>
+          <p className="text-[11px] text-amber-800">{LISTING_LANDMARK_HELPER}</p>
+        </div>
         <Field label="Monthly rent (KES)"><input className={field} value={rent} onChange={(e) => setRent(e.target.value)} inputMode="numeric" placeholder="12000" required /></Field>
         <Field label="Deposit (KES)"><input className={field} value={deposit} onChange={(e) => setDeposit(e.target.value)} inputMode="numeric" placeholder="12000" /></Field>
+        <Field label={VIEWING_FEE_LABEL}>
+          <input
+            className={field}
+            name={VIEWING_FEE_FIELD}
+            value={viewingFee}
+            onChange={(e) => setViewingFee(e.target.value)}
+            inputMode="numeric"
+            type="number"
+            min={0}
+            step={50}
+            placeholder={VIEWING_FEE_PLACEHOLDER}
+          />
+        </Field>
+        <div className="space-y-1 rounded-xl bg-emerald-50 p-3 ring-1 ring-emerald-200">
+          <p className="text-[11px] font-semibold text-emerald-900">{VIEWING_FEE_HELPER}</p>
+          <p className="text-[11px] font-bold text-emerald-800">
+            {feePreview ? `Public listing will show: ${feePreview}` : "Public listing will show: Viewing fee charges apply"}
+          </p>
+        </div>
       </div>
       <Field label="Description"><textarea className={field} rows={3} value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} placeholder="Landmarks, distance to the stage, water schedule, what is included…" /></Field>
       <div>
@@ -468,9 +517,11 @@ function MyListings({ listings, onChanged, hasAgent, onCreate }: { listings: Pro
             </div>
             <h3 className="mt-1 text-sm font-extrabold text-slate-900">{listing.title}</h3>
             <p className="text-xs text-slate-600">
-              {UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType} · {listing.eldoretArea} · KES {listing.monthlyRentKes.toLocaleString("en-KE")}/month · {listing.viewsCount} views
+              {formatListingLocation(UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType, listing.eldoretArea, extractApproximateLandmark(listing.title, listing.description))} · KES {listing.monthlyRentKes.toLocaleString("en-KE")}/month · {listing.viewsCount} views
             </p>
+            <p className="text-[11px] font-bold text-amber-700">{formatViewingFeeNotice(listing.viewingFeeKes)}</p>
             <p className="text-[11px] text-slate-500">Last confirmed {fmtDate(listing.lastConfirmedAt)}</p>
+            <ViewingFeeEditor listing={listing} onChanged={onChanged} />
             {listing.moderationNote ? <p className="mt-1 text-[11px] italic text-amber-800">{listing.moderationNote}</p> : null}
             <div className="mt-2 flex flex-wrap gap-2">
               {listing.availabilityStatus !== "taken" ? (
@@ -492,6 +543,74 @@ function MyListings({ listings, onChanged, hasAgent, onCreate }: { listings: Pro
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+/**
+ * Edit the optional viewing fee on an existing listing (PATCH action=update).
+ * The public feed always says "Viewing fee charges apply"; this only decides
+ * whether an exact KES figure is shown upfront.
+ */
+function ViewingFeeEditor({ listing, onChanged }: { listing: PropertyListingRow; onChanged: () => Promise<void> }) {
+  const [value, setValue] = useState(listing.viewingFeeKes != null ? String(listing.viewingFeeKes) : "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    // Keep the field in step when a refresh returns a new stored amount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mirror the loaded row
+    setValue(listing.viewingFeeKes != null ? String(listing.viewingFeeKes) : "");
+  }, [listing.viewingFeeKes]);
+
+  const save = async () => {
+    const fee = parseViewingFeeKes(value);
+    if (!fee.ok) {
+      setError(fee.message);
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await api(`/api/marketplace/listings/${listing.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ action: "update", [VIEWING_FEE_FIELD]: fee.value ?? null }),
+      });
+      setNotice("Saved");
+      await onChanged();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 rounded-xl bg-group p-2.5">
+      <label className="block">
+        <span className="mb-1 block text-[11px] font-semibold text-slate-600">{VIEWING_FEE_LABEL}</span>
+        <input
+          className={field}
+          name={VIEWING_FEE_FIELD}
+          type="number"
+          inputMode="numeric"
+          min={0}
+          step={50}
+          placeholder={VIEWING_FEE_PLACEHOLDER}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+        />
+      </label>
+      <p className="mt-1 text-[10.5px] text-slate-500">{VIEWING_FEE_HELPER}</p>
+      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+        <button type="button" disabled={saving} onClick={() => void save()} className={quietButton}>
+          {saving ? "Saving…" : "Save viewing fee"}
+        </button>
+        {error ? <span className="text-[11px] font-semibold text-rose-600">{error}</span> : null}
+        {notice ? <span className="text-[11px] font-semibold text-emerald-700">{notice}</span> : null}
+      </div>
     </div>
   );
 }

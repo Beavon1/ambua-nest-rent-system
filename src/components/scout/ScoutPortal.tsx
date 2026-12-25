@@ -4,6 +4,20 @@ import React, { useCallback, useEffect, useState } from "react";
 import { BadgeCheck, Clock3, Edit3, LogOut, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
 import { ELDORET_AREAS, UNIT_TYPE_LABELS, UNIT_TYPES } from "@/lib/marketplace/constants";
+import {
+  LISTING_LANDMARK_HELPER,
+  LISTING_LANDMARK_LABEL,
+  LISTING_LANDMARK_PLACEHOLDER,
+  LISTING_TITLE_LABEL,
+  LISTING_TITLE_PLACEHOLDER,
+  formatViewingFeeNotice,
+  parseViewingFeeKes,
+  VIEWING_FEE_FIELD,
+  VIEWING_FEE_HELPER,
+  VIEWING_FEE_LABEL,
+  VIEWING_FEE_PLACEHOLDER,
+} from "@/lib/marketplace/listing-copy";
+import { extractApproximateLandmark, formatListingLocation } from "@/lib/marketplace/location";
 import type { PropertyListingRow } from "@/db/schema";
 import type { MarketplaceAgentDto } from "@/lib/marketplace/dto";
 
@@ -142,7 +156,7 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
             {listings.map((listing) => (
               <article key={listing.id} className={`${card} space-y-3`}>
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div><p className="font-mono text-xs font-bold text-slate-500">{listing.listingCode}</p><h3 className="mt-1 text-sm font-extrabold text-slate-900">{listing.title}</h3><p className="mt-1 text-xs text-slate-600">{UNIT_TYPE_LABELS[listing.unitType as keyof typeof UNIT_TYPE_LABELS] ?? listing.unitType} · {listing.eldoretArea} · KES {listing.monthlyRentKes.toLocaleString("en-KE")}/month</p></div>
+                  <div><p className="font-mono text-xs font-bold text-slate-500">{listing.listingCode}</p><h3 className="mt-1 text-sm font-extrabold text-slate-900">{listing.title}</h3><p className="mt-1 text-xs text-slate-600">{formatListingLocation(UNIT_TYPE_LABELS[listing.unitType as keyof typeof UNIT_TYPE_LABELS] ?? listing.unitType, listing.eldoretArea, extractApproximateLandmark(listing.title, listing.description))} · KES {listing.monthlyRentKes.toLocaleString("en-KE")}/month</p><p className="mt-1 text-[11px] font-bold text-amber-700">{formatViewingFeeNotice(listing.viewingFeeKes)}</p></div>
                   <div className="flex flex-wrap gap-1"><Pill tone={listing.moderationStatus === "live" ? "good" : listing.moderationStatus === "rejected" ? "bad" : "warn"}>{listing.moderationStatus}</Pill><Pill tone={listing.auditStatus === "clean" ? "good" : listing.auditStatus === "blocked" ? "bad" : "warn"}>{listing.auditStatus.replace("_", " ")}</Pill></div>
                 </div>
                 <p className="text-xs text-slate-500">Risk {listing.riskScore}/100 · audited {dateText(listing.auditedAt)} · {listing.availabilityStatus}</p>
@@ -217,7 +231,22 @@ function ProfilePanel({ agent, onSaved }: { agent: ScoutAgent; onSaved: (agent: 
   );
 }
 
-interface UnitPayload { title: string; description: string; unitType: string; eldoretArea: string; county: string; city: string; monthlyRentKes: number; depositKes: number; tiktokVideoUrl: string; callPhone: string; whatsappPhone: string; amenities: string[] }
+interface UnitPayload {
+  title: string;
+  description: string;
+  unitType: string;
+  eldoretArea: string;
+  county: string;
+  city: string;
+  monthlyRentKes: number;
+  depositKes: number;
+  /** Optional upfront viewing fee; `null` keeps "Viewing fee charges apply" without a figure. */
+  viewingFeeKes: number | null;
+  tiktokVideoUrl: string;
+  callPhone: string;
+  whatsappPhone: string;
+  amenities: string[];
+}
 
 function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { agent: ScoutAgent; initial?: PropertyListingRow; onSave: (payload: UnitPayload) => Promise<void>; busy: boolean; submitLabel: string; onCancel?: () => void }) {
   const [title, setTitle] = useState(initial?.title ?? "");
@@ -232,12 +261,33 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { age
   const [callPhone, setCallPhone] = useState(initial?.callPhone || agent.phone);
   const [whatsappPhone, setWhatsappPhone] = useState(initial?.whatsappPhone || agent.whatsappPhone || agent.phone);
   const [amenities, setAmenities] = useState((initial?.amenities ?? []).join(", "));
+  const [viewingFee, setViewingFee] = useState(initial?.viewingFeeKes != null ? String(initial.viewingFeeKes) : "");
   const [error, setError] = useState("");
+  const parsedFee = parseViewingFeeKes(viewingFee);
+  // Live preview of exactly what the public feed will say.
+  const feePreview = parsedFee.ok ? formatViewingFeeNotice(parsedFee.value) : null;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault(); setError("");
+    // Same parser as the API: a non-numeric or negative amount never leaves the form.
+    const fee = parseViewingFeeKes(viewingFee);
+    if (!fee.ok) { setError(fee.message); return; }
     try {
-      await onSave({ title, description, unitType, eldoretArea: area, county, city, monthlyRentKes: Number(rent), depositKes: Number(deposit || 0), tiktokVideoUrl: tiktokUrl, callPhone, whatsappPhone, amenities: amenities.split(",").map((item) => item.trim()).filter(Boolean) });
+      await onSave({
+        title,
+        description,
+        unitType,
+        eldoretArea: area,
+        county,
+        city,
+        monthlyRentKes: Number(rent),
+        depositKes: Number(deposit || 0),
+        viewingFeeKes: fee.value ?? null,
+        tiktokVideoUrl: tiktokUrl,
+        callPhone,
+        whatsappPhone,
+        amenities: amenities.split(",").map((item) => item.trim()).filter(Boolean),
+      });
     } catch (err) { setError(errorText(err)); }
   };
 
@@ -245,18 +295,52 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { age
     <form onSubmit={submit} className={`${card} space-y-4`}>
       <div><h2 className="text-base font-extrabold text-slate-900">{initial ? `Edit ${initial.listingCode}` : "Post Unit"}</h2><p className="mt-1 text-xs text-slate-500">TikTok video link only. No file uploads. The server verifies the video and checks the handle, location, rent and scam signals.</p></div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Unit title"><input className={field} required minLength={4} maxLength={140} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+        <Field label={LISTING_TITLE_LABEL}><input className={field} required minLength={4} maxLength={140} placeholder={LISTING_TITLE_PLACEHOLDER} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
         <Field label="Unit type"><select className={field} value={unitType} onChange={(e) => setUnitType(e.target.value)}>{UNIT_TYPES.map((type) => <option key={type} value={type}>{UNIT_TYPE_LABELS[type]}</option>)}</select></Field>
-        <Field label="Estate"><select className={field} value={area} onChange={(e) => setArea(e.target.value)}>{ELDORET_AREAS.map((item) => <option key={item} value={item}>{item}</option>)}</select></Field>
+        <Field label={LISTING_LANDMARK_LABEL}>
+          <select className={field} value={area} onChange={(e) => setArea(e.target.value)}>{ELDORET_AREAS.map((item) => <option key={item} value={item}>{item}</option>)}</select>
+        </Field>
+        <div className="sm:col-span-2 -mt-1 space-y-1 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
+          <p className="text-[11px] font-bold text-amber-900">{LISTING_LANDMARK_PLACEHOLDER}</p>
+          <p className="text-[11px] text-amber-800">{LISTING_LANDMARK_HELPER}</p>
+        </div>
         <Field label="County"><input className={field} required maxLength={80} value={county} onChange={(e) => setCounty(e.target.value)} /></Field>
         <Field label="City"><input className={field} required maxLength={80} value={city} onChange={(e) => setCity(e.target.value)} /></Field>
         <Field label="Monthly rent (KES)"><input className={field} required type="number" min={1000} max={2000000} value={rent} onChange={(e) => setRent(e.target.value)} /></Field>
         <Field label="Deposit (KES)"><input className={field} type="number" min={0} max={5000000} value={deposit} onChange={(e) => setDeposit(e.target.value)} /></Field>
+        <Field label={VIEWING_FEE_LABEL}>
+          <input
+            className={field}
+            name={VIEWING_FEE_FIELD}
+            type="number"
+            inputMode="numeric"
+            min={0}
+            step={50}
+            placeholder={VIEWING_FEE_PLACEHOLDER}
+            value={viewingFee}
+            onChange={(e) => setViewingFee(e.target.value)}
+          />
+        </Field>
+        <div className="sm:col-span-2 -mt-1 space-y-1 rounded-xl bg-emerald-50 p-3 ring-1 ring-emerald-200">
+          <p className="text-[11px] font-semibold text-emerald-900">{VIEWING_FEE_HELPER}</p>
+          <p className="text-[11px] font-bold text-emerald-800">
+            {feePreview ? `Public listing will show: ${feePreview}` : "Public listing will show: Viewing fee charges apply"}
+          </p>
+        </div>
         <Field label="Call phone"><input className={field} required inputMode="tel" value={callPhone} onChange={(e) => setCallPhone(e.target.value)} /></Field>
         <Field label="WhatsApp number"><input className={field} required inputMode="tel" value={whatsappPhone} onChange={(e) => setWhatsappPhone(e.target.value)} /></Field>
       </div>
       <Field label="TikTok video URL"><input className={field} required type="url" placeholder="https://vm.tiktok.com/… or https://www.tiktok.com/@page/video/…" value={tiktokUrl} onChange={(e) => setTiktokUrl(e.target.value)} /></Field>
-      <Field label="Description"><textarea className={field} rows={3} maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+      <Field label="Description">
+        <textarea
+          className={field}
+          rows={3}
+          maxLength={2000}
+          placeholder="Landmark, distance to the stage, water schedule, what is included…"
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+        />
+      </Field>
       <Field label="Amenities (comma separated)"><input className={field} value={amenities} onChange={(e) => setAmenities(e.target.value)} placeholder="Water 24/7, Parking, Balcony" /></Field>
       {error ? <p role="alert" className="text-sm font-semibold text-rose-700">{error}</p> : null}
       <div className="flex flex-wrap gap-2"><button type="submit" disabled={busy} className={primaryButton}>{busy ? "Auditing…" : submitLabel}</button>{onCancel ? <button type="button" onClick={onCancel} className={quietButton}>Cancel</button> : null}</div>

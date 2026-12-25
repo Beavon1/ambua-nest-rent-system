@@ -3,6 +3,7 @@ import { HouseFeed } from "@/components/marketplace/HouseFeed";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { isListingCode, PORTAL_SITE_URL, PUBLIC_SITE_URL, UNIT_TYPE_LABELS, type UnitType } from "@/lib/marketplace/constants";
 import { normalizeAgentKey } from "@/lib/marketplace/filters";
+import { formatViewingFeeNotice } from "@/lib/marketplace/listing-copy";
 import { getPublicAgentSummary, getPublicListingByCode } from "@/lib/marketplace/server";
 
 export const dynamic = "force-dynamic";
@@ -13,11 +14,11 @@ const DEFAULT_OG_IMAGE = `${PUBLIC_SITE_URL}/icons/icon-512.png`;
 const DEFAULT_METADATA: Metadata = {
   title: "Eldoret Houses — Video walkthroughs from verified agents",
   description:
-    "Bedsitters, 1-bedroom, 2-bedroom and shops to rent in Eldoret — Pioneer, Langas, Kapsoya, Elgon View, West Indies and more. Watch the video, call or WhatsApp the verified agent.",
+    "Bedsitters, 1-bedroom, 2-bedroom and shops to rent in Eldoret — Pioneer, Langas, Kapsoya, Elgon View, West Indies and more. Watch the video, call or WhatsApp the verified agent. Viewing fee charges apply.",
   alternates: { canonical: "https://www.ambuanestrealty.co.ke/houses" },
   openGraph: {
     title: "Eldoret Houses — Ambua Nest Realty",
-    description: "Watch verified video walkthroughs of houses to rent in Eldoret and WhatsApp the agent directly.",
+    description: "Watch verified video walkthroughs of houses to rent in Eldoret and WhatsApp the agent directly. Viewing fee charges apply.",
     type: "website",
     images: [{ url: DEFAULT_OG_IMAGE, alt: "Ambua Nest Realty" }],
   },
@@ -81,7 +82,8 @@ export async function generateMetadata({ searchParams }: { searchParams: Promise
         const agentName = listing.agent.agencyName || listing.agent.name;
         const status = listing.availabilityStatus === "available" ? "Available now" : listing.availabilityStatus === "reserved" ? "Reserved" : "Taken";
         const title = `${listing.listingCode} · ${unit} in ${listing.eldoretArea} — ${kes(listing.monthlyRentKes)}/month`;
-        const description = `${status}. ${listing.title} by ${agentName}, a verified Eldoret agent. Watch the walkthrough, then call or WhatsApp the agent.`;
+        const feeText = formatViewingFeeNotice(listing.viewingFeeKes);
+        const description = `${status}. ${listing.title} by ${agentName}, a verified Eldoret agent. Watch the walkthrough, then call or WhatsApp the agent. ${feeText}.`;
         const image = listing.thumbnailUrl.startsWith("https://") ? listing.thumbnailUrl : DEFAULT_OG_IMAGE;
         return deepLinkMetadata({ title, description, image, query: new URLSearchParams({ code: listing.listingCode }) });
       }

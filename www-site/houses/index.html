@@ -85,6 +85,9 @@
     .embed iframe { height:100%; max-width:100%; aspect-ratio:9 / 16; border:0; border-radius:16px; background:#000; box-shadow:0 20px 50px rgba(0,0,0,.5); }
     .side .tt-btn span.ic { background:#fe2c55; color:#fff; }
     .tt-pill { display:inline-flex; align-items:center; gap:6px; margin:0 0 8px 8px; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:800; color:#fff; text-decoration:none; background:rgba(255,255,255,.15); box-shadow: inset 0 0 0 1px rgba(255,255,255,.3); backdrop-filter: blur(8px); }
+    .fee { display:inline-flex; align-items:center; gap:6px; margin:6px 0 0; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:800; color:#000; background:#fbbf24; }
+    .sheet .fee { display:block; border-radius:12px; background:#fffbeb; color:#78350f; box-shadow: inset 0 0 0 1px #fde68a; padding:10px 12px; margin:0 0 10px; font-size:12px; }
+    .sheet .fee small { display:block; margin-top:4px; font-size:11px; font-weight:600; color:#92400e; }
     .hidden { display:none !important; }
     #install { display:none; }
   </style>
@@ -139,6 +142,30 @@
     function wa(phone, text) { return 'https://wa.me/' + String(phone).replace(/\D/g, '') + '?text=' + encodeURIComponent(text); }
     function shareUrl(code) { return SHARE_BASE + '?code=' + code; }
 
+    /* Approximate location only: road/estate + landmark ("1-Bedroom · Kisumu Road
+       (near Tamasha)"). The exact plot/apartment name is never published. */
+    function nearFrom(text) {
+      var m = /(?:near|opposite|beside|next to|behind|adjacent to|close to)\s+([^,.;:!?()\[\]|\/·\n]{2,60})/i.exec(String(text || ''));
+      if (!m) return '';
+      var v = m[1].replace(/\s+/g, ' ').trim().split(/\s+(?:and|or|with)\s+/i)[0].replace(/[\s,.;:!?-]+$/, '');
+      var words = v.split(' ').filter(Boolean).slice(0, 4);
+      return words.length ? 'near ' + words.join(' ') : '';
+    }
+    function locationLabel(l) {
+      var base = (ALL_TYPES[l.unitType] || l.unitType) + ' · ' + (l.eldoretArea || '');
+      var mark = l.landmark || nearFrom(l.title) || nearFrom(l.description);
+      if (!mark) return base;
+      var core = mark.replace(/^near\s+/i, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (core && base.toLowerCase().replace(/[^a-z0-9]/g, '').indexOf(core) >= 0) return base;
+      return base + ' (' + mark + ')';
+    }
+    /* Every public listing states that viewing fee charges apply; the exact
+       amount is shown only when the agent published one. */
+    function feeNotice(l) {
+      var n = Number(l.viewingFeeKes);
+      return isFinite(n) && n > 0 ? 'Viewing fee charges apply: ' + kes(n) : 'Viewing fee charges apply';
+    }
+
     function syncUrl() {
       var q = new URLSearchParams();
       if (state.code) q.set('code', state.code);
@@ -190,7 +217,8 @@
           (l.tiktokVideoUrl ? '<a class="tt-pill" href="' + esc(l.tiktokVideoUrl) + '" target="_blank" rel="noopener noreferrer">▶ Open on TikTok</a>' : '') +
           '<p class="agent">' + esc(agentName) + (l.agent.agencyName && l.agent.name !== l.agent.agencyName ? ' · ' + esc(l.agent.name) : '') + '</p>' +
           '<h2 class="title">' + esc(l.title) + '</h2>' +
-          '<p class="meta">' + esc(label) + ' · ' + esc(l.eldoretArea) + ' · <code>' + esc(l.listingCode) + '</code></p>' +
+          '<p class="meta">' + esc(locationLabel(l)) + ' · <code>' + esc(l.listingCode) + '</code></p>' +
+          '<p class="fee" data-fee="' + esc(l.viewingFeeKes == null ? '' : l.viewingFeeKes) + '">💰 ' + esc(feeNotice(l)) + '</p>' +
           '<p class="rent">' + kes(l.monthlyRentKes) + '<small>/month</small>' + (l.depositKes ? '<em>Deposit ' + kes(l.depositKes) + '</em>' : '') + '</p>' +
           (l.amenities && l.amenities.length ? '<p class="amen">' + esc(l.amenities.slice(0, 5).join(' · ')) + '</p>' : '') +
           '<button class="cta" data-inquire="' + esc(l.listingCode) + '">Is this still available?</button>' +
@@ -317,7 +345,8 @@
       if (!l) return;
       var pre = 'Hi, is ' + l.listingCode + ' "' + l.title + '" still available? (' + kes(l.monthlyRentKes) + '/month, ' + l.eldoretArea + ')';
       sheet('Is this still available?',
-        '<div class="note"><strong><code>' + esc(l.listingCode) + '</code></strong> · ' + esc(l.title) + '<br>Agent: <strong>' + esc(l.agent.name) + '</strong></div>' +
+        '<div class="note"><strong><code>' + esc(l.listingCode) + '</code></strong> · ' + esc(l.title) + '<br>' + esc(locationLabel(l)) + '<br>Agent: <strong>' + esc(l.agent.name) + '</strong></div>' +
+        '<p class="fee">💰 ' + esc(feeNotice(l)) + '<small>Meet at the landmark you were given (e.g. near Tamasha). Never pay for a plot you have not seen.</small></p>' +
         '<a class="wa-btn" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, pre)) + '" target="_blank" rel="noopener noreferrer">💬 Ask on WhatsApp now</a>' +
         '<p style="text-align:center;font-size:11px;color:#64748b;margin:0 0 8px">or leave your number and the agent calls you back</p>' +
         '<form id="inq"><input name="clientName" placeholder="Your name (optional)" maxlength="120"><input name="clientPhone" placeholder="Your phone e.g. 0712 345 678" inputmode="tel" required maxlength="20"><input class="honey" name="website" tabindex="-1" autocomplete="off"><p class="err" id="inqErr"></p><button class="primary" type="submit">Request a call back</button></form>');

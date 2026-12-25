@@ -13,7 +13,7 @@ Phase 1 + Phase 2 of the CribHunter-style marketplace for Ambua Nest Realty.
 
 * `marketplace_agents` — `id, agency_id, user_id, full_name, agency_name, phone (254…), whatsapp_phone, id_or_brs_ref, eldoret_areas text[], verification_status (pending|verified|suspended), verified_by, verified_at, created_at`.
   Unique on `phone` and on `(agency_id, user_id)` — one profile per portal login.
-* `property_listings` — `listing_code (ANR-ELD-001…)`, `agent_id`, `title`, `unit_type` (**bedsitter | 1br | 2br | 3br_plus | commercial_shop** — single rooms are rejected by a CHECK constraint *and* `validateUnitType()`), `eldoret_area`, `monthly_rent_kes`, `deposit_kes`, `video_url`, `thumbnail_url`, `photo_urls jsonb`, `amenities jsonb`, `availability_status (available|reserved|taken)`, `moderation_status (pending|live|rejected|archived)`, `last_confirmed_at`, `views_count`.
+* `property_listings` — `listing_code (ANR-ELD-001…)`, `agent_id`, `title`, `unit_type` (**bedsitter | 1br | 2br | 3br_plus | commercial_shop** — single rooms are rejected by a CHECK constraint *and* `validateUnitType()`), `eldoret_area`, `monthly_rent_kes`, `deposit_kes`, `viewing_fee_kes` (nullable, migration 0023), `video_url`, `thumbnail_url`, `photo_urls jsonb`, `amenities jsonb`, `availability_status (available|reserved|taken)`, `moderation_status (pending|live|rejected|archived)`, `last_confirmed_at`, `views_count`.
 * `house_requests` — tenant leads from the web form, the "Is this still available?" button (`source = availability_check`) and the WhatsApp matcher when nothing matched (`source = whatsapp`).
 * `whatsapp_inbound_log` — `message_id` primary key = replay protection; stores `parsed_intent`, `matched_listing_ids`, `reply_status`, `replied_at`.
 
@@ -26,6 +26,51 @@ Beavon Atambo (`Ambua Nest Realty`, `+254 722 712 935`) is seeded as `ambua-nest
 * **Share links:** `vm.tiktok.com` is resolved with manual redirect hops, limited to TikTok hosts, at most 3 hops, with a 5 s timeout (`resolveTikTokShortLink`). Failures return `TIKTOK_LINK_INVALID`.
 * **Public feed:** TikTok-only listings render `https://www.tiktok.com/player/v1/{id}?controls=1&rel=0` in a lazily loaded iframe (`frame-src https://www.tiktok.com` is allowed in both CSPs). Cards show a TikTok profile button and an "Open on TikTok" link next to Call and WhatsApp.
 * **Deep links:** `/houses?code=ANR-ELD-001` focuses one house and `/houses?agent=ambuanestrealty` focuses one agent's feed. The agent key matches agency name, TikTok handle, or agent id after lowercasing and stripping non-alphanumerics. `generateMetadata` sets `og:title`, `og:description`, and `og:image` from the listing or agent summary. Phone numbers are never included in metadata.
+
+## Viewing fee + approximate locations (migration `0023`)
+
+Eldoret agents charge a viewing fee, so tenants see that **before** they call,
+and the location stays approximate so nobody pays a fee to a gate that is not
+the house they were shown.
+
+* **`property_listings.viewing_fee_kes`** — `INTEGER NULL` with
+  `CHECK (viewing_fee_kes IS NULL OR viewing_fee_kes >= 0)`. Additive and
+  replayable; mirrored in `src/db/bootstrap.ts` (savepoint-guarded) and
+  `src/db/schema.ts`.
+* **Create/edit payloads** — `viewingFeeKes` is optional on
+  `POST/PATCH /api/marketplace/listings` *and* `/api/scout/listings`. `""`/`null`
+  means "no fixed figure" (stored `NULL`); a negative, fractional or non-numeric
+  value answers **422** `{ code: "VIEWING_FEE_INVALID", field: "viewingFeeKes" }`
+  with a field-level message. PATCH treats an omitted key as "keep the stored
+  amount" and an explicit `null` as "clear it".
+* **Public feed DTO** (`GET /api/public/listings`, `…/listings/{code}`) adds
+  `viewingFeeKes: number | null` and `landmark: string` ("near Tamasha") derived
+  from the public caption. Nothing agent-private (`scoutAccessCodeHash`,
+  `trustedBypass`, `idOrBrsRef`) is ever included.
+* **Display** — every public listing states the fee next to Call / WhatsApp:
+  `Viewing fee charges apply: KES 500` when set, plain
+  `Viewing fee charges apply` when blank. The location renders as
+  `1-Bedroom · Kisumu Road (near Tamasha)`
+  (`src/lib/marketplace/location.ts`, mirrored in `www-site/houses/index.html`).
+* **Form copy** — `src/lib/marketplace/listing-copy.ts` holds the Scout Portal
+  and Agent Workspace captions: title placeholder
+  "e.g., 1 bedroom to let along Kisumu Road near Tamasha", landmark placeholder
+  "e.g., near Tamasha or Ndupawa (do not enter exact plot/apartment name)", the
+  "protect your viewing fee" helper, and "Viewing Fee (KES — Optional)".
+
+### Anti-Scam Audit Gate and locations
+
+* A Uasin Gishu estate/road **plus an approximate landmark** is a *complete*
+  location: "1 bedroom to let along Kisumu Road near Tamasha", "near Ndupawa",
+  "near Unit Homes", "near Kona Junction" all pass without an exact plot,
+  building or apartment name.
+* Vague city-only strings ("Eldoret" with no estate/landmark) now raise
+  `vague_location` (review; bypassable by a trusted verified scout), and
+  out-of-county / multi-county / different-canonical-estate locations keep their
+  existing review flags.
+* `viewing_fee_kes` is **never** added to `monthly_rent_kes` when the rent bands
+  are checked, so a KES 500 viewing fee cannot push a normal listing into a
+  `price_outlier`/`price_too_low` review.
 
 ## Publishing rules (fail closed)
 
@@ -70,5 +115,6 @@ Reply = top 3 available houses (title, unit, estate, rent, deposit, verified age
 
 ```bash
 npm run test:marketplace   # DDL idempotency, publishing block, ownership, filters, parser, HMAC, replay protection, R2 presign vector, CORS, TikTok parsing and short links, media planner, agent key, CSP, /houses metadata
-npm run check:ddl          # repository-wide DDL guard (includes 0020 and 0021)
+npm run test:scout         # Scout Portal + Anti-Scam gate: viewing fee (null/500/422), public feed notices, approximate Eldoret locations, patch↔bundle sync
+npm run check:ddl          # repository-wide DDL guard (includes 0020, 0021, 0022 and 0023)
 ```

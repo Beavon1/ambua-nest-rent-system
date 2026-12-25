@@ -9,8 +9,10 @@
  * the portal at /houses. `apiBase` points at the portal when embedded on www.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AtSign, BadgeCheck, Clock3, MessageCircle, Phone, Play, Share2, SlidersHorizontal, Video, X } from "lucide-react";
+import { AtSign, BadgeCheck, Clock3, MessageCircle, Phone, Play, Share2, SlidersHorizontal, Video, Wallet, X } from "lucide-react";
 import { ELDORET_AREAS, FEED_UNIT_TYPES, UNIT_TYPE_LABELS, isUnitType, type UnitType } from "@/lib/marketplace/constants";
+import { formatViewingFeeNotice } from "@/lib/marketplace/listing-copy";
+import { extractApproximateLandmark, formatListingLocation } from "@/lib/marketplace/location";
 import { normalizeAgentKey } from "@/lib/marketplace/filters";
 import type { PublicListing } from "@/lib/marketplace/server";
 import { PwaInstallButton } from "@/components/PwaInstallButton";
@@ -355,7 +357,15 @@ function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire
   const agentPhone = listing.agent.phone.replace(/[^\d]/g, "");
   const agentWa = (listing.agent.whatsappPhone || listing.agent.phone).replace(/[^\d]/g, "");
   const shareUrl = typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}?code=${listing.listingCode}` : `/houses?code=${listing.listingCode}`;
-  const waText = `Hi ${listing.agent.name}, I saw ${listing.listingCode} "${listing.title}" (${UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType}, ${listing.eldoretArea}, ${kes(listing.monthlyRentKes)}/month) on Ambua Nest Realty. Is it still available? ${shareUrl}`;
+  const unitLabel = UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType;
+  // Approximate location only: road/estate + landmark, never an exact plot name.
+  const locationLabel = formatListingLocation(
+    unitLabel,
+    listing.eldoretArea,
+    listing.landmark || extractApproximateLandmark(listing.title, listing.description)
+  );
+  const feeNotice = formatViewingFeeNotice(listing.viewingFeeKes);
+  const waText = `Hi ${listing.agent.name}, I saw ${listing.listingCode} "${listing.title}" (${unitLabel}, ${listing.eldoretArea}, ${kes(listing.monthlyRentKes)}/month) on Ambua Nest Realty. Is it still available? ${shareUrl}`;
 
   return (
     <article
@@ -417,7 +427,7 @@ function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire
           <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 backdrop-blur"><Phone className="h-5 w-5" /></span>
           Call
         </a>
-        <a href={waLink(agentWa, waText)} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 text-[10px] font-bold" aria-label="WhatsApp agent">
+        <a href={waLink(agentWa, waText)} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 text-[10px] font-bold" aria-label="WhatsApp agent" title={feeNotice}>
           <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#25D366] text-black"><MessageCircle className="h-5 w-5" /></span>
           WhatsApp
         </a>
@@ -475,7 +485,14 @@ function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire
         <p className="text-sm font-semibold text-white/90">{listing.agent.agencyName || listing.agent.name}{listing.agent.agencyName && listing.agent.name !== listing.agent.agencyName ? ` · ${listing.agent.name}` : ""}</p>
         <h2 className="mt-1 text-xl font-extrabold leading-tight">{listing.title}</h2>
         <p className="mt-1 text-sm text-white/80">
-          {UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType} · {listing.eldoretArea} · <span className="font-mono text-xs">{listing.listingCode}</span>
+          {locationLabel} · <span className="font-mono text-xs">{listing.listingCode}</span>
+        </p>
+        {/* Always visible next to the Call / WhatsApp actions. */}
+        <p
+          data-viewing-fee={listing.viewingFeeKes ?? ""}
+          className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-amber-400/90 px-2.5 py-1 text-[11px] font-extrabold text-black shadow"
+        >
+          <Wallet className="h-3.5 w-3.5" /> {feeNotice}
         </p>
         <p className="mt-1 text-2xl font-extrabold text-emerald-300">
           {kes(listing.monthlyRentKes)}<span className="text-sm font-semibold text-white/70">/month</span>
@@ -547,7 +564,15 @@ function InquirySheet({ listing, apiBase, onClose }: { listing: PublicListing; a
     <Sheet title="Is this still available?" onClose={onClose}>
       <p className="mb-3 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
         <span className="font-mono font-bold">{listing.listingCode}</span> · {listing.title}
+        <br />
+        {formatListingLocation(UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType, listing.eldoretArea, listing.landmark || extractApproximateLandmark(listing.title, listing.description))}
         <br />Agent: <span className="font-semibold">{listing.agent.name}</span>
+      </p>
+      <p className="mb-3 rounded-xl bg-amber-50 p-3 text-xs font-bold text-amber-900 ring-1 ring-amber-200">
+        {formatViewingFeeNotice(listing.viewingFeeKes)}
+        <span className="mt-1 block text-[11px] font-semibold text-amber-800">
+          Meet at the landmark you were given (e.g. near Tamasha). Never pay for a plot you have not seen.
+        </span>
       </p>
       <a
         href={waLink(agentWa, prefilled)}

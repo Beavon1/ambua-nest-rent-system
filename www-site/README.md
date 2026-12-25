@@ -34,13 +34,35 @@ The portal serves an identical React version at
 The site repo already contains the `/houses` bundle (commit `c13a67c`). The
 `ambuanestrealty-site.patch` in this folder is the incremental update on top of
 that commit: the TikTok video embeds, TikTok profile and "Open on TikTok" links,
-and `?agent=` deep links in `houses/index.html`. The same patch also carries the
-Ambua Nest Realty branding fixes and the resilient House Request modal (explicit
-portal API base, "Failed to fetch" → Retry + WhatsApp fallback). It replaces the
-previous version of this patch; apply only this one to commit `c13a67c`.
+`?agent=` deep links, the Ambua Nest Realty branding fixes, the resilient House
+Request modal (explicit portal API base, "Failed to fetch" → Retry + WhatsApp
+fallback) **and** the Eldoret house-hunter location + viewing-fee display.
+
+The patch is generated cleanly against `houses/index.html` blob `9933364`
+(one file changed) and applies to commit `c13a67c`. It replaces the previous
+version of this patch; apply only this one.
+
+### What the viewing-fee update adds
+
+* **Approximate location** on every card and in the "Is this still available?"
+  sheet: `1-Bedroom · Kisumu Road (near Tamasha)`. The landmark comes from the
+  API's `landmark` field (parsed from the caption server-side) with the same
+  `near …` fallback in this bundle for cached/older payloads. The exact plot or
+  apartment name is never published.
+* **Viewing-fee notice next to Call and WhatsApp** on every listing:
+  * `Viewing fee charges apply: KES 500` when the agent published
+    `viewingFeeKes > 0`;
+  * `Viewing fee charges apply` when `viewingFeeKes` is `null`/absent.
+* Both fields arrive from the portal's public feed
+  (`GET /api/public/listings`); no agent-private data is used, and nothing else
+  about the page's filters, share links or House Request flow changes.
 
 ```bash
 git clone https://github.com/Beavon1/ambuanestrealty-site && cd ambuanestrealty-site
 git am ../ambua-nest-rent-system/www-site/ambuanestrealty-site.patch
 git push
 ```
+
+The patch is verified in `npm run test:scout`: applied to the pre-image it must
+reproduce `www-site/houses/index.html` byte-for-byte (the bundle and the patch
+can never drift).

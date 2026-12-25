@@ -1,5 +1,6 @@
 /** Shared listing payload validation for create + edit routes (server only). */
 import { z } from "zod";
+import { MAX_VIEWING_FEE_KES } from "./listing-copy";
 import { getR2Config, headR2Object, isOurMediaUrl, keyFromPublicUrl, MAX_UPLOAD_BYTES } from "./r2";
 
 const httpsUrl = z.string().trim().url().max(600).refine((value) => value.startsWith("https://"), "Media links must be https");
@@ -17,6 +18,13 @@ export const listingInputSchema = z.object({
   whatsappPhone: z.string().trim().max(30).optional(),
   monthlyRentKes: z.coerce.number().int().min(1000).max(2_000_000),
   depositKes: z.coerce.number().int().min(0).max(5_000_000).optional().default(0),
+  /**
+   * Optional upfront viewing fee in KES. `null` = "Viewing fee charges apply"
+   * without a fixed figure. Routes normalise the raw input with
+   * `parseViewingFeeKes()` first, so a negative/non-numeric amount answers 422
+   * with a field-level message instead of a generic 400.
+   */
+  viewingFeeKes: z.number().int().min(0).max(MAX_VIEWING_FEE_KES).nullable().optional().default(null),
   /** R2 walkthrough. Either this OR `tiktokVideoUrl` is set (checked in the route). */
   videoUrl: z.union([httpsUrl, z.literal("")]).optional(),
   /** Pasted TikTok video link; parsed + resolved on the server, never trusted as-is. */
@@ -36,6 +44,8 @@ export type ListingInput = z.infer<typeof listingInputSchema>;
 export const listingPatchSchema = listingInputSchema.partial().extend({
   description: listingInputSchema.shape.description.removeDefault().optional(),
   depositKes: listingInputSchema.shape.depositKes.removeDefault().optional(),
+  /** Omitted means "keep the stored fee"; an explicit `null` clears it. */
+  viewingFeeKes: listingInputSchema.shape.viewingFeeKes.removeDefault().optional(),
   thumbnailUrl: listingInputSchema.shape.thumbnailUrl.removeDefault().optional(),
   photoUrls: listingInputSchema.shape.photoUrls.removeDefault().optional(),
   amenities: listingInputSchema.shape.amenities.removeDefault().optional(),

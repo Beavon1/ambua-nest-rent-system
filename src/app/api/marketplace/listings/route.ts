@@ -10,6 +10,7 @@ import { normalizeKenyanPhone } from "@/lib/phone";
 import { canonicalArea } from "@/lib/marketplace/constants";
 import { decideAuditedPublish, validateUnitType } from "@/lib/marketplace/policy";
 import { listingInputSchema, verifyMediaUrl } from "@/lib/marketplace/listing-input";
+import { parseViewingFeeKes, VIEWING_FEE_FIELD } from "@/lib/marketplace/listing-copy";
 import { planListingMedia, SCOUT_R2_UPLOADS_DISABLED_MESSAGE } from "@/lib/marketplace/listing-media";
 import { isUniqueViolation, newId, nextListingCode, resolveMarketplaceActor } from "@/lib/marketplace/server";
 import { auditPatch, recordListingPhoneChanges, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
@@ -59,7 +60,17 @@ export async function POST(request: NextRequest) {
       return Response.json({ error: "This agent profile is suspended.", code: "AGENT_SUSPENDED" }, { status: 403 });
     }
 
-    const parsed = listingInputSchema.safeParse(body);
+    // The viewing fee is optional and shown publicly, so it gets its own
+    // field-level 422 (non-numeric / negative) instead of the generic 400.
+    const payload: Record<string, unknown> = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+    const viewingFee = parseViewingFeeKes(payload[VIEWING_FEE_FIELD]);
+    if (!viewingFee.ok) {
+      return Response.json(
+        { error: viewingFee.message, field: VIEWING_FEE_FIELD, code: "VIEWING_FEE_INVALID" },
+        { status: 422 }
+      );
+    }
+    const parsed = listingInputSchema.safeParse({ ...payload, [VIEWING_FEE_FIELD]: viewingFee.value });
     if (!parsed.success) {
       return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid listing" }, { status: 400 });
     }
@@ -115,6 +126,9 @@ export async function POST(request: NextRequest) {
         county,
         city,
         monthlyRentKes: data.monthlyRentKes,
+        // The viewing fee is a separate one-off charge; it is never added to
+        // (or audited as) the monthly rent band.
+        viewingFeeKes: data.viewingFeeKes ?? null,
         videoUrl: media.patch.videoUrl,
         tiktokVideoId: media.patch.tiktokVideoId,
         tiktokVideoUrl: media.patch.tiktokVideoUrl,
@@ -138,6 +152,7 @@ export async function POST(request: NextRequest) {
       city,
       monthlyRentKes: data.monthlyRentKes,
       depositKes: data.depositKes,
+      viewingFeeKes: data.viewingFeeKes ?? null,
       callPhone,
       whatsappPhone,
       videoUrl: media.patch.videoUrl,
@@ -193,6 +208,7 @@ export async function POST(request: NextRequest) {
         area,
         county,
         rent: created.monthlyRentKes,
+        viewingFeeKes: created.viewingFeeKes,
         moderationStatus: created.moderationStatus,
         auditStatus: created.auditStatus,
         riskScore: created.riskScore,

@@ -785,10 +785,17 @@ APIs: `GET/POST /api/signatures`, `GET/POST /api/esign`,
 ## Eldoret video marketplace & WhatsApp auto-matcher
 
 Tenants watch verified walkthrough videos at `/houses` (www + portal, installable
-PWA), agents register and upload at `/marketplace`, and Ambua Nest Realty approves
-agents / moderates listings at `/marketplace/admin`. Clients who WhatsApp the
-business number get the top 3 matching houses automatically
-(`POST /api/webhooks/whatsapp`). Full details: [`docs/video-marketplace.md`](docs/video-marketplace.md).
+PWA), agents register and upload at `/marketplace`, scouts post from the
+least-privilege `/scout` portal, and Ambua Nest Realty approves agents /
+moderates listings at `/marketplace/admin`. Clients who WhatsApp the business
+number get the top 3 matching houses automatically
+(`POST /api/webhooks/whatsapp`).
+
+Listings show an **approximate location** ("1-Bedroom · Kisumu Road (near
+Tamasha)") and always state that **viewing fee charges apply** — with the exact
+KES amount when the agent published one (`viewingFeeKes`, migration `0023`) and
+without a figure when they did not. Full details:
+[`docs/video-marketplace.md`](docs/video-marketplace.md).
 
 ## Database / migrations
 

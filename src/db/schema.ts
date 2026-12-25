@@ -3593,6 +3593,12 @@ export const propertyListings = pgTable(
     city: text("city").notNull().default("Eldoret"),
     monthlyRentKes: integer("monthly_rent_kes").notNull(),
     depositKes: integer("deposit_kes").notNull().default(0),
+    /**
+     * Optional upfront viewing fee in KES (migration 0023). NULL = the public
+     * feed still says "Viewing fee charges apply", just without a figure. This
+     * is a one-off charge and is never mixed into `monthly_rent_kes`.
+     */
+    viewingFeeKes: integer("viewing_fee_kes"),
     /** Optional per-listing contact overrides; blank falls back to the agent. */
     callPhone: text("call_phone").notNull().default(""),
     whatsappPhone: text("whatsapp_phone").notNull().default(""),

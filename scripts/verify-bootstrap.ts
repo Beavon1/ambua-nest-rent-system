@@ -97,6 +97,28 @@ async function verifyBootstrapRuns(): Promise<void> {
       AND conrelid = 'eviction_notices'::regclass
   `);
   check("chk_eviction_notice_days exists exactly once", constraint.rows.length === 1);
+
+  // Migration 0023 — the optional Eldoret viewing fee. The column must exist
+  // after a boot (and must still exist after the second, redeploy-style run).
+  const viewingFee = await db.execute(sql`
+    SELECT is_nullable, data_type FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'property_listings'
+      AND column_name = 'viewing_fee_kes'
+  `);
+  check(
+    "property_listings.viewing_fee_kes exists and is a nullable integer",
+    viewingFee.rows.length === 1 &&
+      String(viewingFee.rows[0]?.is_nullable).toUpperCase() === "YES" &&
+      String(viewingFee.rows[0]?.data_type).toLowerCase() === "integer",
+    JSON.stringify(viewingFee.rows[0] ?? {})
+  );
+  const viewingFeeCheck = await db.execute(sql`
+    SELECT conname FROM pg_constraint
+    WHERE conname = 'chk_property_listings_viewing_fee'
+      AND conrelid = 'property_listings'::regclass
+  `);
+  check("chk_property_listings_viewing_fee exists exactly once", viewingFeeCheck.rows.length === 1);
 }
 
 async function verifyTransactionRecovery(): Promise<void> {

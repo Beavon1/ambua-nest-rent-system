@@ -12,6 +12,7 @@ import { canonicalArea } from "@/lib/marketplace/constants";
 import { canManageListing, decideAuditedPublish, decidePublish, validateUnitType } from "@/lib/marketplace/policy";
 import { resolveMarketplaceActor } from "@/lib/marketplace/server";
 import { listingPatchSchema, verifyMediaUrl } from "@/lib/marketplace/listing-input";
+import { parseViewingFeeKes, VIEWING_FEE_FIELD } from "@/lib/marketplace/listing-copy";
 import { planListingMedia, SCOUT_R2_UPLOADS_DISABLED_MESSAGE } from "@/lib/marketplace/listing-media";
 import { auditPatch, getListingPhoneHistory, recordListingPhoneChanges, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
 import { evaluateListingAudit, type ListingAuditResult } from "@/lib/marketplace/tiktok-audit";
@@ -67,7 +68,19 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       return forbiddenResponse("This agent profile is suspended.");
     }
 
-    const parsed = patchSchema.safeParse(body ?? {});
+    // The optional viewing fee is public, so an invalid amount is a field-level
+    // 422. An omitted key keeps the stored fee; an explicit null/"" clears it.
+    const payload: Record<string, unknown> = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+    const viewingFee = parseViewingFeeKes(payload[VIEWING_FEE_FIELD]);
+    if (!viewingFee.ok) {
+      return Response.json(
+        { error: viewingFee.message, field: VIEWING_FEE_FIELD, code: "VIEWING_FEE_INVALID" },
+        { status: 422 }
+      );
+    }
+    const parsed = patchSchema.safeParse(
+      viewingFee.value === undefined ? payload : { ...payload, [VIEWING_FEE_FIELD]: viewingFee.value }
+    );
     if (!parsed.success) {
       return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid update" }, { status: 400 });
     }
@@ -118,6 +131,9 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
         }
         if (data.monthlyRentKes !== undefined) patch.monthlyRentKes = data.monthlyRentKes;
         if (data.depositKes !== undefined) patch.depositKes = data.depositKes;
+        // NULL is a real value here: it clears the amount and the feed falls
+        // back to "Viewing fee charges apply" without a figure.
+        if (data.viewingFeeKes !== undefined) patch.viewingFeeKes = data.viewingFeeKes;
         if (data.availabilityStatus !== undefined) {
           patch.availabilityStatus = data.availabilityStatus;
           patch.lastConfirmedAt = new Date();
@@ -247,6 +263,7 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
         moderationStatus: updated.moderationStatus,
         auditStatus: updated.auditStatus,
         riskScore: updated.riskScore,
+        viewingFeeKes: updated.viewingFeeKes,
         phoneChanges: phoneChanges.map((change) => ({ phoneType: change.phoneType, oldPhone: change.oldPhone, newPhone: change.newPhone })),
       },
       ip: request.headers.get("x-forwarded-for") ?? "",

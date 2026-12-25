@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <title>Eldoret Houses — Video walkthroughs from verified agents | Ambua Nest Realty</title>
+  <meta name="description" content="Bedsitters, 1-bedroom, 2-bedroom and shops to rent in Eldoret — Pioneer, Langas, Kapsoya, Elgon View, West Indies and more. Watch the video, call or WhatsApp the verified agent." />
+  <link rel="canonical" href="https://www.ambuanestrealty.co.ke/houses" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Eldoret Houses" />
+  <meta property="og:title" content="Eldoret Houses — Ambua Nest Realty" />
+  <meta property="og:description" content="Watch verified video walkthroughs of houses to rent in Eldoret and WhatsApp the agent directly." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://www.ambuanestrealty.co.ke/houses" />
+  <script type="application/ld+json">
+  {"@context":"https://schema.org","@type":"WebApplication","name":"Eldoret Houses — Ambua Nest Realty","url":"https://www.ambuanestrealty.co.ke/houses","applicationCategory":"RealEstateApplication","operatingSystem":"Android, iOS, Web","provider":{"@type":"RealEstateAgent","name":"Ambua Nest Realty","telephone":"+254722712935","areaServed":"Eldoret"}}
+  </script>
+  <style>
+    :root { --forest:#0f3d2e; --green:#34d399; --wa:#25D366; }
+    * { box-sizing: border-box; }
+    html, body { margin:0; height:100%; background:#000; color:#fff; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+    button, a { font: inherit; }
+    .app { position:relative; height:100dvh; width:100%; overflow:hidden; }
+    .top { position:absolute; inset:0 0 auto 0; z-index:20; display:flex; justify-content:space-between; align-items:flex-start; gap:8px; padding: max(12px, env(safe-area-inset-top)) 12px 32px; background:linear-gradient(to bottom, rgba(0,0,0,.75), transparent); pointer-events:none; }
+    .top > * { pointer-events:auto; }
+    .brand small { display:block; font-size:11px; font-weight:800; letter-spacing:.18em; text-transform:uppercase; color:#6ee7b7; }
+    .brand h1 { margin:0; font-size:18px; font-weight:800; line-height:1.15; }
+    .brand p { margin:0; font-size:11px; color:rgba(255,255,255,.7); }
+    .pill { border:0; border-radius:999px; padding:8px 12px; font-size:12px; font-weight:800; color:#fff; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); cursor:pointer; }
+    .chips { position:absolute; left:0; right:0; top:calc(76px + env(safe-area-inset-top)); z-index:20; display:flex; gap:8px; padding:0 12px; overflow-x:auto; scrollbar-width:none; }
+    .chips::-webkit-scrollbar { display:none; }
+    .chip { flex:0 0 auto; border:0; border-radius:999px; padding:6px 12px; font-size:12px; font-weight:800; color:#fff; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); cursor:pointer; }
+    .chip.active { background:var(--green); color:#000; }
+    .feed { height:100%; overflow-y:scroll; scroll-snap-type:y mandatory; overscroll-behavior:contain; scrollbar-width:none; }
+    .feed::-webkit-scrollbar { display:none; }
+    .card { position:relative; height:100dvh; width:100%; scroll-snap-align:start; scroll-snap-stop:always; overflow:hidden; background:#0f172a; }
+    .card video, .card img.poster { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+    .shade { position:absolute; inset:0; background:linear-gradient(to top, rgba(0,0,0,.9), rgba(0,0,0,.2) 50%, rgba(0,0,0,.3)); pointer-events:none; }
+    .status { position:absolute; right:12px; top:calc(120px + env(safe-area-inset-top)); z-index:10; display:flex; flex-direction:column; align-items:flex-end; gap:8px; }
+    .badge { border-radius:999px; padding:4px 12px; font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; }
+    .badge.available { background:var(--green); color:#000; } .badge.reserved { background:#fbbf24; color:#000; } .badge.taken { background:#f43f5e; color:#fff; }
+    .confirmed { border-radius:999px; padding:4px 10px; font-size:11px; font-weight:600; color:rgba(255,255,255,.9); background:rgba(0,0,0,.5); backdrop-filter: blur(8px); }
+    .side { position:absolute; right:12px; bottom:calc(184px + env(safe-area-inset-bottom)); z-index:10; display:flex; flex-direction:column; align-items:center; gap:16px; }
+    .side a, .side button { display:flex; flex-direction:column; align-items:center; gap:4px; color:#fff; text-decoration:none; font-size:10px; font-weight:800; background:none; border:0; cursor:pointer; }
+    .side span.ic { display:flex; width:48px; height:48px; align-items:center; justify-content:center; border-radius:50%; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); font-size:20px; }
+    .side .wa span.ic { background:var(--wa); color:#000; }
+    .info { position:absolute; left:0; right:0; bottom:0; z-index:10; padding:0 80px max(16px, env(safe-area-inset-bottom)) 16px; }
+    .verified { display:inline-flex; align-items:center; gap:6px; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:800; color:#a7f3d0; background:rgba(16,185,129,.2); box-shadow: inset 0 0 0 1px rgba(52,211,153,.5); margin-bottom:8px; }
+    .agent { margin:0; font-size:14px; font-weight:600; color:rgba(255,255,255,.9); }
+    .title { margin:4px 0 0; font-size:20px; font-weight:800; line-height:1.15; }
+    .meta { margin:4px 0 0; font-size:14px; color:rgba(255,255,255,.8); } .meta code { font-size:12px; }
+    .rent { margin:4px 0 0; font-size:24px; font-weight:800; color:#6ee7b7; } .rent small { font-size:14px; font-weight:600; color:rgba(255,255,255,.7); } .rent em { font-style:normal; margin-left:8px; font-size:12px; font-weight:600; color:rgba(255,255,255,.6); }
+    .amen { margin:4px 0 0; font-size:12px; color:rgba(255,255,255,.7); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .cta { margin-top:12px; width:100%; border:0; border-radius:14px; padding:12px; font-size:14px; font-weight:800; color:var(--forest); background:#fff; box-shadow:0 10px 30px rgba(0,0,0,.4); cursor:pointer; }
+    .empty { height:100dvh; scroll-snap-align:start; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:0 32px; text-align:center; }
+    .empty h2 { margin:0; font-size:20px; font-weight:800; } .empty p { margin:0; font-size:14px; color:rgba(255,255,255,.7); }
+    .btn-green { border:0; border-radius:999px; padding:12px 20px; font-size:14px; font-weight:800; color:#000; background:#10b981; cursor:pointer; }
+    .link { background:none; border:0; color:rgba(255,255,255,.7); font-size:12px; font-weight:600; text-decoration:underline; cursor:pointer; }
+    .spin { width:40px; height:40px; border-radius:50%; border:4px solid rgba(255,255,255,.2); border-top-color:var(--green); animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .more { height:160px; scroll-snap-align:start; display:flex; align-items:center; justify-content:center; }
+    .tail { height:45dvh; scroll-snap-align:start; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:0 24px; text-align:center; }
+    .sheet-bg { position:fixed; inset:0; z-index:40; display:flex; align-items:flex-end; justify-content:center; background:rgba(0,0,0,.6); }
+    .sheet { width:100%; max-width:520px; max-height:85dvh; overflow-y:auto; border-radius:24px 24px 0 0; background:#fff; color:#0f172a; padding:12px 16px max(16px, env(safe-area-inset-bottom)); }
+    .handle { width:48px; height:6px; border-radius:999px; background:#cbd5e1; margin:0 auto 12px; }
+    .sheet h3 { margin:0 0 12px; font-size:16px; font-weight:800; display:flex; justify-content:space-between; align-items:center; }
+    .sheet h3 button { border:0; background:none; font-size:20px; cursor:pointer; color:#64748b; }
+    .sheet label.sec { display:block; margin:8px 0 6px; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:.06em; color:#64748b; }
+    .lchips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+    .lchip { border:1px solid #cbd5e1; border-radius:999px; background:#fff; color:#334155; padding:6px 12px; font-size:12px; font-weight:800; cursor:pointer; }
+    .lchip.active { border-color:var(--forest); background:var(--forest); color:#fff; }
+    .sheet input, .sheet textarea { width:100%; border:1px solid #cbd5e1; border-radius:12px; padding:10px 12px; font-size:14px; margin-bottom:8px; color:#0f172a; }
+    .sheet .primary { width:100%; border:0; border-radius:12px; padding:12px; font-size:14px; font-weight:800; color:#fff; background:var(--forest); cursor:pointer; }
+    .sheet .wa-btn { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; border-radius:12px; padding:12px; font-size:14px; font-weight:800; color:#000; background:var(--wa); text-decoration:none; margin-bottom:10px; }
+    .sheet .note { border-radius:12px; background:#f8fafc; padding:12px; font-size:12px; color:#334155; margin-bottom:12px; }
+    .ok { border-radius:12px; background:#ecfdf5; color:#065f46; padding:12px; font-size:14px; font-weight:600; }
+    .err { color:#e11d48; font-size:12px; font-weight:600; margin:0 0 8px; }
+    .honey { position:absolute; left:-9999px; }
+    .hidden { display:none !important; }
+    #install { display:none; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <small>Ambua Nest Realty</small>
+        <h1>Eldoret Houses</h1>
+        <p id="count">Verified video walkthroughs</p>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button id="codeClear" class="pill hidden"></button>
+        <button id="openFilters" class="pill">⚙ Filters</button>
+      </div>
+    </header>
+    <div id="chips" class="chips"></div>
+    <main id="feed" class="feed"></main>
+  </div>
+
+  <div id="sheets"></div>
+
+  <script>
+  (function () {
+    'use strict';
+    /* Portal API (CORS-locked to this origin). */
+    var API = (window.ANR_API_BASE || 'https://portal.ambuanestrealty.co.ke').replace(/\/$/, '');
+    var AREAS = ['Pioneer','Langas','Kapsoya','Racecourse','West Indies','Annex','Elgon View','Kisumu Road','Kimumu','Kahoya','Action','Town/CBD'];
+    var TYPES = [['bedsitter','Bedsitter'],['1br','1-Bedroom'],['2br','2-Bedroom'],['commercial_shop','Commercial Shop']];
+    var ALL_TYPES = { bedsitter:'Bedsitter', '1br':'1-Bedroom', '2br':'2-Bedroom', '3br_plus':'3-Bedroom+', commercial_shop:'Commercial Shop' };
+    var RENTS = [5000,8000,10000,15000,20000,30000,50000];
+
+    var params = new URLSearchParams(location.search);
+    var state = { type: params.get('type') || '', area: params.get('area') || '', maxRent: parseInt(params.get('max_rent') || '0', 10) || 0, code: (params.get('code') || '').toUpperCase(), items: [], total: 0, hasMore: false, loading: false };
+    if (!ALL_TYPES[state.type]) state.type = '';
+
+    var feed = document.getElementById('feed');
+    var chips = document.getElementById('chips');
+    var sheets = document.getElementById('sheets');
+    var count = document.getElementById('count');
+    var codeClear = document.getElementById('codeClear');
+
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
+    function kes(n) { return 'KES ' + Math.round(n).toLocaleString('en-KE'); }
+    function rel(iso) { var d = new Date(iso); if (isNaN(d)) return ''; var h = Math.floor((Date.now() - d) / 36e5); if (h < 1) return 'just now'; if (h < 24) return h + 'h ago'; var days = Math.floor(h / 24); if (days === 1) return 'yesterday'; if (days < 30) return days + ' days ago'; return d.toLocaleDateString('en-KE', { day:'numeric', month:'short' }); }
+    function wa(phone, text) { return 'https://wa.me/' + String(phone).replace(/\D/g, '') + '?text=' + encodeURIComponent(text); }
+    function shareUrl(code) { return location.origin + location.pathname + '?code=' + code; }
+
+    function syncUrl() {
+      var q = new URLSearchParams();
+      if (state.code) q.set('code', state.code);
+      if (state.type) q.set('type', state.type);
+      if (state.area) q.set('area', state.area);
+      if (state.maxRent) q.set('max_rent', String(state.maxRent));
+      var s = q.toString();
+      history.replaceState(null, '', location.pathname + (s ? '?' + s : '') + location.hash);
+    }
+
+    function renderChips() {
+      var html = '<button class="chip' + (!state.type ? ' active' : '') + '" data-type="">All</button>';
+      TYPES.forEach(function (t) { html += '<button class="chip' + (state.type === t[0] ? ' active' : '') + '" data-type="' + t[0] + '">' + t[1] + '</button>'; });
+      chips.innerHTML = html;
+      codeClear.classList.toggle('hidden', !state.code);
+      codeClear.textContent = state.code ? state.code + ' ✕' : '';
+      var n = (state.type ? 1 : 0) + (state.area ? 1 : 0) + (state.maxRent ? 1 : 0);
+      document.getElementById('openFilters').textContent = '⚙ Filters' + (n ? ' (' + n + ')' : '');
+    }
+    chips.addEventListener('click', function (e) { var b = e.target.closest('[data-type]'); if (!b) return; state.type = b.getAttribute('data-type'); load(0); });
+    codeClear.addEventListener('click', function () { state.code = ''; load(0); });
+
+    function card(l) {
+      var av = l.availabilityStatus === 'available', rs = l.availabilityStatus === 'reserved';
+      var agentName = l.agent.agencyName || l.agent.name;
+      var label = ALL_TYPES[l.unitType] || l.unitType;
+      var waText = 'Hi ' + l.agent.name + ', I saw ' + l.listingCode + ' "' + l.title + '" (' + label + ', ' + l.eldoretArea + ', ' + kes(l.monthlyRentKes) + '/month) on Ambua Nest Realty. Is it still available? ' + shareUrl(l.listingCode);
+      return '<article class="card" id="' + esc(l.listingCode) + '">' +
+        (l.videoUrl ? '<video data-code="' + esc(l.listingCode) + '" src="' + esc(l.videoUrl) + '"' + (l.thumbnailUrl ? ' poster="' + esc(l.thumbnailUrl) + '"' : '') + ' playsinline muted loop preload="metadata"></video>' : (l.thumbnailUrl ? '<img class="poster" src="' + esc(l.thumbnailUrl) + '" alt="' + esc(l.title) + '">' : '')) +
+        '<div class="shade"></div>' +
+        '<div class="status"><span class="badge ' + (av ? 'available' : rs ? 'reserved' : 'taken') + '">' + (av ? 'Available' : rs ? 'Reserved' : 'Taken') + '</span><span class="confirmed">🕒 Last confirmed ' + esc(rel(l.lastConfirmedAt)) + '</span></div>' +
+        '<div class="side">' +
+          '<a href="tel:+' + esc(String(l.agent.phone).replace(/\D/g, '')) + '" aria-label="Call agent"><span class="ic">📞</span>Call</a>' +
+          '<a class="wa" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, waText)) + '" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp agent"><span class="ic">💬</span>WhatsApp</a>' +
+          '<button data-share="' + esc(l.listingCode) + '" aria-label="Share"><span class="ic">↗</span>Share</button>' +
+        '</div>' +
+        '<div class="info">' +
+          '<div class="verified">✅ Verified Eldoret Agent</div>' +
+          '<p class="agent">' + esc(agentName) + (l.agent.agencyName && l.agent.name !== l.agent.agencyName ? ' · ' + esc(l.agent.name) : '') + '</p>' +
+          '<h2 class="title">' + esc(l.title) + '</h2>' +
+          '<p class="meta">' + esc(label) + ' · ' + esc(l.eldoretArea) + ' · <code>' + esc(l.listingCode) + '</code></p>' +
+          '<p class="rent">' + kes(l.monthlyRentKes) + '<small>/month</small>' + (l.depositKes ? '<em>Deposit ' + kes(l.depositKes) + '</em>' : '') + '</p>' +
+          (l.amenities && l.amenities.length ? '<p class="amen">' + esc(l.amenities.slice(0, 5).join(' · ')) + '</p>' : '') +
+          '<button class="cta" data-inquire="' + esc(l.listingCode) + '">Is this still available?</button>' +
+        '</div></article>';
+    }
+
+    function render() {
+      var html = state.items.map(card).join('');
+      if (!state.loading && !state.items.length) {
+        html += '<div class="empty"><div style="font-size:40px">🎥</div><h2>No houses match yet</h2><p>' + esc(state.error || 'New verified videos land daily. Post a House Request and an Eldoret agent will hunt for you.') + '</p><button class="btn-green" data-request>Post a House Request</button>' + ((state.type || state.area || state.maxRent || state.code) ? '<button class="link" data-clear>Clear filters</button>' : '') + '</div>';
+      }
+      if (state.loading) html += '<div class="empty"><div class="spin"></div></div>';
+      if (state.hasMore && !state.loading) html += '<div class="more"><button class="pill" data-more>Load more houses</button></div>';
+      if (!state.loading && state.items.length) html += '<div class="tail"><p style="margin:0;font-size:14px;color:rgba(255,255,255,.7)">Didn\'t find it? Tell us what you need.</p><button class="btn-green" data-request>Post a House Request</button><button id="install" class="pill">⬇ Install app on this phone</button></div>';
+      feed.innerHTML = html;
+      count.textContent = state.total ? state.total + ' verified ' + (state.total === 1 ? 'listing' : 'listings') : 'Verified video walkthroughs';
+      renderChips();
+      observeVideos();
+      if (deferredInstall) { var b = document.getElementById('install'); if (b) b.style.display = 'inline-flex'; }
+    }
+
+    var observer;
+    function observeVideos() {
+      if (observer) observer.disconnect();
+      var vids = feed.querySelectorAll('video[data-code]');
+      if (!vids.length || !('IntersectionObserver' in window)) return;
+      observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          var v = en.target;
+          if (en.isIntersecting && en.intersectionRatio >= 0.6) {
+            v.play().catch(function () {});
+            if (!v.dataset.counted) { v.dataset.counted = '1'; fetch(API + '/api/public/listings/' + v.dataset.code + '?view=1', { keepalive: true }).catch(function () {}); }
+          } else { v.pause(); }
+        });
+      }, { root: feed, threshold: [0, 0.6, 1] });
+      vids.forEach(function (v) { observer.observe(v); v.addEventListener('click', function () { if (v.paused) v.play().catch(function(){}); else v.pause(); }); });
+    }
+
+    function load(offset) {
+      state.loading = true; state.error = '';
+      if (offset === 0) { state.items = []; }
+      syncUrl(); render();
+      var q = new URLSearchParams();
+      if (state.code) { q.set('code', state.code); q.set('availability', 'all'); }
+      if (state.type) q.set('type', state.type);
+      if (state.area) q.set('area', state.area);
+      if (state.maxRent) q.set('max_rent', String(state.maxRent));
+      q.set('limit', '20'); q.set('offset', String(offset));
+      fetch(API + '/api/public/listings?' + q.toString(), { headers: { Accept: 'application/json' } })
+        .then(function (r) { if (!r.ok) throw new Error('Feed unavailable (' + r.status + ')'); return r.json(); })
+        .then(function (d) { state.items = offset === 0 ? d.items : state.items.concat(d.items); state.total = d.total; state.hasMore = d.page.hasMore; })
+        .catch(function (e) { state.error = e.message || 'Could not load houses.'; })
+        .then(function () { state.loading = false; render(); if (state.code && offset === 0) { var el = document.getElementById(state.code); if (el) el.scrollIntoView(); } });
+    }
+
+    feed.addEventListener('click', function (e) {
+      var t = e.target.closest('[data-inquire],[data-share],[data-request],[data-more],[data-clear]');
+      if (!t) return;
+      if (t.hasAttribute('data-more')) return load(state.items.length);
+      if (t.hasAttribute('data-clear')) { state.type = ''; state.area = ''; state.maxRent = 0; state.code = ''; return load(0); }
+      if (t.hasAttribute('data-request')) return openRequest();
+      if (t.hasAttribute('data-share')) {
+        var code = t.getAttribute('data-share'); var l = state.items.find(function (x) { return x.listingCode === code; });
+        var data = { title: l.title + ' — Ambua Nest Realty', text: code + ' · ' + kes(l.monthlyRentKes) + '/month · ' + l.eldoretArea, url: shareUrl(code) };
+        if (navigator.share) navigator.share(data).catch(function () {}); else if (navigator.clipboard) navigator.clipboard.writeText(data.url).catch(function () {});
+        return;
+      }
+      if (t.hasAttribute('data-inquire')) { var c2 = t.getAttribute('data-inquire'); openInquiry(state.items.find(function (x) { return x.listingCode === c2; })); }
+    });
+
+    function sheet(title, body) {
+      sheets.innerHTML = '<div class="sheet-bg" id="sheetBg"><div class="sheet" role="dialog" aria-modal="true"><div class="handle"></div><h3>' + esc(title) + '<button data-close aria-label="Close">✕</button></h3>' + body + '</div></div>';
+      var bg = document.getElementById('sheetBg');
+      bg.addEventListener('click', function (e) { if (e.target === bg || e.target.hasAttribute('data-close')) closeSheet(); });
+      return bg;
+    }
+    function closeSheet() { sheets.innerHTML = ''; }
+    function lchips(name, items, selected, multi) {
+      return '<div class="lchips" data-group="' + name + '">' + items.map(function (it) { var v = it[0], lab = it[1]; var on = multi ? selected.indexOf(v) >= 0 : selected === v; return '<button type="button" class="lchip' + (on ? ' active' : '') + '" data-v="' + esc(v) + '">' + esc(lab) + '</button>'; }).join('') + '</div>';
+    }
+
+    document.getElementById('openFilters').addEventListener('click', function () {
+      var bg = sheet('Filter houses',
+        '<label class="sec">Unit type</label>' + lchips('type', [['', 'Any']].concat(TYPES), state.type) +
+        '<label class="sec">Eldoret neighbourhood</label>' + lchips('area', [['', 'Anywhere']].concat(AREAS.map(function (a) { return [a, a]; })), state.area) +
+        '<label class="sec">Max rent (KES / month)</label>' + lchips('rent', [['0', 'Any']].concat(RENTS.map(function (r) { return [String(r), '≤ ' + r.toLocaleString('en-KE')]; })), String(state.maxRent)) +
+        '<input id="customRent" type="number" inputmode="numeric" min="0" step="500" placeholder="Custom budget e.g. 12000" value="' + (state.maxRent || '') + '">' +
+        '<button class="primary" id="applyFilters">Show houses</button>');
+      bg.addEventListener('click', function (e) {
+        var b = e.target.closest('.lchip'); if (!b) return;
+        var g = b.parentElement.getAttribute('data-group'), v = b.getAttribute('data-v');
+        if (g === 'type') state.type = v; if (g === 'area') state.area = v; if (g === 'rent') { state.maxRent = parseInt(v, 10) || 0; document.getElementById('customRent').value = state.maxRent || ''; }
+        b.parentElement.querySelectorAll('.lchip').forEach(function (x) { x.classList.toggle('active', x === b); });
+      });
+      document.getElementById('applyFilters').addEventListener('click', function () { var c = parseInt(document.getElementById('customRent').value, 10); if (c > 0) state.maxRent = c; closeSheet(); load(0); });
+    });
+
+    function post(body) {
+      return fetch(API + '/api/public/house-requests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not send'); return d; }); });
+    }
+
+    function openInquiry(l) {
+      if (!l) return;
+      var pre = 'Hi, is ' + l.listingCode + ' "' + l.title + '" still available? (' + kes(l.monthlyRentKes) + '/month, ' + l.eldoretArea + ')';
+      sheet('Is this still available?',
+        '<div class="note"><strong><code>' + esc(l.listingCode) + '</code></strong> · ' + esc(l.title) + '<br>Agent: <strong>' + esc(l.agent.name) + '</strong></div>' +
+        '<a class="wa-btn" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, pre)) + '" target="_blank" rel="noopener noreferrer">💬 Ask on WhatsApp now</a>' +
+        '<p style="text-align:center;font-size:11px;color:#64748b;margin:0 0 8px">or leave your number and the agent calls you back</p>' +
+        '<form id="inq"><input name="clientName" placeholder="Your name (optional)" maxlength="120"><input name="clientPhone" placeholder="Your phone e.g. 0712 345 678" inputmode="tel" required maxlength="20"><input class="honey" name="website" tabindex="-1" autocomplete="off"><p class="err" id="inqErr"></p><button class="primary" type="submit">Request a call back</button></form>');
+      document.getElementById('inq').addEventListener('submit', function (e) {
+        e.preventDefault(); var f = e.target; var btn = f.querySelector('button'); btn.disabled = true; btn.textContent = 'Sending…';
+        post({ clientName: f.clientName.value, clientPhone: f.clientPhone.value, listingCode: l.listingCode, unitType: l.unitType, preferredAreas: [l.eldoretArea], maxBudgetKes: l.monthlyRentKes, notes: pre, website: f.website.value })
+          .then(function (d) { f.outerHTML = '<p class="ok">' + esc(d.message || 'Sent. The agent will confirm on WhatsApp.') + '</p>'; })
+          .catch(function (err) { document.getElementById('inqErr').textContent = err.message; btn.disabled = false; btn.textContent = 'Request a call back'; });
+      });
+    }
+
+    function openRequest() {
+      var sel = { type: state.type, areas: state.area ? [state.area] : [] };
+      var bg = sheet('Post a House Request',
+        '<form id="req">' + lchips('rtype', TYPES, sel.type) + lchips('rarea', AREAS.map(function (a) { return [a, a]; }), sel.areas, true) +
+        '<input name="maxBudgetKes" type="number" inputmode="numeric" min="0" step="500" placeholder="Max budget KES / month" value="' + (state.maxRent || '') + '">' +
+        '<input name="clientName" placeholder="Your name" maxlength="120"><input name="clientPhone" placeholder="Your WhatsApp number e.g. 0712 345 678" inputmode="tel" required maxlength="20">' +
+        '<textarea name="notes" rows="3" maxlength="1000" placeholder="Anything else? Move-in date, parking, water, near a school…"></textarea>' +
+        '<input class="honey" name="website" tabindex="-1" autocomplete="off"><p class="err" id="reqErr"></p><button class="primary" type="submit">Send request to verified agents</button></form>');
+      bg.addEventListener('click', function (e) {
+        var b = e.target.closest('.lchip'); if (!b) return;
+        var g = b.parentElement.getAttribute('data-group'), v = b.getAttribute('data-v');
+        if (g === 'rtype') { sel.type = v; b.parentElement.querySelectorAll('.lchip').forEach(function (x) { x.classList.toggle('active', x === b); }); }
+        if (g === 'rarea') { var i = sel.areas.indexOf(v); if (i >= 0) sel.areas.splice(i, 1); else sel.areas.push(v); b.classList.toggle('active'); }
+      });
+      document.getElementById('req').addEventListener('submit', function (e) {
+        e.preventDefault(); var f = e.target; var btn = f.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Sending…';
+        post({ clientName: f.clientName.value, clientPhone: f.clientPhone.value, unitType: sel.type, preferredAreas: sel.areas, maxBudgetKes: parseInt(f.maxBudgetKes.value, 10) || 0, notes: f.notes.value, website: f.website.value })
+          .then(function (d) { f.outerHTML = '<p class="ok">' + esc(d.message || 'Request received.') + '</p>'; })
+          .catch(function (err) { document.getElementById('reqErr').textContent = err.message; btn.disabled = false; btn.textContent = 'Send request to verified agents'; });
+      });
+    }
+
+    /* PWA install + service worker */
+    var deferredInstall = null;
+    window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferredInstall = e; var b = document.getElementById('install'); if (b) b.style.display = 'inline-flex'; });
+    document.addEventListener('click', function (e) { if (e.target && e.target.id === 'install' && deferredInstall) { deferredInstall.prompt(); deferredInstall.userChoice.then(function () { deferredInstall = null; e.target.style.display = 'none'; }); } });
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
+
+    if (location.hash === '#request') setTimeout(openRequest, 300);
+    load(0);
+  })();
+  </script>
+</body>
+</html>

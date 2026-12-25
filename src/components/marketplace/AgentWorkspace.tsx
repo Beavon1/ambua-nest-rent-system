@@ -1,0 +1,428 @@
+"use client";
+
+/**
+ * /marketplace — the agent side of the Eldoret video marketplace.
+ *
+ *  1. Register / edit the agent profile (phone, agency or scout name, Eldoret
+ *     estates, ID / BRS reference). New profiles are `pending` until Beavon
+ *     verifies them.
+ *  2. Upload a walkthrough video (+ cover photo) straight to R2 and publish
+ *     the listing. Verified agents go live instantly; others queue as pending.
+ *  3. Manage own listings: mark taken / available, re-confirm, archive.
+ */
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { BadgeCheck, CheckCircle2, Clock3, ShieldAlert, Upload, Video } from "lucide-react";
+import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
+import { ELDORET_AREAS, UNIT_TYPE_LABELS, UNIT_TYPES, type UnitType } from "@/lib/marketplace/constants";
+import type { MarketplaceAgentRow, PropertyListingRow } from "@/db/schema";
+
+interface AgentResponse {
+  agent: MarketplaceAgentRow | null;
+  isPlatformAdmin: boolean;
+  stats: { total: number; live: number; pending: number; taken: number };
+}
+
+interface PresignResponse {
+  uploadUrl: string;
+  method: "PUT";
+  headers: Record<string, string>;
+  key: string;
+  publicUrl: string;
+  maxBytes: number;
+}
+
+const AMENITY_SUGGESTIONS = ["Water 24/7", "Prepaid token", "Tiled", "Parking", "Secure compound", "Wi-Fi ready", "Balcony", "Hot shower", "Near stage", "CCTV"];
+
+function fmtDate(value: string | Date | null | undefined): string {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" });
+}
+
+export function AgentWorkspace({ actorName }: { actorName: string }) {
+  const [data, setData] = useState<AgentResponse | null>(null);
+  const [listings, setListings] = useState<PropertyListingRow[]>([]);
+  const [error, setError] = useState("");
+  const [tab, setTab] = useState<"listings" | "new" | "profile">("listings");
+
+  const refresh = useCallback(async () => {
+    try {
+      const [agent, mine] = await Promise.all([api<AgentResponse>("/api/marketplace/agents"), api<{ listings: PropertyListingRow[] }>("/api/marketplace/listings")]);
+      setData(agent);
+      setListings(mine.listings);
+      if (!agent.agent) setTab("profile");
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial load of the agent profile + listings
+    void refresh();
+  }, [refresh]);
+
+  const agent = data?.agent ?? null;
+
+  return (
+    <div className="space-y-4">
+      <header className={`${card} flex flex-wrap items-center justify-between gap-3`}>
+        <div>
+          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-forest">Eldoret Video Marketplace</p>
+          <h1 className="text-lg font-extrabold text-slate-900">Agent workspace</h1>
+          <p className="text-xs text-slate-500">{actorName}</p>
+        </div>
+        {agent ? <StatusPill status={agent.verificationStatus} /> : <Pill tone="neutral">No agent profile yet</Pill>}
+      </header>
+
+      {error ? <p className="rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-700">{error}</p> : null}
+
+      {agent && agent.verificationStatus !== "verified" ? (
+        <div className={`${card} flex items-start gap-3 border-amber-200 bg-amber-50`}>
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+          <div className="text-sm text-amber-900">
+            <p className="font-bold">{agent.verificationStatus === "suspended" ? "Profile suspended" : "Awaiting verification by Ambua Nest Realty"}</p>
+            <p className="text-xs">
+              {agent.verificationStatus === "suspended"
+                ? "Your listings are hidden from the public feed. Contact +254 722 712 935."
+                : "You can upload and save listings now — they go live automatically the moment Beavon Atambo approves your profile."}
+            </p>
+            {agent.verificationNote ? <p className="mt-1 text-xs italic">Note: {agent.verificationNote}</p> : null}
+          </div>
+        </div>
+      ) : null}
+
+      <nav className="flex gap-2 overflow-x-auto">
+        <TabButton active={tab === "listings"} onClick={() => setTab("listings")}>My listings ({listings.length})</TabButton>
+        <TabButton active={tab === "new"} onClick={() => setTab("new")} disabled={!agent || agent.verificationStatus === "suspended"}>+ New video listing</TabButton>
+        <TabButton active={tab === "profile"} onClick={() => setTab("profile")}>{agent ? "Agent profile" : "Register as agent"}</TabButton>
+      </nav>
+
+      {tab === "profile" ? <AgentProfileForm agent={agent} onSaved={() => { void refresh(); setTab("listings"); }} /> : null}
+      {tab === "new" && agent ? <NewListingForm onCreated={() => { void refresh(); setTab("listings"); }} /> : null}
+      {tab === "listings" ? <MyListings listings={listings} onChanged={refresh} hasAgent={Boolean(agent)} onCreate={() => setTab(agent ? "new" : "profile")} /> : null}
+    </div>
+  );
+}
+
+function TabButton({ active, onClick, disabled, children }: { active: boolean; onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`shrink-0 rounded-full px-3.5 py-2 text-xs font-bold transition disabled:opacity-40 ${active ? "bg-forest text-white" : "border border-hairline-strong bg-white text-slate-700"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function StatusPill({ status }: { status: string }) {
+  if (status === "verified") return <Pill tone="good"><BadgeCheck className="mr-1 h-3.5 w-3.5" /> Verified Eldoret Agent</Pill>;
+  if (status === "suspended") return <Pill tone="bad">Suspended</Pill>;
+  return <Pill tone="warn"><Clock3 className="mr-1 h-3.5 w-3.5" /> Pending verification</Pill>;
+}
+
+function AgentProfileForm({ agent, onSaved }: { agent: MarketplaceAgentRow | null; onSaved: () => void }) {
+  const [fullName, setFullName] = useState(agent?.fullName ?? "");
+  const [agencyName, setAgencyName] = useState(agent?.agencyName ?? "");
+  const [phone, setPhone] = useState(agent?.phone ? `+${agent.phone}` : "");
+  const [whatsappPhone, setWhatsappPhone] = useState(agent?.whatsappPhone ? `+${agent.whatsappPhone}` : "");
+  const [idOrBrsRef, setIdOrBrsRef] = useState(agent?.idOrBrsRef ?? "");
+  const [areas, setAreas] = useState<string[]>(agent?.eldoretAreas ?? []);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const result = await api<{ agent: MarketplaceAgentRow; reverify?: boolean }>("/api/marketplace/agents", {
+        method: "POST",
+        body: JSON.stringify({ fullName, agencyName, phone, whatsappPhone, idOrBrsRef, eldoretAreas: areas }),
+      });
+      setMessage(result.agent.verificationStatus === "verified" ? "Profile saved — you are verified." : "Profile saved. Ambua Nest Realty will verify you shortly.");
+      onSaved();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} className={`${card} space-y-3`}>
+      <h2 className="text-base font-extrabold text-slate-900">{agent ? "Agent profile" : "Register as an Eldoret agent"}</h2>
+      <p className="text-xs text-slate-500">Only verified agents appear on www.ambuanestrealty.co.ke/houses. Verification protects tenants from fake listings and protects your reputation.</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Your full name"><input className={field} value={fullName} onChange={(e) => setFullName(e.target.value)} required minLength={2} maxLength={120} /></Field>
+        <Field label="Agency / scout name"><input className={field} value={agencyName} onChange={(e) => setAgencyName(e.target.value)} placeholder="e.g. Ambua Nest Realty" maxLength={120} /></Field>
+        <Field label="Phone (shown to tenants)"><input className={field} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0712 345 678" inputMode="tel" required /></Field>
+        <Field label="WhatsApp number (if different)"><input className={field} value={whatsappPhone} onChange={(e) => setWhatsappPhone(e.target.value)} placeholder="Same as phone" inputMode="tel" /></Field>
+        <Field label="National ID or Business Registration (BRS) number">
+          <input className={field} value={idOrBrsRef} onChange={(e) => setIdOrBrsRef(e.target.value)} placeholder="ID 12345678 or BN-XXXXXXX" required minLength={3} maxLength={60} />
+        </Field>
+      </div>
+      <div>
+        <p className="mb-1 text-xs font-semibold text-slate-600">Eldoret estates you operate in</p>
+        <div className="flex flex-wrap gap-2">
+          {ELDORET_AREAS.map((area) => {
+            const active = areas.includes(area);
+            return (
+              <button
+                key={area}
+                type="button"
+                onClick={() => setAreas((prev) => (active ? prev.filter((a) => a !== area) : [...prev, area]))}
+                className={`rounded-full border px-3 py-1.5 text-xs font-bold ${active ? "border-forest bg-forest text-white" : "border-hairline-strong bg-white text-slate-700"}`}
+              >
+                {area}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
+      {message ? <p className="text-sm font-semibold text-emerald-700">{message}</p> : null}
+      <button type="submit" disabled={busy || !areas.length} className={primaryButton}>{busy ? "Saving…" : agent ? "Save profile" : "Submit for verification"}</button>
+    </form>
+  );
+}
+
+async function uploadToR2(file: File, kind: "video" | "image", onProgress: (pct: number) => void): Promise<string> {
+  const presign = await api<PresignResponse>("/api/marketplace/uploads/presign", {
+    method: "POST",
+    body: JSON.stringify({ kind, contentType: file.type, sizeBytes: file.size, fileName: file.name }),
+  });
+  await new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", presign.uploadUrl);
+    for (const [key, value] of Object.entries(presign.headers)) xhr.setRequestHeader(key, value);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+    };
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Upload failed (${xhr.status}). Try again.`)));
+    xhr.onerror = () => reject(new Error("Upload failed. Check your connection and try again."));
+    xhr.send(file);
+  });
+  return presign.publicUrl;
+}
+
+function NewListingForm({ onCreated }: { onCreated: () => void }) {
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [unitType, setUnitType] = useState<UnitType>("bedsitter");
+  const [area, setArea] = useState<string>(ELDORET_AREAS[0]);
+  const [rent, setRent] = useState("");
+  const [deposit, setDeposit] = useState("");
+  const [amenities, setAmenities] = useState<string[]>([]);
+  const [videoUrl, setVideoUrl] = useState("");
+  const [thumbnailUrl, setThumbnailUrl] = useState("");
+  const [videoPct, setVideoPct] = useState<number | null>(null);
+  const [thumbPct, setThumbPct] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState("");
+  const [storage, setStorage] = useState<{ configured: boolean } | null>(null);
+
+  useEffect(() => {
+    api<{ configured: boolean }>("/api/marketplace/uploads/presign").then(setStorage).catch(() => setStorage({ configured: false }));
+  }, []);
+
+  const handleFile = async (file: File | undefined, kind: "video" | "image") => {
+    if (!file) return;
+    setError("");
+    const setPct = kind === "video" ? setVideoPct : setThumbPct;
+    setPct(0);
+    try {
+      const url = await uploadToR2(file, kind, setPct);
+      if (kind === "video") setVideoUrl(url);
+      else setThumbnailUrl(url);
+      setPct(100);
+    } catch (err) {
+      setError(errorText(err));
+      setPct(null);
+    }
+  };
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const created = await api<{ listing: PropertyListingRow; published: boolean; message: string }>("/api/marketplace/listings", {
+        method: "POST",
+        body: JSON.stringify({ title, description, unitType, eldoretArea: area, monthlyRentKes: Number(rent), depositKes: Number(deposit) || 0, videoUrl, thumbnailUrl, amenities }),
+      });
+      setResult(created.message);
+      setTimeout(onCreated, 1200);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canSubmit = Boolean(videoUrl && title.length >= 4 && Number(rent) >= 1000);
+
+  return (
+    <form onSubmit={submit} className={`${card} space-y-3`}>
+      <h2 className="text-base font-extrabold text-slate-900">New video listing</h2>
+      <p className="text-xs text-slate-500">Film a 30–90 second vertical walkthrough on your phone: gate → compound → door → every room → water point. Single rooms are not accepted.</p>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className={`${card} flex cursor-pointer flex-col items-center justify-center gap-2 border-dashed p-6 text-center hover:bg-group`}>
+          <Video className="h-7 w-7 text-forest" />
+          <span className="text-sm font-bold text-slate-800">{videoUrl ? "Video uploaded ✓" : "Upload walkthrough video"}</span>
+          <span className="text-[11px] text-slate-500">MP4 / WebM / MOV · up to 200 MB</span>
+          {videoPct !== null && videoPct < 100 ? <Progress pct={videoPct} /> : null}
+          <input type="file" accept="video/mp4,video/webm,video/quicktime" className="hidden" onChange={(e) => void handleFile(e.target.files?.[0], "video")} />
+        </label>
+        <label className={`${card} flex cursor-pointer flex-col items-center justify-center gap-2 border-dashed p-6 text-center hover:bg-group`}>
+          <Upload className="h-7 w-7 text-forest" />
+          <span className="text-sm font-bold text-slate-800">{thumbnailUrl ? "Cover photo uploaded ✓" : "Cover photo (optional)"}</span>
+          <span className="text-[11px] text-slate-500">JPG / WebP · up to 8 MB</span>
+          {thumbPct !== null && thumbPct < 100 ? <Progress pct={thumbPct} /> : null}
+          <input type="file" accept="image/jpeg,image/webp" className="hidden" onChange={(e) => void handleFile(e.target.files?.[0], "image")} />
+        </label>
+      </div>
+      {storage && !storage.configured ? (
+        <div className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900">
+          <p className="font-bold">Media storage is not configured on this server yet.</p>
+          <p>Until R2 is set up you can paste a direct https video link below.</p>
+          <input className={`${field} mt-2`} value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} placeholder="https://…/walkthrough.mp4" />
+        </div>
+      ) : null}
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Title"><input className={field} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Spacious 1BR with balcony, Kapsoya" required minLength={4} maxLength={140} /></Field>
+        <Field label="Unit type">
+          <select className={field} value={unitType} onChange={(e) => setUnitType(e.target.value as UnitType)}>
+            {UNIT_TYPES.map((type) => <option key={type} value={type}>{UNIT_TYPE_LABELS[type]}</option>)}
+          </select>
+        </Field>
+        <Field label="Eldoret estate">
+          <select className={field} value={area} onChange={(e) => setArea(e.target.value)}>
+            {ELDORET_AREAS.map((name) => <option key={name} value={name}>{name}</option>)}
+          </select>
+        </Field>
+        <Field label="Monthly rent (KES)"><input className={field} value={rent} onChange={(e) => setRent(e.target.value)} inputMode="numeric" placeholder="12000" required /></Field>
+        <Field label="Deposit (KES)"><input className={field} value={deposit} onChange={(e) => setDeposit(e.target.value)} inputMode="numeric" placeholder="12000" /></Field>
+      </div>
+      <Field label="Description"><textarea className={field} rows={3} value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} placeholder="Landmarks, distance to the stage, water schedule, what is included…" /></Field>
+      <div>
+        <p className="mb-1 text-xs font-semibold text-slate-600">Amenities</p>
+        <div className="flex flex-wrap gap-2">
+          {AMENITY_SUGGESTIONS.map((item) => {
+            const active = amenities.includes(item);
+            return (
+              <button key={item} type="button" onClick={() => setAmenities((prev) => (active ? prev.filter((a) => a !== item) : [...prev, item]))} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${active ? "border-forest bg-forest text-white" : "border-hairline-strong bg-white text-slate-700"}`}>
+                {item}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
+      {result ? <p className="flex items-center gap-2 text-sm font-semibold text-emerald-700"><CheckCircle2 className="h-4 w-4" /> {result}</p> : null}
+      <button type="submit" disabled={busy || !canSubmit} className={primaryButton}>{busy ? "Publishing…" : "Publish listing"}</button>
+    </form>
+  );
+}
+
+function Progress({ pct }: { pct: number }) {
+  return (
+    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+      <div className="h-full bg-forest transition-all" style={{ width: `${pct}%` }} />
+    </div>
+  );
+}
+
+function MyListings({ listings, onChanged, hasAgent, onCreate }: { listings: PropertyListingRow[]; onChanged: () => Promise<void>; hasAgent: boolean; onCreate: () => void }) {
+  const [busyId, setBusyId] = useState("");
+  const [error, setError] = useState("");
+  const act = async (id: string, action: string) => {
+    setBusyId(id);
+    setError("");
+    try {
+      await api(`/api/marketplace/listings/${id}`, { method: "PATCH", body: JSON.stringify({ action }) });
+      await onChanged();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId("");
+    }
+  };
+  const sorted = useMemo(() => [...listings].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()), [listings]);
+
+  if (!sorted.length) {
+    return (
+      <div className={`${card} text-center`}>
+        <Video className="mx-auto h-8 w-8 text-forest" />
+        <p className="mt-2 text-sm font-bold text-slate-800">No listings yet</p>
+        <p className="text-xs text-slate-500">{hasAgent ? "Upload your first walkthrough video." : "Register your agent profile to start listing."}</p>
+        <button type="button" onClick={onCreate} className={`${primaryButton} mt-3`}>{hasAgent ? "New video listing" : "Register as agent"}</button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {error ? <p className="rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-700">{error}</p> : null}
+      {sorted.map((listing) => (
+        <div key={listing.id} className={`${card} flex flex-col gap-3 sm:flex-row`}>
+          <div className="relative h-40 w-full shrink-0 overflow-hidden rounded-xl bg-slate-900 sm:h-32 sm:w-24">
+            {listing.thumbnailUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={listing.thumbnailUrl} alt="" className="h-full w-full object-cover" />
+            ) : listing.videoUrl ? (
+              <video src={listing.videoUrl} muted playsInline preload="metadata" className="h-full w-full object-cover" />
+            ) : null}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-xs font-bold text-slate-500">{listing.listingCode}</span>
+              <ModerationPill status={listing.moderationStatus} />
+              <AvailabilityPill status={listing.availabilityStatus} />
+            </div>
+            <h3 className="mt-1 text-sm font-extrabold text-slate-900">{listing.title}</h3>
+            <p className="text-xs text-slate-600">
+              {UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType} · {listing.eldoretArea} · KES {listing.monthlyRentKes.toLocaleString("en-KE")}/month · {listing.viewsCount} views
+            </p>
+            <p className="text-[11px] text-slate-500">Last confirmed {fmtDate(listing.lastConfirmedAt)}</p>
+            {listing.moderationNote ? <p className="mt-1 text-[11px] italic text-amber-800">{listing.moderationNote}</p> : null}
+            <div className="mt-2 flex flex-wrap gap-2">
+              {listing.availabilityStatus !== "taken" ? (
+                <button type="button" disabled={busyId === listing.id} onClick={() => void act(listing.id, "mark_taken")} className={quietButton}>Mark taken</button>
+              ) : (
+                <button type="button" disabled={busyId === listing.id} onClick={() => void act(listing.id, "mark_available")} className={quietButton}>Mark available</button>
+              )}
+              <button type="button" disabled={busyId === listing.id} onClick={() => void act(listing.id, "confirm")} className={quietButton}>Still available ✓</button>
+              {listing.moderationStatus !== "archived" ? (
+                <button type="button" disabled={busyId === listing.id} onClick={() => { if (confirm(`Archive ${listing.listingCode}?`)) void act(listing.id, "archive"); }} className={`${quietButton} text-rose-700`}>Archive</button>
+              ) : null}
+              {listing.moderationStatus === "live" ? (
+                <a href={`/houses?code=${listing.listingCode}`} target="_blank" rel="noopener noreferrer" className={quietButton}>View on feed ↗</a>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function ModerationPill({ status }: { status: string }) {
+  if (status === "live") return <Pill tone="good">Live</Pill>;
+  if (status === "pending") return <Pill tone="warn">Pending approval</Pill>;
+  if (status === "rejected") return <Pill tone="bad">Rejected</Pill>;
+  return <Pill tone="neutral">Archived</Pill>;
+}
+
+export function AvailabilityPill({ status }: { status: string }) {
+  if (status === "available") return <Pill tone="good">Available</Pill>;
+  if (status === "reserved") return <Pill tone="warn">Reserved</Pill>;
+  return <Pill tone="bad">Taken</Pill>;
+}

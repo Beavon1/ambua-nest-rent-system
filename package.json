@@ -16,7 +16,8 @@
     "test:commissions": "tsx --test scripts/test-commission-ledger.ts",
     "check:secrets": "node scripts/check-secrets.mjs",
     "check:audit": "npm audit --omit=dev --audit-level=high",
-    "simulate:mpesa-billing": "node scripts/simulate-platform-mpesa.mjs"
+    "simulate:mpesa-billing": "node scripts/simulate-platform-mpesa.mjs",
+    "test:marketplace": "tsx --test scripts/test-marketplace.ts"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.1",

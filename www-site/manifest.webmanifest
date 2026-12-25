@@ -1,0 +1,25 @@
+{
+  "id": "/houses",
+  "name": "Eldoret Houses — Ambua Nest Realty",
+  "short_name": "Eldoret Houses",
+  "description": "Verified video walkthroughs of houses to rent in Eldoret. Call or WhatsApp the agent directly.",
+  "start_url": "/houses?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#000000",
+  "background_color": "#000000",
+  "categories": ["lifestyle", "business"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Bedsitters", "url": "/houses?type=bedsitter", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "1-Bedroom", "url": "/houses?type=1br", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "2-Bedroom", "url": "/houses?type=2br", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "List a house (agents)", "url": "https://portal.ambuanestrealty.co.ke/marketplace" }
+  ]
+}

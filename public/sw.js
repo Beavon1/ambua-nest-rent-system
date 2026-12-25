@@ -5,12 +5,13 @@
  */
 const OFFLINE_URL = '/offline.html';
 const FIELD_URL = '/field';
-const CACHE = 'ambua-offline-v2';
+const CACHE = 'ambua-offline-v3';
+const HOUSES_URL = '/houses';
 const FIELD_CACHE = 'ambua-field-v1';
 const FIELD_ROUTES = /^\/(field|dashboard|portal\/caretaker(\/[^/]+)?)\/?$/;
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.add(OFFLINE_URL)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.add(OFFLINE_URL).then(() => cache.add(HOUSES_URL).catch(() => undefined))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith('ambua-') && key !== CACHE && key !== FIELD_CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
@@ -41,6 +42,14 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
   if (request.mode === 'navigate') {
+    /* The public house feed keeps its last shell so the install prompt and filters still open offline. */
+    if (url.pathname === HOUSES_URL) {
+      event.respondWith(fetch(request).then((response) => {
+        if (response.ok) caches.open(CACHE).then((cache) => cache.put(HOUSES_URL, response.clone())).catch(() => undefined);
+        return response;
+      }).catch(async () => (await caches.match(HOUSES_URL)) || (await caches.match(OFFLINE_URL)) || Response.error()));
+      return;
+    }
     event.respondWith(fetch(request).catch(async () => {
       const field = FIELD_ROUTES.test(url.pathname) ? await caches.match(FIELD_URL) : undefined;
       return field || (await caches.match(OFFLINE_URL)) || Response.error();

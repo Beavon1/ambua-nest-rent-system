@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { BadgeCheck, Clock3, Edit3, LogOut, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
 import { ELDORET_AREAS, UNIT_TYPE_LABELS, UNIT_TYPES } from "@/lib/marketplace/constants";
@@ -18,6 +18,12 @@ import {
   VIEWING_FEE_PLACEHOLDER,
 } from "@/lib/marketplace/listing-copy";
 import { extractApproximateLandmark, formatListingLocation } from "@/lib/marketplace/location";
+import {
+  CAPTION_MISSING_RENT_LABEL,
+  parseTikTokShareParams,
+  type CaptionAutoFillPatch,
+} from "@/lib/marketplace/caption-parser";
+import { TikTokAutoFillBanner, TikTokAutoFillButton, useTikTokAutoFill } from "@/components/marketplace/TikTokAutoFill";
 import type { PropertyListingRow } from "@/db/schema";
 import type { MarketplaceAgentDto } from "@/lib/marketplace/dto";
 
@@ -43,6 +49,9 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  // Web Share Target payload ("Share from TikTok" → Ambua Nest Realty).
+  const [sharedPayload, setSharedPayload] = useState<{ tiktokUrl: string; sharedText: string } | null>(null);
+  const sharedCapturedRef = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -63,6 +72,21 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- load only this scout's own data
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    // Shared from TikTok (PWA Web Share Target): open the post form with the
+    // shared link/text; the form immediately runs the caption auto-parser.
+    if (sharedCapturedRef.current) return;
+    sharedCapturedRef.current = true;
+    const shared = parseTikTokShareParams(new URLSearchParams(window.location.search));
+    if (!shared.isShared) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time mount capture of the share payload
+    setSharedPayload({ tiktokUrl: shared.tiktokUrl, sharedText: shared.sharedText });
+    setTab("post");
+    setEditing(null);
+    // Drop the share params so a refresh does not re-open a fresh form.
+    window.history.replaceState({}, "", window.location.pathname);
+  }, []);
 
   const saveUnit = async (id: string | null, payload: object) => {
     setBusy(true);
@@ -146,7 +170,7 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
       </nav>
 
       {tab === "profile" ? <ProfilePanel agent={agent} onSaved={async (updated) => { setAgent(updated); setNotice(updated.verificationStatus === "verified" ? "Profile saved." : "Profile saved. Re-verification may be required."); await refresh(); }} /> : null}
-      {tab === "post" && agent.verificationStatus !== "suspended" ? <UnitForm agent={agent} onSave={(payload) => saveUnit(null, payload)} busy={busy} submitLabel="Submit unit for audit" /> : null}
+      {tab === "post" && agent.verificationStatus !== "suspended" ? <UnitForm agent={agent} onSave={(payload) => saveUnit(null, payload)} busy={busy} submitLabel="Submit unit for audit" sharedTikTokUrl={sharedPayload?.tiktokUrl ?? ""} sharedText={sharedPayload?.sharedText ?? ""} /> : null}
       {tab === "units" ? (
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-extrabold text-slate-900">My Units</h2><button type="button" className={quietButton} onClick={() => { setEditing(null); setTab("post"); }}><Plus className="h-4 w-4" /> Post another unit</button></div>
@@ -248,7 +272,7 @@ interface UnitPayload {
   amenities: string[];
 }
 
-function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { agent: ScoutAgent; initial?: PropertyListingRow; onSave: (payload: UnitPayload) => Promise<void>; busy: boolean; submitLabel: string; onCancel?: () => void }) {
+function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel, sharedTikTokUrl = "", sharedText = "" }: { agent: ScoutAgent; initial?: PropertyListingRow; onSave: (payload: UnitPayload) => Promise<void>; busy: boolean; submitLabel: string; onCancel?: () => void; sharedTikTokUrl?: string; sharedText?: string }) {
   const [title, setTitle] = useState(initial?.title ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
   const [unitType, setUnitType] = useState(initial?.unitType ?? "bedsitter");
@@ -257,7 +281,7 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { age
   const [city, setCity] = useState(initial?.city ?? agent.primaryCity);
   const [rent, setRent] = useState(String(initial?.monthlyRentKes ?? ""));
   const [deposit, setDeposit] = useState(String(initial?.depositKes ?? 0));
-  const [tiktokUrl, setTiktokUrl] = useState(initial?.tiktokVideoUrl ?? "");
+  const [tiktokUrl, setTiktokUrl] = useState(initial?.tiktokVideoUrl || sharedTikTokUrl || "");
   const [callPhone, setCallPhone] = useState(initial?.callPhone || agent.phone);
   const [whatsappPhone, setWhatsappPhone] = useState(initial?.whatsappPhone || agent.whatsappPhone || agent.phone);
   const [amenities, setAmenities] = useState((initial?.amenities ?? []).join(", "));
@@ -266,6 +290,44 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { age
   const parsedFee = parseViewingFeeKes(viewingFee);
   // Live preview of exactly what the public feed will say.
   const feePreview = parsedFee.ok ? formatViewingFeeNotice(parsedFee.value) : null;
+
+  // "Auto-fill from TikTok caption" — manual paste stays fully intact; the
+  // patch only fills fields the scout has not edited yet.
+  const autoFill = useTikTokAutoFill({
+    endpoint: "/api/scout/parse-tiktok",
+    getCurrent: () => ({
+      title,
+      description,
+      unitType,
+      eldoretArea: area,
+      monthlyRentKes: rent,
+      depositKes: deposit,
+      viewingFeeKes: viewingFee,
+    }),
+    applyPatch: (patch: CaptionAutoFillPatch) => {
+      if (patch.title !== undefined) setTitle(patch.title);
+      // Selects always hold a value/default, so on an edit form they are
+      // never changed by auto-fill — only on a fresh listing.
+      if (!initial && patch.unitType !== undefined) setUnitType(patch.unitType);
+      if (!initial && patch.eldoretArea !== undefined) setArea(patch.eldoretArea);
+      if (patch.monthlyRentKes !== undefined) setRent(String(patch.monthlyRentKes));
+      if (patch.depositKes !== undefined) setDeposit(String(patch.depositKes));
+      if (patch.viewingFeeKes !== undefined) setViewingFee(String(patch.viewingFeeKes));
+      if (patch.description !== undefined) setDescription(patch.description);
+    },
+    isEmptyForm: () => !title.trim() && !rent.trim() && !viewingFee.trim(),
+  });
+  const rentMissingAfterAutoFill = autoFill.autoFilled && autoFill.missingFields.includes(CAPTION_MISSING_RENT_LABEL);
+  const sharedHandledRef = useRef(false);
+  const { runAutoFill, applyLocalCaption } = autoFill;
+  useEffect(() => {
+    // Arrived via "Share from TikTok": parse the caption right away.
+    if (sharedHandledRef.current) return;
+    if (!sharedTikTokUrl && !sharedText) return;
+    sharedHandledRef.current = true;
+    if (sharedTikTokUrl) void runAutoFill(sharedTikTokUrl, sharedText);
+    else applyLocalCaption(sharedText);
+  }, [sharedTikTokUrl, sharedText, runAutoFill, applyLocalCaption]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault(); setError("");
@@ -295,10 +357,10 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { age
     <form onSubmit={submit} className={`${card} space-y-4`}>
       <div><h2 className="text-base font-extrabold text-slate-900">{initial ? `Edit ${initial.listingCode}` : "Post Unit"}</h2><p className="mt-1 text-xs text-slate-500">TikTok video link only. No file uploads. The server verifies the video and checks the handle, location, rent and scam signals.</p></div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label={LISTING_TITLE_LABEL}><input className={field} required minLength={4} maxLength={140} placeholder={LISTING_TITLE_PLACEHOLDER} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
-        <Field label="Unit type"><select className={field} value={unitType} onChange={(e) => setUnitType(e.target.value)}>{UNIT_TYPES.map((type) => <option key={type} value={type}>{UNIT_TYPE_LABELS[type]}</option>)}</select></Field>
+        <Field label={LISTING_TITLE_LABEL}><input className={field} required minLength={4} maxLength={140} placeholder={LISTING_TITLE_PLACEHOLDER} value={title} onChange={(e) => { autoFill.markTouched("title"); setTitle(e.target.value); }} /></Field>
+        <Field label="Unit type"><select className={field} value={unitType} onChange={(e) => { autoFill.markTouched("unitType"); setUnitType(e.target.value); }}>{UNIT_TYPES.map((type) => <option key={type} value={type}>{UNIT_TYPE_LABELS[type]}</option>)}</select></Field>
         <Field label={LISTING_LANDMARK_LABEL}>
-          <select className={field} value={area} onChange={(e) => setArea(e.target.value)}>{ELDORET_AREAS.map((item) => <option key={item} value={item}>{item}</option>)}</select>
+          <select className={field} value={area} onChange={(e) => { autoFill.markTouched("eldoretArea"); setArea(e.target.value); }}>{ELDORET_AREAS.map((item) => <option key={item} value={item}>{item}</option>)}</select>
         </Field>
         <div className="sm:col-span-2 -mt-1 space-y-1 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
           <p className="text-[11px] font-bold text-amber-900">{LISTING_LANDMARK_PLACEHOLDER}</p>
@@ -306,8 +368,8 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { age
         </div>
         <Field label="County"><input className={field} required maxLength={80} value={county} onChange={(e) => setCounty(e.target.value)} /></Field>
         <Field label="City"><input className={field} required maxLength={80} value={city} onChange={(e) => setCity(e.target.value)} /></Field>
-        <Field label="Monthly rent (KES)"><input className={field} required type="number" min={1000} max={2000000} value={rent} onChange={(e) => setRent(e.target.value)} /></Field>
-        <Field label="Deposit (KES)"><input className={field} type="number" min={0} max={5000000} value={deposit} onChange={(e) => setDeposit(e.target.value)} /></Field>
+        <Field label="Monthly rent (KES)"><input className={rentMissingAfterAutoFill ? `${field} border-amber-400 ring-2 ring-amber-400` : field} aria-invalid={rentMissingAfterAutoFill || undefined} required type="number" min={1000} max={2000000} value={rent} onChange={(e) => { autoFill.markTouched("monthlyRentKes"); setRent(e.target.value); }} /></Field>
+        <Field label="Deposit (KES)"><input className={field} type="number" min={0} max={5000000} value={deposit} onChange={(e) => { autoFill.markTouched("depositKes"); setDeposit(e.target.value); }} /></Field>
         <Field label={VIEWING_FEE_LABEL}>
           <input
             className={field}
@@ -318,7 +380,7 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { age
             step={50}
             placeholder={VIEWING_FEE_PLACEHOLDER}
             value={viewingFee}
-            onChange={(e) => setViewingFee(e.target.value)}
+            onChange={(e) => { autoFill.markTouched("viewingFeeKes"); setViewingFee(e.target.value); }}
           />
         </Field>
         <div className="sm:col-span-2 -mt-1 space-y-1 rounded-xl bg-emerald-50 p-3 ring-1 ring-emerald-200">
@@ -330,7 +392,12 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { age
         <Field label="Call phone"><input className={field} required inputMode="tel" value={callPhone} onChange={(e) => setCallPhone(e.target.value)} /></Field>
         <Field label="WhatsApp number"><input className={field} required inputMode="tel" value={whatsappPhone} onChange={(e) => setWhatsappPhone(e.target.value)} /></Field>
       </div>
-      <Field label="TikTok video URL"><input className={field} required type="url" placeholder="https://vm.tiktok.com/… or https://www.tiktok.com/@page/video/…" value={tiktokUrl} onChange={(e) => setTiktokUrl(e.target.value)} /></Field>
+      <Field label="TikTok video URL"><input className={field} required type="url" placeholder="https://vm.tiktok.com/… or https://www.tiktok.com/@page/video/…" value={tiktokUrl} onChange={(e) => autoFill.handleUrlChange(e.target.value, setTiktokUrl)} /></Field>
+      <div className="flex flex-wrap items-center gap-2">
+        <TikTokAutoFillButton onClick={() => void autoFill.runAutoFill(tiktokUrl)} disabled={!tiktokUrl.trim()} busy={autoFill.autoFillBusy} />
+        <span className="text-[11px] text-slate-500">Reads the TikTok caption and fills Title, unit type, rent, area, landmark and viewing fee. Fields you already edited are kept.</span>
+      </div>
+      <TikTokAutoFillBanner show={autoFill.autoFilled} missingFields={autoFill.missingFields} estateNote={autoFill.estateNote} warning={autoFill.autoFillWarning} error={autoFill.autoFillError} />
       <Field label="Description">
         <textarea
           className={field}
@@ -338,7 +405,7 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel }: { age
           maxLength={2000}
           placeholder="Landmark, distance to the stage, water schedule, what is included…"
           value={description}
-          onChange={(e) => setDescription(e.target.value)}
+          onChange={(e) => { autoFill.markTouched("description"); setDescription(e.target.value); }}
         />
       </Field>
       <Field label="Amenities (comma separated)"><input className={field} value={amenities} onChange={(e) => setAmenities(e.target.value)} placeholder="Water 24/7, Parking, Balcony" /></Field>

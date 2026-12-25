@@ -10,7 +10,7 @@
  *     the listing. Verified agents go live instantly; others queue as pending.
  *  3. Manage own listings: mark taken / available, re-confirm, archive.
  */
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AtSign, BadgeCheck, CheckCircle2, Clock3, Link2, ShieldAlert, Upload, Video } from "lucide-react";
 import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
 import { ELDORET_AREAS, UNIT_TYPE_LABELS, UNIT_TYPES, type UnitType } from "@/lib/marketplace/constants";
@@ -28,6 +28,12 @@ import {
   VIEWING_FEE_PLACEHOLDER,
 } from "@/lib/marketplace/listing-copy";
 import { extractApproximateLandmark, formatListingLocation } from "@/lib/marketplace/location";
+import {
+  CAPTION_MISSING_RENT_LABEL,
+  parseTikTokShareParams,
+  type CaptionAutoFillPatch,
+} from "@/lib/marketplace/caption-parser";
+import { TikTokAutoFillBanner, TikTokAutoFillButton, useTikTokAutoFill } from "@/components/marketplace/TikTokAutoFill";
 import { normalizeTikTokHandle, parseTikTokVideoLink, tiktokProfileUrl } from "@/lib/marketplace/tiktok";
 import type { MarketplaceAgentRow, PropertyListingRow } from "@/db/schema";
 
@@ -59,6 +65,10 @@ export function AgentWorkspace({ actorName }: { actorName: string }) {
   const [listings, setListings] = useState<PropertyListingRow[]>([]);
   const [error, setError] = useState("");
   const [tab, setTab] = useState<"listings" | "new" | "profile">("listings");
+  // Web Share Target payload ("Share from TikTok" → Ambua Nest Realty).
+  const [sharedPayload, setSharedPayload] = useState<{ tiktokUrl: string; sharedText: string } | null>(null);
+  const sharedCapturedRef = useRef(false);
+  const sharedOpenedRef = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -77,6 +87,27 @@ export function AgentWorkspace({ actorName }: { actorName: string }) {
   }, [refresh]);
 
   const agent = data?.agent ?? null;
+
+  useEffect(() => {
+    // Shared from TikTok (PWA Web Share Target): remember the link/text and
+    // drop the params so a refresh does not re-open a fresh form. The effect
+    // below opens "+ New video listing" once the agent profile has loaded.
+    if (sharedCapturedRef.current) return;
+    sharedCapturedRef.current = true;
+    const shared = parseTikTokShareParams(new URLSearchParams(window.location.search));
+    if (!shared.isShared) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time mount capture of the share payload
+    setSharedPayload({ tiktokUrl: shared.tiktokUrl, sharedText: shared.sharedText });
+    window.history.replaceState({}, "", window.location.pathname);
+  }, []);
+
+  useEffect(() => {
+    if (!sharedPayload || sharedOpenedRef.current) return;
+    if (!agent || agent.verificationStatus === "suspended") return;
+    sharedOpenedRef.current = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- open the form once, when the profile arrives
+    setTab("new");
+  }, [sharedPayload, agent]);
 
   return (
     <div className="space-y-4">
@@ -113,7 +144,7 @@ export function AgentWorkspace({ actorName }: { actorName: string }) {
       </nav>
 
       {tab === "profile" ? <AgentProfileForm agent={agent} onSaved={() => { void refresh(); setTab("listings"); }} /> : null}
-      {tab === "new" && agent ? <NewListingForm onCreated={() => { void refresh(); setTab("listings"); }} /> : null}
+      {tab === "new" && agent ? <NewListingForm onCreated={() => { void refresh(); setTab("listings"); }} sharedTikTokUrl={sharedPayload?.tiktokUrl ?? ""} sharedText={sharedPayload?.sharedText ?? ""} /> : null}
       {tab === "listings" ? <MyListings listings={listings} onChanged={refresh} hasAgent={Boolean(agent)} onCreate={() => setTab(agent ? "new" : "profile")} /> : null}
     </div>
   );
@@ -252,7 +283,7 @@ async function uploadToR2(file: File, kind: "video" | "image", onProgress: (pct:
   return presign.publicUrl;
 }
 
-function NewListingForm({ onCreated }: { onCreated: () => void }) {
+function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { onCreated: () => void; sharedTikTokUrl?: string; sharedText?: string }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [unitType, setUnitType] = useState<UnitType>("bedsitter");
@@ -265,8 +296,8 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
   const feePreview = parsedFee.ok ? formatViewingFeeNotice(parsedFee.value) : null;
   const [amenities, setAmenities] = useState<string[]>([]);
   const [videoUrl, setVideoUrl] = useState("");
-  const [source, setSource] = useState<"upload" | "tiktok">("upload");
-  const [tiktokUrl, setTiktokUrl] = useState("");
+  const [source, setSource] = useState<"upload" | "tiktok">(sharedTikTokUrl ? "tiktok" : "upload");
+  const [tiktokUrl, setTiktokUrl] = useState(sharedTikTokUrl);
   const [thumbnailUrl, setThumbnailUrl] = useState("");
   const [videoPct, setVideoPct] = useState<number | null>(null);
   const [thumbPct, setThumbPct] = useState<number | null>(null);
@@ -274,6 +305,42 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
   const [storage, setStorage] = useState<{ configured: boolean } | null>(null);
+
+  // "Auto-fill from TikTok caption" — the manual upload/paste flow stays
+  // exactly as it was; the patch only fills fields not yet edited.
+  const autoFill = useTikTokAutoFill({
+    endpoint: "/api/marketplace/parse-tiktok",
+    getCurrent: () => ({
+      title,
+      description,
+      unitType,
+      eldoretArea: area,
+      monthlyRentKes: rent,
+      depositKes: deposit,
+      viewingFeeKes: viewingFee,
+    }),
+    applyPatch: (patch: CaptionAutoFillPatch) => {
+      if (patch.title !== undefined) setTitle(patch.title);
+      if (patch.unitType !== undefined) setUnitType(patch.unitType);
+      if (patch.eldoretArea !== undefined) setArea(patch.eldoretArea);
+      if (patch.monthlyRentKes !== undefined) setRent(String(patch.monthlyRentKes));
+      if (patch.depositKes !== undefined) setDeposit(String(patch.depositKes));
+      if (patch.viewingFeeKes !== undefined) setViewingFee(String(patch.viewingFeeKes));
+      if (patch.description !== undefined) setDescription(patch.description);
+    },
+    isEmptyForm: () => !title.trim() && !rent.trim() && !viewingFee.trim(),
+  });
+  const rentMissingAfterAutoFill = autoFill.autoFilled && autoFill.missingFields.includes(CAPTION_MISSING_RENT_LABEL);
+  const sharedHandledRef = useRef(false);
+  const { runAutoFill, applyLocalCaption } = autoFill;
+  useEffect(() => {
+    // Arrived via "Share from TikTok": parse the caption right away.
+    if (sharedHandledRef.current) return;
+    if (!sharedTikTokUrl && !sharedText) return;
+    sharedHandledRef.current = true;
+    if (sharedTikTokUrl) void runAutoFill(sharedTikTokUrl, sharedText);
+    else applyLocalCaption(sharedText);
+  }, [sharedTikTokUrl, sharedText, runAutoFill, applyLocalCaption]);
 
   useEffect(() => {
     api<{ configured: boolean }>("/api/marketplace/uploads/presign").then(setStorage).catch(() => setStorage({ configured: false }));
@@ -355,7 +422,7 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
             <input type="file" accept="video/mp4,video/webm,video/quicktime" className="hidden" onChange={(e) => void handleFile(e.target.files?.[0], "video")} />
           </label>
         ) : (
-          <TikTokLinkField value={tiktokUrl} onChange={setTiktokUrl} />
+          <TikTokLinkField value={tiktokUrl} onChange={(value) => autoFill.handleUrlChange(value, setTiktokUrl)} onAutoFill={() => void autoFill.runAutoFill(tiktokUrl)} autoFillBusy={autoFill.autoFillBusy} />
         )}
         <label className={`${card} flex cursor-pointer flex-col items-center justify-center gap-2 border-dashed p-6 text-center hover:bg-group`}>
           <Upload className="h-7 w-7 text-forest" />
@@ -372,16 +439,17 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
           <input className={`${field} mt-2`} value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} placeholder="https://…/walkthrough.mp4" />
         </div>
       ) : null}
+      <TikTokAutoFillBanner show={autoFill.autoFilled} missingFields={autoFill.missingFields} estateNote={autoFill.estateNote} warning={autoFill.autoFillWarning} error={autoFill.autoFillError} />
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label={LISTING_TITLE_LABEL}><input className={field} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={LISTING_TITLE_PLACEHOLDER} required minLength={4} maxLength={140} /></Field>
+        <Field label={LISTING_TITLE_LABEL}><input className={field} value={title} onChange={(e) => { autoFill.markTouched("title"); setTitle(e.target.value); }} placeholder={LISTING_TITLE_PLACEHOLDER} required minLength={4} maxLength={140} /></Field>
         <Field label="Unit type">
-          <select className={field} value={unitType} onChange={(e) => setUnitType(e.target.value as UnitType)}>
+          <select className={field} value={unitType} onChange={(e) => { autoFill.markTouched("unitType"); setUnitType(e.target.value as UnitType); }}>
             {UNIT_TYPES.map((type) => <option key={type} value={type}>{UNIT_TYPE_LABELS[type]}</option>)}
           </select>
         </Field>
         <Field label={LISTING_LANDMARK_LABEL}>
-          <select className={field} value={area} onChange={(e) => setArea(e.target.value)}>
+          <select className={field} value={area} onChange={(e) => { autoFill.markTouched("eldoretArea"); setArea(e.target.value); }}>
             {ELDORET_AREAS.map((name) => <option key={name} value={name}>{name}</option>)}
           </select>
         </Field>
@@ -389,14 +457,14 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
           <p className="text-[11px] font-bold text-amber-900">{LISTING_LANDMARK_PLACEHOLDER}</p>
           <p className="text-[11px] text-amber-800">{LISTING_LANDMARK_HELPER}</p>
         </div>
-        <Field label="Monthly rent (KES)"><input className={field} value={rent} onChange={(e) => setRent(e.target.value)} inputMode="numeric" placeholder="12000" required /></Field>
-        <Field label="Deposit (KES)"><input className={field} value={deposit} onChange={(e) => setDeposit(e.target.value)} inputMode="numeric" placeholder="12000" /></Field>
+        <Field label="Monthly rent (KES)"><input className={rentMissingAfterAutoFill ? `${field} border-amber-400 ring-2 ring-amber-400` : field} aria-invalid={rentMissingAfterAutoFill || undefined} value={rent} onChange={(e) => { autoFill.markTouched("monthlyRentKes"); setRent(e.target.value); }} inputMode="numeric" placeholder="12000" required /></Field>
+        <Field label="Deposit (KES)"><input className={field} value={deposit} onChange={(e) => { autoFill.markTouched("depositKes"); setDeposit(e.target.value); }} inputMode="numeric" placeholder="12000" /></Field>
         <Field label={VIEWING_FEE_LABEL}>
           <input
             className={field}
             name={VIEWING_FEE_FIELD}
             value={viewingFee}
-            onChange={(e) => setViewingFee(e.target.value)}
+            onChange={(e) => { autoFill.markTouched("viewingFeeKes"); setViewingFee(e.target.value); }}
             inputMode="numeric"
             type="number"
             min={0}
@@ -411,7 +479,7 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
           </p>
         </div>
       </div>
-      <Field label="Description"><textarea className={field} rows={3} value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} placeholder="Landmarks, distance to the stage, water schedule, what is included…" /></Field>
+      <Field label="Description"><textarea className={field} rows={3} value={description} onChange={(e) => { autoFill.markTouched("description"); setDescription(e.target.value); }} maxLength={2000} placeholder="Landmarks, distance to the stage, water schedule, what is included…" /></Field>
       <div>
         <p className="mb-1 text-xs font-semibold text-slate-600">Amenities</p>
         <div className="flex flex-wrap gap-2">
@@ -433,7 +501,7 @@ function NewListingForm({ onCreated }: { onCreated: () => void }) {
 }
 
 /** Paste-a-link alternative to the R2 upload. Format is checked live; the server re-validates and resolves share links. */
-function TikTokLinkField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+function TikTokLinkField({ value, onChange, onAutoFill, autoFillBusy }: { value: string; onChange: (value: string) => void; onAutoFill?: () => void; autoFillBusy?: boolean }) {
   const parsed = value.trim() ? parseTikTokVideoLink(value) : null;
   return (
     <div className={`${card} flex flex-col gap-2 p-4`}>
@@ -450,6 +518,12 @@ function TikTokLinkField({ value, onChange }: { value: string; onChange: (value:
       <span className="text-[11px] text-slate-500">
         Post the walkthrough on TikTok, tap Share → Copy link and paste it here. Short links (vm.tiktok.com) work too. The video plays in the feed through TikTok&apos;s player.
       </span>
+      {onAutoFill ? (
+        <div>
+          <TikTokAutoFillButton onClick={onAutoFill} disabled={!value.trim()} busy={autoFillBusy} />
+          <p className="mt-1 text-[11px] text-slate-500">Reads the TikTok caption and fills Title, unit type, rent, area, landmark and viewing fee. Fields you already edited are kept.</p>
+        </div>
+      ) : null}
       {parsed?.kind === "invalid" ? <span className="text-[11px] font-semibold text-rose-600">{parsed.error}</span> : null}
       {parsed && parsed.kind !== "invalid" ? <span className="text-[11px] font-semibold text-emerald-700">✓ TikTok link recognised. It is checked again when you publish.</span> : null}
     </div>

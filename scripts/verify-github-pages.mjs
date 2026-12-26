@@ -11,7 +11,7 @@
  *      (https://ambuanestrealty.co.ke/houses/?listing=<id>), the exact
  *      chip set (All, Bedsitter, 1–5 Bedroom, Own Compound, Commercial
  *      Shop — no single-room chip), the viewing-fee notice function, and
- *      the Move-In disclosure with the agency desk/Till kept separate.
+ *      the Move-In disclosure naming the agency desk line only (no Till).
  *   3. `ambuanestrealty-site.patch` still reproduces the bundle
  *      byte-for-byte (its post-image git blob hash matches the file).
  *   4. Service-worker caches are versioned so a new bundle busts the old
@@ -57,8 +57,8 @@ check(
 );
 check("share caption builder present", html.includes("function shareText(l)"));
 check(
-  "agency desk + Till in booking instructions",
-  html.includes("0722 712 935") && html.includes("M-Pesa Till 9597373 (Beavon Atambo)"),
+  "agency desk line in booking instructions (no Till on the public page)",
+  html.includes("0722 712 935") && !html.includes("9597373") && !html.includes("M-Pesa Till"),
 );
 check(
   "chip set is All + Bedsitter + 1–5 Bedroom + Own Compound + Commercial Shop",
@@ -69,7 +69,7 @@ check("viewing-fee notice helper", html.includes("function feeNotice(l)"));
 check("deep-link taken/archived banner", html.includes("data-similar") && html.includes("This listing is no longer available"));
 check("Move-In & Setup directory present", html.includes("Move-In &amp; Setup"));
 check(
-  "partner disclosure separates desk line and Till",
+  "partner disclosure names the desk line only (no Till)",
   html.includes("Partner contacts are separate from the Ambua Nest desk line (0722 712 935)"),
 );
 check("no legacy trading name", !/eldoret house finder/i.test(html));

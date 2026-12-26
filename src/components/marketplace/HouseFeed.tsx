@@ -9,10 +9,10 @@
  * the portal at /houses. `apiBase` points at the portal when embedded on www.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AtSign, BadgeCheck, Clock3, MessageCircle, Phone, Play, Share2, SlidersHorizontal, Video, Wallet, X } from "lucide-react";
+import { BadgeCheck, Check, Clock3, MessageCircle, Pause, Play, Share2, SlidersHorizontal, Star, Video, Wallet, X } from "lucide-react";
 import { ELDORET_AREAS, FEED_UNIT_TYPES, UNIT_TYPE_LABELS, isUnitType, type UnitType } from "@/lib/marketplace/constants";
 import { FEED_FILTER_CATEGORIES, UNIT_CATEGORY_LABELS, normalizeUnitCategory, type UnitCategory } from "@/lib/marketplace/unit-categories";
-import { buildListingShareText, buildListingShareUrl } from "@/lib/marketplace/share";
+import { buildListingShareUrl, buildStatusCopyText, shareListingNative } from "@/lib/marketplace/share";
 import { formatViewingFeeNotice } from "@/lib/marketplace/listing-copy";
 import { extractApproximateLandmark, formatListingLocation } from "@/lib/marketplace/location";
 import { normalizeAgentKey } from "@/lib/marketplace/filters";
@@ -408,7 +408,14 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
         </Sheet>
       ) : null}
 
-      {inquiry ? <InquirySheet listing={inquiry} apiBase={apiBase} onClose={() => setInquiry(null)} /> : null}
+      {inquiry ? (
+        <InquirySheet
+          listing={inquiry}
+          apiBase={apiBase}
+          onClose={() => setInquiry(null)}
+          onRate={() => setRateListingFor(inquiry)}
+        />
+      ) : null}
       {reviewsFor ? (
         <Sheet title={`Hunter · ${reviewsFor.agent.name}`} onClose={() => setReviewsFor(null)}>
           <HunterReviewsPanel scoutId={reviewsFor.agent.id} agentName={reviewsFor.agent.name} apiBase={apiBase} />
@@ -455,14 +462,15 @@ function LightChip({ active, onClick, children }: { active: boolean; onClick: ()
 }
 
 function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, deepLinked = false, onShowSimilar, onPostRequest }: { listing: PublicListing; onInquire: () => void; onReviews: () => void; onRate: () => void; ratingSummary: RatingSummary; deepLinked?: boolean; onShowSimilar?: (listing: PublicListing) => void; onPostRequest?: () => void }) {
-  const [videoFit, setVideoFit] = useState<"cover" | "contain">("contain");
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [copied, setCopied] = useState(false);
   const freshness = listing.freshness ?? computeFreshness(listing.lastVerifiedAt ?? listing.lastConfirmedAt);
   const available = listing.availabilityStatus === "available";
   const reserved = listing.availabilityStatus === "reserved";
-  const agentPhone = listing.agent.phone.replace(/[^\d]/g, "");
   const agentWa = (listing.agent.whatsappPhone || listing.agent.phone).replace(/[^\d]/g, "");
   const shareUrl = buildListingShareUrl(listing.listingCode);
-  const shareText = buildListingShareText({
+  const shareable = {
     listingRef: listing.listingCode,
     title: listing.title,
     eldoretArea: listing.eldoretArea,
@@ -470,137 +478,137 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
     viewingFeeKes: listing.viewingFeeKes,
     scoutHandle: listing.agent.tiktokHandle,
     postedByName: listing.agent.name,
-  });
+  };
   const unitLabel = UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType;
   // Approximate location only: road/estate + landmark, never an exact plot name.
-  const locationLabel = formatListingLocation(
-    unitLabel,
-    listing.eldoretArea,
-    listing.landmark || extractApproximateLandmark(listing.title, listing.description)
-  );
+  const landmark = listing.landmark || extractApproximateLandmark(listing.title, listing.description);
   const feeNotice = formatViewingFeeNotice(listing.viewingFeeKes);
   const waText = `Hi ${listing.agent.name}, I saw ${listing.listingCode} "${listing.title}" (${unitLabel}, ${listing.eldoretArea}, ${kes(listing.monthlyRentKes)}/month) on Ambua Nest Realty. Is it still available? ${shareUrl}`;
+
+  // Deduplicated meta line: every fact once. The title already states the unit
+  // type / area / landmark in most captions, so those segments are dropped
+  // here instead of repeating the title word-for-word below it.
+  const titleLower = listing.title.toLowerCase();
+  const landmarkCore = landmark.replace(/^near\s+/i, "").trim().toLowerCase();
+  const metaParts: string[] = [];
+  const typeLabels =
+    listing.listingTags && listing.listingTags.length
+      ? listing.listingTags.map((t) => UNIT_CATEGORY_LABELS[t] ?? t)
+      : unitLabel
+        ? [unitLabel]
+        : [];
+  for (const typeSeg of typeLabels) {
+    if (typeSeg && !titleLower.includes(typeSeg.toLowerCase()) && !metaParts.includes(typeSeg)) metaParts.push(typeSeg);
+  }
+  if (listing.eldoretArea && !titleLower.includes(listing.eldoretArea.toLowerCase())) metaParts.push(listing.eldoretArea);
+  if (landmark && landmarkCore && !titleLower.includes(landmarkCore)) metaParts.push(landmark);
+
+  // The ONE timestamp inside the media frame (last confirmed; a stale listing
+  // also flags that it needs a scout re-check in the same chip).
+  const confirmedRel = relativeTime(listing.lastConfirmedAt);
+  const timestampParts: string[] = [];
+  if (confirmedRel) timestampParts.push(`Last confirmed ${confirmedRel}`);
+  if (freshness.bucket === "NEEDS_RECHECK") timestampParts.push("Needs re-check");
+  const timestampChip = timestampParts.join(" · ");
+
+  function flashCopied() {
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2500);
+  }
+  async function handleShare() {
+    const result = await shareListingNative(shareable);
+    if (result === "copied") flashCopied();
+  }
+  async function handleCopyForStatus() {
+    try {
+      await navigator.clipboard.writeText(buildStatusCopyText(shareable));
+      flashCopied();
+    } catch {
+      /* clipboard unavailable — Share above still works where supported */
+    }
+  }
+  function togglePlay() {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) void video.play().catch(() => undefined);
+    else video.pause();
+  }
 
   return (
     <article
       id={listing.listingCode}
       data-code={listing.listingCode}
       data-feed-tiktok={listing.tiktokEmbedUrl && !listing.videoUrl ? "" : undefined}
-      className={`relative h-[100dvh] w-full snap-start snap-always overflow-hidden bg-slate-900 ${deepLinked ? "ring-4 ring-inset ring-emerald-400" : ""}`}
+      className={`relative flex h-[100dvh] w-full snap-start snap-always flex-col overflow-hidden bg-black ${deepLinked ? "ring-4 ring-inset ring-emerald-400" : ""}`}
       data-deep-linked={deepLinked ? "true" : undefined}
     >
-      {listing.videoUrl ? (
-        <video
-          data-feed-video
-          data-code={listing.listingCode}
-          className={`absolute inset-0 h-full w-full bg-black ${videoFit === "contain" ? "object-contain" : "object-cover"}`}
-          src={listing.videoUrl}
-          poster={listing.thumbnailUrl || undefined}
-          playsInline
-          muted
-          loop
-          preload="metadata"
-          controls={false}
-          onClick={(event) => {
-            const video = event.currentTarget;
-            if (video.paused) void video.play();
-            else video.pause();
-          }}
-        />
-      ) : listing.tiktokEmbedUrl ? (
-        // TikTok's Embed Player: lazy-loaded, 9:16, centred between the header and the info block.
-        <div className="absolute inset-x-0 bottom-[210px] top-[104px] z-[5] flex items-center justify-center px-2">
-          <iframe
-            src={listing.tiktokEmbedUrl}
-            title={`${listing.title} — TikTok video`}
-            loading="lazy"
-            allow="encrypted-media; fullscreen; picture-in-picture"
-            referrerPolicy="strict-origin-when-cross-origin"
-            className="h-full max-w-full rounded-2xl border-0 bg-black shadow-2xl"
-            style={{ aspectRatio: "9 / 16" }}
+      {/* Media frame: the centre play control and the single timestamp chip
+          are the only overlays — no badges or action rail over the video. */}
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-black">
+        {listing.videoUrl ? (
+          <video
+            ref={videoRef}
+            data-feed-video
+            data-code={listing.listingCode}
+            className="absolute inset-0 h-full w-full object-contain"
+            src={listing.videoUrl}
+            poster={listing.thumbnailUrl || undefined}
+            playsInline
+            muted
+            loop
+            preload="metadata"
+            controls={false}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onClick={(event) => {
+              const video = event.currentTarget;
+              if (video.paused) void video.play();
+              else video.pause();
+            }}
           />
-        </div>
-      ) : listing.thumbnailUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={listing.thumbnailUrl} alt={listing.title} className="absolute inset-0 h-full w-full object-cover" />
-      ) : null}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/30" />
-
-      {listing.videoUrl ? (
-        <button
-          type="button"
-          onClick={() => setVideoFit((fit) => (fit === "contain" ? "cover" : "contain"))}
-          className="absolute left-3 top-[calc(7.5rem+env(safe-area-inset-top))] z-10 rounded-full bg-black/50 px-2.5 py-1 text-[11px] font-semibold text-white/90 backdrop-blur"
-          aria-label="Toggle video framing (fit whole video or fill screen)"
-        >
-          {videoFit === "contain" ? "Fit video" : "Fill screen"}
-        </button>
-      ) : null}
-
-      {/* Status badge */}
-      <div className="absolute right-3 top-[calc(7.5rem+env(safe-area-inset-top))] z-10 flex flex-col items-end gap-2">
-        <span className={`rounded-full px-3 py-1 text-xs font-extrabold uppercase tracking-wide ${available ? "bg-emerald-400 text-black" : reserved ? "bg-amber-400 text-black" : "bg-rose-500 text-white"}`}>
-          {available ? "Available" : reserved ? "Reserved" : "Taken"}
-        </span>
-        <span className="inline-flex items-center gap-1 rounded-full bg-black/50 px-2.5 py-1 text-[11px] font-semibold text-white/90 backdrop-blur">
-          <Clock3 className="h-3 w-3" /> Last confirmed {relativeTime(listing.lastConfirmedAt)}
-        </span>
-        <span
-          className={`rounded-full px-2.5 py-1 text-[11px] font-bold backdrop-blur ${freshness.bucket === "NEEDS_RECHECK" ? "bg-amber-400 text-black" : "bg-emerald-500/20 text-emerald-100 ring-1 ring-emerald-300/40"}`}
-          title="Scout re-verification date"
-        >
-          {freshness.label}
-        </span>
-        <ManagedByBadge value={listing.managedBy} tone="dark" />
-      </div>
-
-      {/* Side actions */}
-      <div className="absolute bottom-[calc(11.5rem+env(safe-area-inset-bottom))] right-3 z-10 flex flex-col items-center gap-4">
-        <a href={`tel:+${agentPhone}`} className="flex flex-col items-center gap-1 text-[10px] font-bold" aria-label="Call agent">
-          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 backdrop-blur"><Phone className="h-5 w-5" /></span>
-          Call
-        </a>
-        <a href={waLink(agentWa, waText)} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 text-[10px] font-bold" aria-label="WhatsApp agent" title={feeNotice}>
-          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#25D366] text-black"><MessageCircle className="h-5 w-5" /></span>
-          WhatsApp
-        </a>
-        {listing.agent.tiktokProfileUrl || listing.tiktokVideoUrl ? (
-          <a
-            href={listing.agent.tiktokProfileUrl ?? listing.tiktokVideoUrl ?? undefined}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex flex-col items-center gap-1 text-[10px] font-bold"
-            aria-label={listing.agent.tiktokHandle ? `TikTok profile @${listing.agent.tiktokHandle}` : "Open on TikTok"}
-          >
-            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#fe2c55] text-white"><AtSign className="h-5 w-5" /></span>
-            TikTok
-          </a>
+        ) : listing.tiktokEmbedUrl ? (
+          // TikTok's Embed Player: lazy-loaded, 9:16, centred in the media frame.
+          <div className="absolute inset-0 flex items-center justify-center">
+            <iframe
+              src={listing.tiktokEmbedUrl}
+              title={`${listing.title} — TikTok video`}
+              loading="lazy"
+              allow="encrypted-media; fullscreen; picture-in-picture"
+              referrerPolicy="strict-origin-when-cross-origin"
+              className="h-full max-w-full border-0 bg-black"
+              style={{ aspectRatio: "9 / 16" }}
+            />
+          </div>
+        ) : listing.thumbnailUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={listing.thumbnailUrl} alt={listing.title} className="absolute inset-0 h-full w-full object-cover" />
         ) : null}
-        <button
-          type="button"
-          onClick={async () => {
-            const data = { title: `${listing.title} — Ambua Nest Realty`, text: shareText, url: shareUrl };
-            if (typeof navigator !== "undefined" && navigator.share) {
-              await navigator.share(data).catch(() => undefined);
-            } else if (typeof navigator !== "undefined" && navigator.clipboard) {
-              await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`).catch(() => undefined);
-            }
-          }}
-          className="flex flex-col items-center gap-1 text-[10px] font-bold"
-          aria-label="Share listing"
-        >
-          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 backdrop-blur"><Share2 className="h-5 w-5" /></span>
-          Share
-        </button>
+
+        {listing.videoUrl ? (
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label={playing ? "Pause walkthrough video" : "Play walkthrough video"}
+            className={`absolute left-1/2 top-1/2 z-10 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/25 backdrop-blur transition hover:bg-black/70 ${playing ? "opacity-60 hover:opacity-100" : "opacity-100"}`}
+          >
+            {playing ? <Pause className="h-7 w-7 fill-current" /> : <Play className="h-7 w-7 translate-x-0.5 fill-current" />}
+          </button>
+        ) : null}
+
+        {timestampChip ? (
+          <span className="absolute bottom-3 left-3 z-10 inline-flex items-center gap-1 rounded-full bg-black/55 px-2.5 py-1 text-[11px] font-semibold text-white/90 backdrop-blur">
+            <Clock3 className="h-3 w-3" /> {timestampChip}
+          </span>
+        ) : null}
       </div>
 
-      {/* Bottom info */}
-      <div className="absolute inset-x-0 bottom-0 z-10 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pr-20">
+      {/* Below the media: one compact metadata strip, the deduplicated
+          title / scout / area / rent lines, then a single action row. */}
+      <div className="relative z-10 bg-black px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
         {deepLinked && !available ? (
-          <div className="mb-2 rounded-xl bg-amber-400/95 px-3 py-2 text-xs font-semibold text-black shadow" role="status">
+          <div className="mb-2.5 rounded-xl bg-amber-400/95 px-3 py-2 text-xs font-semibold text-black" role="status">
             <p>
-              This unit is {reserved ? "reserved" : "taken"} — its status is shown above.{" "}
-              {listing.listingCode} is no longer available to book.
+              This unit is {reserved ? "reserved" : "taken"} — {listing.listingCode} is no longer available to book.
             </p>
             <div className="mt-1.5 flex flex-wrap gap-2">
               <button type="button" onClick={() => onShowSimilar?.(listing)} className="rounded-full bg-black px-3 py-1 text-[11px] font-bold text-white">
@@ -612,11 +620,15 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
             </div>
           </div>
         ) : null}
-        <div className="mb-2 flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/50">
-            <BadgeCheck className="h-3.5 w-3.5" /> Verified Eldoret Agent
+
+        <div className="mb-2.5 flex flex-wrap items-center gap-1.5" aria-label="Listing status and verification">
+          <span className={`rounded-full px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wide ${available ? "bg-emerald-400 text-black" : reserved ? "bg-amber-400 text-black" : "bg-rose-500 text-white"}`}>
+            {available ? "Available" : reserved ? "Reserved" : "Taken"}
           </span>
-          <button type="button" onClick={onReviews} className="inline-flex items-center rounded-full bg-black/30 px-2 py-1 backdrop-blur" aria-label={`Hunter rating ${listing.agent.ratingAvg.toFixed(1)} from ${listing.agent.reviewCount} reviews. Open reviews`}>
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[10px] font-bold text-emerald-200 ring-1 ring-emerald-400/50">
+            <BadgeCheck className="h-3 w-3" /> Verified Eldoret Agent
+          </span>
+          <button type="button" onClick={onReviews} className="inline-flex items-center rounded-full bg-white/10 px-2 py-1 ring-1 ring-white/15" aria-label={`Hunter rating ${listing.agent.ratingAvg.toFixed(1)} from ${listing.agent.reviewCount} reviews. Open reviews`}>
             <StarRating value={listing.agent.ratingAvg} count={listing.agent.reviewCount} tone="dark" />
           </button>
           <RatingBadge summary={ratingSummary} onClick={onRate} tone="dark" />
@@ -629,60 +641,85 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
               <BadgeCheck className="h-3 w-3" /> Audit reviewed
             </span>
           ) : null}
+          <ManagedByBadge value={listing.managedBy} tone="dark" />
         </div>
-        {listing.tiktokVideoUrl ? (
-          <span className="mb-2 ml-2 inline-flex flex-wrap items-center gap-1.5">
-            <a href={listing.tiktokVideoUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white ring-1 ring-white/30 backdrop-blur">
-              <Play className="h-3 w-3 fill-current" /> Open on TikTok
+
+        <div className="flex items-center justify-between gap-3">
+          <p className="min-w-0 truncate text-[13px] font-semibold text-white/85">
+            {listing.agent.agencyName || listing.agent.name}
+            {listing.agent.agencyName && listing.agent.name !== listing.agent.agencyName ? ` · ${listing.agent.name}` : ""}
+          </p>
+          {listing.tiktokVideoUrl ? (
+            <a href={listing.tiktokVideoUrl} target="_blank" rel="noopener noreferrer" className="shrink-0 text-[11px] font-bold text-white/70 underline underline-offset-2">
+              TikTok ↗
             </a>
-            <button
-              type="button"
-              onClick={async () => {
-                const url = listing.tiktokUrl || listing.tiktokVideoUrl || "";
-                try {
-                  await navigator.clipboard.writeText(url);
-                } catch {
-                  /* clipboard unavailable — the link above still works */
-                }
-              }}
-              className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white ring-1 ring-white/30 backdrop-blur"
-              aria-label="Copy TikTok link"
-              title="Copy TikTok link"
-            >
-              <Copy className="h-3 w-3" /> Copy link
-            </button>
-          </span>
-        ) : null}
-        <p className="text-sm font-semibold text-white/90">{listing.agent.agencyName || listing.agent.name}{listing.agent.agencyName && listing.agent.name !== listing.agent.agencyName ? ` · ${listing.agent.name}` : ""}</p>
-        <h2 className="mt-1 text-xl font-extrabold leading-tight">{listing.title}</h2>
-        <p className="mt-1 text-sm text-white/80">
-          {locationLabel} · <span className="font-mono text-xs">{listing.listingCode}</span>
+          ) : null}
+        </div>
+        <h2 className="mt-1 line-clamp-2 text-xl font-extrabold leading-tight">{listing.title}</h2>
+        <p className="mt-0.5 text-[13px] text-white/65">
+          {metaParts.length ? `${metaParts.join(" · ")} · ` : ""}
+          <span className="font-mono text-xs">{listing.listingCode}</span>
         </p>
-        {/* Always visible next to the Call / WhatsApp actions. */}
-        <p
-          data-viewing-fee={listing.viewingFeeKes ?? ""}
-          className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-amber-400/90 px-2.5 py-1 text-[11px] font-extrabold text-black shadow"
-        >
-          <Wallet className="h-3.5 w-3.5" /> {feeNotice}
+
+        <p className="mt-1.5 flex flex-wrap items-baseline gap-x-2">
+          <span className="text-2xl font-extrabold text-emerald-300">{kes(listing.monthlyRentKes)}</span>
+          <span className="text-sm font-semibold text-white/70">/month</span>
+          {listing.depositKes ? <span className="whitespace-nowrap text-xs font-semibold text-white/60">Deposit {kes(listing.depositKes)}</span> : null}
         </p>
-        <p className="mt-1 text-2xl font-extrabold text-emerald-300">
-          {kes(listing.monthlyRentKes)}<span className="text-sm font-semibold text-white/70">/month</span>
-          {listing.depositKes ? <span className="ml-2 text-xs font-semibold text-white/60">Deposit {kes(listing.depositKes)}</span> : null}
-        </p>
-        {listing.amenities.length ? (
-          <p className="mt-1 line-clamp-1 text-xs text-white/70">{listing.amenities.slice(0, 5).join(" · ")}</p>
-        ) : null}
-        <button
-          type="button"
-          onClick={onInquire}
-          className="mt-3 w-full rounded-xl bg-white py-3 text-sm font-extrabold text-[#0f3d2e] shadow-lg active:scale-[0.99]"
-        >
-          Is this still available?
-        </button>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+          {/* Always visible next to the WhatsApp action. */}
+          <p
+            data-viewing-fee={listing.viewingFeeKes ?? ""}
+            className="inline-flex items-center gap-1 rounded-full bg-amber-400/90 px-2.5 py-1 text-[11px] font-extrabold text-black"
+          >
+            <Wallet className="h-3.5 w-3.5" /> {feeNotice}
+          </p>
+          {listing.amenities.length ? (
+            <p className="min-w-0 flex-1 truncate text-xs text-white/60">{listing.amenities.slice(0, 5).join(" · ")}</p>
+          ) : null}
+        </div>
+
+        <div className="mt-3 flex items-stretch gap-2">
+          <a
+            href={waLink(agentWa, waText)}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={feeNotice}
+            className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#25D366] px-3 py-2.5 text-[13px] font-extrabold text-black"
+          >
+            <MessageCircle className="h-4 w-4 shrink-0" /> <span className="truncate">WhatsApp</span>
+          </a>
+          <button
+            type="button"
+            onClick={() => void handleShare()}
+            aria-label="Share listing"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/15 px-2.5 py-2.5 text-[11px] font-bold text-white backdrop-blur"
+          >
+            <Share2 className="h-4 w-4" /> Share
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCopyForStatus()}
+            aria-label="Copy for Status"
+            title="Copy for Status"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/15 px-2.5 py-2.5 text-[11px] font-bold text-white backdrop-blur"
+          >
+            {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={onInquire}
+            aria-label="Rate and details"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white px-2.5 py-2.5 text-[11px] font-extrabold text-[#0f3d2e]"
+          >
+            <Star className="h-4 w-4 fill-current" /> Rate / Details
+          </button>
+        </div>
       </div>
     </article>
   );
 }
+
 
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
@@ -704,7 +741,7 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function InquirySheet({ listing, apiBase, onClose }: { listing: PublicListing; apiBase: string; onClose: () => void }) {
+function InquirySheet({ listing, apiBase, onClose, onRate }: { listing: PublicListing; apiBase: string; onClose: () => void; onRate?: () => void }) {
   const [phone, setPhone] = useState("");
   const [name, setName] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
@@ -756,6 +793,18 @@ function InquirySheet({ listing, apiBase, onClose }: { listing: PublicListing; a
       >
         <MessageCircle className="h-4 w-4" /> Ask on WhatsApp now
       </a>
+      {onRate ? (
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            onRate();
+          }}
+          className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 py-2.5 text-sm font-bold text-slate-800"
+        >
+          <Star className="h-4 w-4 fill-amber-400 text-amber-500" /> Rate this listing
+        </button>
+      ) : null}
       <p className="mb-2 text-center text-[11px] text-slate-500">or leave your number and the agent calls you back</p>
       {state === "sent" ? (
         <p className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{message}</p>

@@ -5,7 +5,7 @@
  */
 const OFFLINE_URL = '/offline.html';
 const FIELD_URL = '/field';
-const CACHE = 'ambua-offline-v4';
+const CACHE = 'ambua-offline-v5';
 const HOUSES_URL = '/houses';
 const FIELD_CACHE = 'ambua-field-v1';
 const FIELD_ROUTES = /^\/(field|dashboard|portal\/caretaker(\/[^/]+)?)\/?$/;

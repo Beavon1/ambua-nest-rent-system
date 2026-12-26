@@ -36,6 +36,26 @@ export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(10).toString("hex")}`;
 }
 
+/**
+ * Title/description keywords for each canonical category. The feed filter
+ * matches these so a listing like "3-Bedroom Own Compound at Marura" appears
+ * under both the "3 Bedroom" and "Own Compound" chips even when the stored
+ * `unit_category` holds only one value. Single-room keywords are deliberately
+ * absent.
+ */
+const CATEGORY_SEARCH_KEYWORDS: Record<string, string[]> = {
+  BEDSITTER: ["bedsitter", "bedsiter"],
+  STUDIO: ["studio"],
+  "1BR": ["1 bedroom", "1 br", "one bedroom", "single bedroom"],
+  "2BR": ["2 bedroom", "2 br", "two bedroom"],
+  "3BR": ["3 bedroom", "3 br", "three bedroom"],
+  "4BR": ["4 bedroom", "4 br", "four bedroom"],
+  "5BR": ["5 bedroom", "5 br", "five bedroom"],
+  OWN_COMPOUND: ["own compound", "compound", "bungalow", "standalone", "own yard"],
+  SHOP: ["shop", "commercial", "stall", "duka", "kiosk", "business space"],
+  OTHER: [],
+};
+
 // ----------------------------------------------------------------------------
 // Actors
 // ----------------------------------------------------------------------------
@@ -276,15 +296,36 @@ function listingWhere(filters: Partial<ListingFilters>, opts: { scoutDiscover?: 
   }
   if (filters.unitType) conditions.push(eq(propertyListings.unitType, filters.unitType));
   if (filters.unitCategory) {
-    conditions.push(
-      or(
-        eq(propertyListings.unitCategory, filters.unitCategory),
-        and(
-          eq(propertyListings.unitCategory, ""),
-          eq(propertyListings.unitType, toStorageUnitType(filters.unitCategory))
-        )
-      )!
-    );
+    // Match the stored unit_category, the legacy unit_type fallback, and — so
+    // that multi-feature listings like "3-Bedroom Own Compound at Marura"
+    // appear under both "3 Bedroom" and "Own Compound" filters — also scan
+    // the title and description for the category's keywords.
+    const categoryKeywords = CATEGORY_SEARCH_KEYWORDS[filters.unitCategory] ?? [];
+    if (categoryKeywords.length) {
+      const keywordClauses = categoryKeywords.map(
+        (kw) => sql`(lower(${propertyListings.title}) LIKE ${`%${kw}%`} OR lower(${propertyListings.description}) LIKE ${`%${kw}%`})`
+      );
+      conditions.push(
+        or(
+          eq(propertyListings.unitCategory, filters.unitCategory),
+          and(
+            eq(propertyListings.unitCategory, ""),
+            eq(propertyListings.unitType, toStorageUnitType(filters.unitCategory))
+          ),
+          ...keywordClauses
+        )!
+      );
+    } else {
+      conditions.push(
+        or(
+          eq(propertyListings.unitCategory, filters.unitCategory),
+          and(
+            eq(propertyListings.unitCategory, ""),
+            eq(propertyListings.unitType, toStorageUnitType(filters.unitCategory))
+          )
+        )!
+      );
+    }
   }
   if (filters.freshOnly) {
     conditions.push(gte(propertyListings.lastVerifiedAt, freshnessCutoff()));

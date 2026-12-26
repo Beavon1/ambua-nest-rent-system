@@ -11,14 +11,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AtSign, BadgeCheck, Clock3, MessageCircle, Phone, Play, Share2, SlidersHorizontal, Video, Wallet, X } from "lucide-react";
 import { ELDORET_AREAS, FEED_UNIT_TYPES, UNIT_TYPE_LABELS, isUnitType, type UnitType } from "@/lib/marketplace/constants";
+import { FEED_FILTER_CATEGORIES, UNIT_CATEGORY_LABELS, type UnitCategory } from "@/lib/marketplace/unit-categories";
 import { formatViewingFeeNotice } from "@/lib/marketplace/listing-copy";
 import { extractApproximateLandmark, formatListingLocation } from "@/lib/marketplace/location";
 import { normalizeAgentKey } from "@/lib/marketplace/filters";
 import type { PublicListing } from "@/lib/marketplace/server";
 import { PwaInstallButton } from "@/components/PwaInstallButton";
 import { HunterReviewsPanel, ManagedByBadge, StarRating } from "@/components/marketplace/trust-ui";
+import { RatingBadge, RatingModal } from "@/components/marketplace/RatingModal";
 import { computeFreshness } from "@/lib/marketplace/freshness";
 import { Copy } from "lucide-react";
+import { fetchRatingSummary, type RatingSummary } from "@/lib/marketplace/ratings";
 
 interface FeedResponse {
   items: PublicListing[];
@@ -63,9 +66,9 @@ function isNetworkError(error: unknown): boolean {
 /** Public Ambua Nest Realty WhatsApp line used when the portal API is unreachable. */
 const WHATSAPP_FALLBACK_PHONE = "254722712935";
 
-function requestWhatsAppText(unitType: string, areas: string[], budget: number, notes: string): string {
+function requestWhatsAppText(unitCategory: string, areas: string[], budget: number, notes: string): string {
   const parts = ["Hi Ambua Nest Realty, I would like to post a house request."];
-  if (unitType) parts.push(`Looking for: ${UNIT_TYPE_LABELS[unitType as keyof typeof UNIT_TYPE_LABELS] ?? unitType}.`);
+  if (unitCategory) parts.push(`Looking for: ${UNIT_CATEGORY_LABELS[unitCategory as UnitCategory] ?? UNIT_TYPE_LABELS[unitCategory as UnitType] ?? unitCategory}.`);
   if (areas.length) parts.push(`Areas: ${areas.join(", ")}.`);
   if (budget > 0) parts.push(`Budget: KES ${budget.toLocaleString("en-KE")}/month.`);
   if (notes.trim()) parts.push(notes.trim());
@@ -81,6 +84,7 @@ function friendlyRequestError(error: unknown): string {
 
 export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps) {
   const [unitType, setUnitType] = useState<UnitType | "">(isUnitType(initialFilters.type) ? initialFilters.type : "");
+  const [unitCategory, setUnitCategory] = useState<string>("");
   const [area, setArea] = useState<string>(initialFilters.area ?? "");
   const [maxRent, setMaxRent] = useState<number>(Number(initialFilters.maxRent ?? 0) || 0);
   const [code, setCode] = useState<string>((initialFilters.code ?? "").toUpperCase());
@@ -95,19 +99,22 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
   const [inquiry, setInquiry] = useState<PublicListing | null>(null);
   const [reviewsFor, setReviewsFor] = useState<PublicListing | null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
+  const [rateListingFor, setRateListingFor] = useState<PublicListing | null>(null);
+  const [listingRatings, setListingRatings] = useState<Record<string, RatingSummary>>({});
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const query = useMemo(() => {
     const params = new URLSearchParams();
     if (code) params.set("code", code);
     if (agent) params.set("agent", agent);
-    if (unitType) params.set("type", unitType);
+    if (unitCategory) params.set("category", unitCategory);
+    else if (unitType) params.set("type", unitType);
     if (area) params.set("area", area);
     if (maxRent) params.set("max_rent", String(maxRent));
     if (code) params.set("availability", "all");
     params.set("limit", "20");
     return params;
-  }, [code, unitType, area, maxRent, agent]);
+  }, [code, unitType, unitCategory, area, maxRent, agent]);
 
   const load = useCallback(
     async (offset = 0) => {
@@ -142,18 +149,19 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
     if (window.location.hash === "#request") setRequestOpen(true);
   }, []);
 
-  // Keep the URL shareable (?type=&area=&max_rent=&code=).
+  // Keep the URL shareable (?category=&type=&area=&max_rent=&code=).
   useEffect(() => {
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
     url.search = "";
     if (code) url.searchParams.set("code", code);
     if (agent) url.searchParams.set("agent", agent);
-    if (unitType) url.searchParams.set("type", unitType);
+    if (unitCategory) url.searchParams.set("category", unitCategory);
+    else if (unitType) url.searchParams.set("type", unitType);
     if (area) url.searchParams.set("area", area);
     if (maxRent) url.searchParams.set("max_rent", String(maxRent));
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  }, [code, unitType, area, maxRent, agent]);
+  }, [code, unitType, unitCategory, area, maxRent, agent]);
 
   // Autoplay the visible walkthrough and pause the rest. TikTok cards have no
   // file to control (TikTok's player runs its own playback), so they only count the view.
@@ -185,7 +193,32 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
     return () => observer.disconnect();
   }, [items, apiBase]);
 
-  const activeFilterCount = (unitType ? 1 : 0) + (area ? 1 : 0) + (maxRent ? 1 : 0);
+  // Fetch rating summaries for visible listings.
+  const listingCodesKey = items.map(i => i.listingCode).join(",");
+  useEffect(() => {
+    if (!listingCodesKey) return;
+    const codes = listingCodesKey.split(",").filter(Boolean);
+    let cancelled = false;
+    Promise.all(
+      codes.map(code =>
+        fetchRatingSummary(code, "listing", apiBase).then(summary => [code, summary] as const)
+      )
+    ).then(entries => {
+      if (cancelled) return;
+      const map: Record<string, RatingSummary> = {};
+      for (const [code, summary] of entries) map[code] = summary;
+      setListingRatings(prev => ({ ...prev, ...map }));
+    });
+    return () => { cancelled = true; };
+  }, [listingCodesKey, apiBase]);
+
+  const activeFilterCount = (unitCategory || unitType ? 1 : 0) + (area ? 1 : 0) + (maxRent ? 1 : 0);
+
+  /** Called when the user taps a quick-filter chip. Clears the other filter. */
+  function selectCategory(cat: string) {
+    setUnitCategory(cat);
+    if (cat) setUnitType(""); // category takes precedence over legacy type
+  }
 
   return (
     <div className="relative flex h-[100dvh] w-full flex-col bg-black text-white">
@@ -217,13 +250,13 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
         </div>
       </header>
 
-      {/* Quick unit-type chips */}
+      {/* Quick category chips — All, Bedsitter, 1–5 Bedroom, Own Compound, Commercial Shop */}
       <div className="pointer-events-none absolute inset-x-0 top-[calc(4.75rem+env(safe-area-inset-top))] z-20 px-3">
         <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
-          <Chip active={!unitType} onClick={() => setUnitType("")}>All</Chip>
-          {FEED_UNIT_TYPES.map((type) => (
-            <Chip key={type} active={unitType === type} onClick={() => setUnitType(type)}>
-              {UNIT_TYPE_LABELS[type]}
+          <Chip active={!unitCategory && !unitType} onClick={() => { setUnitCategory(""); setUnitType(""); }}>All</Chip>
+          {FEED_FILTER_CATEGORIES.map((cat) => (
+            <Chip key={cat} active={unitCategory === cat} onClick={() => selectCategory(cat)}>
+              {UNIT_CATEGORY_LABELS[cat]}
             </Chip>
           ))}
         </div>
@@ -232,7 +265,14 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
       {/* Feed */}
       <div ref={containerRef} className="h-full snap-y snap-mandatory overflow-y-scroll overscroll-contain [scrollbar-width:none]">
         {items.map((listing) => (
-          <ListingCard key={listing.id} listing={listing} onInquire={() => setInquiry(listing)} onReviews={() => setReviewsFor(listing)} />
+          <ListingCard
+            key={listing.id}
+            listing={listing}
+            onInquire={() => setInquiry(listing)}
+            onReviews={() => setReviewsFor(listing)}
+            onRate={() => setRateListingFor(listing)}
+            ratingSummary={listingRatings[listing.listingCode] ?? { ratingAvg: 0, ratingCount: 0, reviews: [] }}
+          />
         ))}
 
         {!loading && !items.length ? (
@@ -246,7 +286,7 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
               Post a House Request
             </button>
             {activeFilterCount || code || agent ? (
-              <button type="button" onClick={() => { setUnitType(""); setArea(""); setMaxRent(0); setCode(""); setAgent(""); }} className="text-xs font-semibold text-white/70 underline">
+              <button type="button" onClick={() => { setUnitType(""); setUnitCategory(""); setArea(""); setMaxRent(0); setCode(""); setAgent(""); }} className="text-xs font-semibold text-white/70 underline">
                 Clear filters
               </button>
             ) : null}
@@ -280,12 +320,12 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
 
       {filtersOpen ? (
         <Sheet title="Filter houses" onClose={() => setFiltersOpen(false)}>
-          <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Unit type</p>
+          <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Category</p>
           <div className="mb-4 flex flex-wrap gap-2">
-            <LightChip active={!unitType} onClick={() => setUnitType("")}>Any</LightChip>
-            {FEED_UNIT_TYPES.map((type) => (
-              <LightChip key={type} active={unitType === type} onClick={() => setUnitType(type)}>
-                {UNIT_TYPE_LABELS[type]}
+            <LightChip active={!unitCategory && !unitType} onClick={() => { setUnitCategory(""); setUnitType(""); }}>Any</LightChip>
+            {FEED_FILTER_CATEGORIES.map((cat) => (
+              <LightChip key={cat} active={unitCategory === cat} onClick={() => selectCategory(cat)}>
+                {UNIT_CATEGORY_LABELS[cat]}
               </LightChip>
             ))}
           </div>
@@ -332,6 +372,15 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
       {requestOpen ? (
         <HouseRequestSheet apiBase={apiBase} defaults={{ unitType, area, maxRent }} onClose={() => setRequestOpen(false)} />
       ) : null}
+      {rateListingFor ? (
+        <RatingModal
+          itemId={rateListingFor.listingCode}
+          itemType="listing"
+          title={`${rateListingFor.listingCode} · ${rateListingFor.title}`}
+          apiBase={apiBase}
+          onClose={() => setRateListingFor(null)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -360,7 +409,7 @@ function LightChip({ active, onClick, children }: { active: boolean; onClick: ()
   );
 }
 
-function ListingCard({ listing, onInquire, onReviews }: { listing: PublicListing; onInquire: () => void; onReviews: () => void }) {
+function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary }: { listing: PublicListing; onInquire: () => void; onReviews: () => void; onRate: () => void; ratingSummary: RatingSummary }) {
   const [videoFit, setVideoFit] = useState<"cover" | "contain">("contain");
   const freshness = listing.freshness ?? computeFreshness(listing.lastVerifiedAt ?? listing.lastConfirmedAt);
   const available = listing.availabilityStatus === "available";
@@ -499,6 +548,7 @@ function ListingCard({ listing, onInquire, onReviews }: { listing: PublicListing
           <button type="button" onClick={onReviews} className="inline-flex items-center rounded-full bg-black/30 px-2 py-1 backdrop-blur" aria-label={`Hunter rating ${listing.agent.ratingAvg.toFixed(1)} from ${listing.agent.reviewCount} reviews. Open reviews`}>
             <StarRating value={listing.agent.ratingAvg} count={listing.agent.reviewCount} tone="dark" />
           </button>
+          <RatingBadge summary={ratingSummary} onClick={onRate} tone="dark" />
           {listing.auditStatus === "clean" ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-1 text-[10px] font-bold text-sky-100 ring-1 ring-sky-300/40">
               <BadgeCheck className="h-3 w-3" /> Anti-Scam audited
@@ -624,6 +674,9 @@ function InquirySheet({ listing, apiBase, onClose }: { listing: PublicListing; a
           Meet at the landmark you were given (e.g. near Tamasha). Never pay for a plot you have not seen.
         </span>
       </p>
+      <p className="mb-3 rounded-xl bg-slate-50 p-3 text-[11px] text-slate-600 ring-1 ring-slate-200">
+        <span className="font-bold text-slate-800">Commitment Fee &amp; Cancellation:</span> A commitment fee is required before the agent reserves the unit. Cancellations or no-shows after a confirmed viewing appointment may incur a transport reimbursement charge. Full terms are shared on request.
+      </p>
       <a
         href={waLink(agentWa, prefilled)}
         target="_blank"
@@ -653,7 +706,7 @@ function InquirySheet({ listing, apiBase, onClose }: { listing: PublicListing; a
 function HouseRequestSheet({ apiBase, defaults, onClose }: { apiBase: string; defaults: { unitType: string; area: string; maxRent: number }; onClose: () => void }) {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  const [unitType, setUnitType] = useState(defaults.unitType);
+  const [unitCategory, setUnitCategory] = useState(defaults.unitType);
   const [areas, setAreas] = useState<string[]>(defaults.area ? [defaults.area] : []);
   const [budget, setBudget] = useState(defaults.maxRent || 0);
   const [notes, setNotes] = useState("");
@@ -667,7 +720,7 @@ function HouseRequestSheet({ apiBase, defaults, onClose }: { apiBase: string; de
       const response = await fetch(`${apiBase}/api/public/house-requests`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clientName: name, clientPhone: phone, unitType, preferredAreas: areas, maxBudgetKes: budget, notes }),
+        body: JSON.stringify({ clientName: name, clientPhone: phone, unitType: unitCategory, preferredAreas: areas, maxBudgetKes: budget, notes }),
       });
       const data = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
       if (!response.ok) throw new Error(data.error || "Could not send");
@@ -686,9 +739,9 @@ function HouseRequestSheet({ apiBase, defaults, onClose }: { apiBase: string; de
       ) : (
         <form onSubmit={submit} className="space-y-3">
           <div className="flex flex-wrap gap-2">
-            {FEED_UNIT_TYPES.map((type) => (
-              <LightChip key={type} active={unitType === type} onClick={() => setUnitType(type)}>
-                {UNIT_TYPE_LABELS[type]}
+            {FEED_FILTER_CATEGORIES.map((cat) => (
+              <LightChip key={cat} active={unitCategory === cat} onClick={() => setUnitCategory(cat)}>
+                {UNIT_CATEGORY_LABELS[cat]}
               </LightChip>
             ))}
           </div>
@@ -708,7 +761,7 @@ function HouseRequestSheet({ apiBase, defaults, onClose }: { apiBase: string; de
               <p role="alert" className="text-xs font-semibold text-rose-700">{message}</p>
               <div className="flex gap-2">
                 <button type="submit" className="flex-1 rounded-xl bg-[#0f3d2e] py-2.5 text-sm font-bold text-white">Retry</button>
-                <a href={waLink(WHATSAPP_FALLBACK_PHONE, requestWhatsAppText(unitType, areas, budget, notes))} target="_blank" rel="noopener noreferrer" className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-[#25D366] py-2.5 text-sm font-bold text-black">
+                <a href={waLink(WHATSAPP_FALLBACK_PHONE, requestWhatsAppText(unitCategory, areas, budget, notes))} target="_blank" rel="noopener noreferrer" className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-[#25D366] py-2.5 text-sm font-bold text-black">
                   <MessageCircle className="h-4 w-4" /> WhatsApp
                 </a>
               </div>

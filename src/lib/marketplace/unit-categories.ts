@@ -21,6 +21,7 @@ export const UNIT_CATEGORIES = [
   "2BR",
   "3BR",
   "4BR",
+  "5BR",
   "OWN_COMPOUND",
   "SHOP",
   "OTHER",
@@ -30,14 +31,31 @@ export type UnitCategory = (typeof UNIT_CATEGORIES)[number];
 export const UNIT_CATEGORY_LABELS: Record<UnitCategory, string> = {
   BEDSITTER: "Bedsitter",
   STUDIO: "Studio",
-  "1BR": "1-Bedroom",
-  "2BR": "2-Bedroom",
-  "3BR": "3-Bedroom",
-  "4BR": "4-Bedroom",
+  "1BR": "1 Bedroom",
+  "2BR": "2 Bedroom",
+  "3BR": "3 Bedroom",
+  "4BR": "4 Bedroom",
+  "5BR": "5 Bedroom",
   OWN_COMPOUND: "Own Compound",
-  SHOP: "Shop / Commercial",
+  SHOP: "Commercial Shop",
   OTHER: "Other",
 };
+
+/**
+ * Categories surfaced as quick-filter chips on the public /houses feed.
+ * Order matches the product spec: All, Bedsitter, 1–5 Bedroom, Own Compound,
+ * Commercial Shop. Single-room filters are deliberately absent.
+ */
+export const FEED_FILTER_CATEGORIES: UnitCategory[] = [
+  "BEDSITTER",
+  "1BR",
+  "2BR",
+  "3BR",
+  "4BR",
+  "5BR",
+  "OWN_COMPOUND",
+  "SHOP",
+];
 
 export function isUnitCategory(value: unknown): value is UnitCategory {
   return typeof value === "string" && (UNIT_CATEGORIES as readonly string[]).includes(value.trim().toUpperCase());
@@ -75,6 +93,12 @@ const CATEGORY_ALIASES: Record<string, UnitCategory> = {
   "4bedrooms": "4BR",
   "4b": "4BR",
   fourbedroom: "4BR",
+  "5br": "5BR",
+  "5bed": "5BR",
+  "5bedroom": "5BR",
+  "5bedrooms": "5BR",
+  "5b": "5BR",
+  fivebedroom: "5BR",
   owncompound: "OWN_COMPOUND",
   compound: "OWN_COMPOUND",
   bungalow: "OWN_COMPOUND",
@@ -125,6 +149,7 @@ export function toStorageUnitType(category: UnitCategory): UnitType {
       return "2br";
     case "3BR":
     case "4BR":
+    case "5BR":
     case "OWN_COMPOUND":
       return "3br_plus";
     case "SHOP":
@@ -143,6 +168,10 @@ export function categoryFromStorageUnitType(storage: string | null | undefined):
       return "2BR";
     case "3br_plus":
       return "3BR";
+    case "4br":
+      return "4BR";
+    case "5br":
+      return "5BR";
     case "commercial_shop":
       return "SHOP";
     default:

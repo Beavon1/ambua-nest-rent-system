@@ -90,6 +90,34 @@
     .sheet .fee small { display:block; margin-top:4px; font-size:11px; font-weight:600; color:#92400e; }
     .hidden { display:none !important; }
     #install { display:none; }
+    .movein-section { background:#fff; color:#0f172a; padding:32px 16px; max-width:720px; margin:0 auto; }
+    .movein-section h2 { margin:0 0 8px; font-size:18px; font-weight:700; }
+    .movein-section .subtitle { font-size:13px; color:#64748b; margin:0 0 4px; }
+    .movein-section .disclosure { font-size:10px; color:#94a3b8; margin:0 0 16px; }
+    .movein-chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:16px; }
+    .movein-chip { border:1px solid #cbd5e1; border-radius:999px; background:#fff; color:#334155; padding:6px 12px; font-size:12px; font-weight:800; cursor:pointer; }
+    .movein-chip.active { border-color:var(--forest); background:var(--forest); color:#fff; }
+    .partner-card { border:1px solid #e2e8f0; border-radius:12px; padding:16px; margin-bottom:12px; }
+    .partner-card .name { font-size:14px; font-weight:600; display:flex; align-items:center; gap:6px; }
+    .partner-card .meta { font-size:12px; color:#64748b; }
+    .partner-card .pricing { font-size:12px; color:#475569; margin-top:8px; }
+    .partner-card .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+    .partner-card .actions a, .partner-card .actions button { display:inline-flex; align-items:center; gap:6px; border-radius:8px; padding:6px 12px; font-size:12px; font-weight:700; text-decoration:none; border:1px solid #e2e8f0; background:#fff; color:#334155; cursor:pointer; }
+    .partner-card .actions .call { background:var(--forest); color:#fff; border-color:var(--forest); }
+    .partner-card .partner-disclosure { font-size:10px; font-style:italic; color:#94a3b8; margin-top:8px; }
+    .verified-badge { display:inline-flex; align-items:center; gap:3px; border-radius:999px; background:#ecfdf5; color:#065f46; padding:2px 8px; font-size:10px; font-weight:700; }
+    .rating-badge { display:inline-flex; align-items:center; gap:4px; border-radius:999px; background:#fef3c7; color:#92400e; padding:2px 8px; font-size:11px; font-weight:700; cursor:pointer; border:none; }
+    .rating-badge.empty { background:#f1f5f9; color:#64748b; }
+    .commitment-note { display:block; margin-top:6px; border-radius:8px; background:#f8fafc; border:1px solid #e2e8f0; padding:8px 10px; font-size:11px; color:#475569; }
+    .commitment-note strong { color:#1e293b; }
+    .rating-modal-bg { position:fixed; inset:0; z-index:50; display:flex; align-items:flex-end; justify-content:center; background:rgba(0,0,0,.6); }
+    .rating-modal { width:100%; max-width:520px; max-height:85dvh; overflow-y:auto; border-radius:24px 24px 0 0; background:#fff; color:#0f172a; padding:16px; }
+    .rating-modal .handle { width:48px; height:6px; border-radius:999px; background:#cbd5e1; margin:0 auto 12px; }
+    .rating-modal h3 { margin:0 0 12px; font-size:16px; font-weight:800; display:flex; justify-content:space-between; align-items:center; }
+    .rating-modal h3 button { border:0; background:none; font-size:20px; cursor:pointer; color:#64748b; }
+    .star-picker { display:flex; gap:4px; margin:8px 0; }
+    .star-picker button { border:none; background:none; cursor:pointer; padding:4px; font-size:24px; color:#cbd5e1; }
+    .star-picker button.active { color:#f59e0b; }
   </style>
 </head>
 <body>
@@ -110,7 +138,11 @@
     <main id="feed" class="feed"></main>
   </div>
 
+  <!-- Move-In & Setup Directory -->
+  <div id="movein-directory" class="movein-section"></div>
+
   <div id="sheets"></div>
+  <div id="ratingModals"></div>
 
   <script>
   (function () {
@@ -118,8 +150,8 @@
     /* Portal API (CORS-locked to this origin). */
     var API = (window.ANR_API_BASE || 'https://portal.ambuanestrealty.co.ke').replace(/\/$/, '');
     var AREAS = ['Pioneer','Langas','Kapsoya','Racecourse','West Indies','Annex','Elgon View','Kisumu Road','Kimumu','Kahoya','Action','Town/CBD'];
-    var TYPES = [['bedsitter','Bedsitter'],['1br','1-Bedroom'],['2br','2-Bedroom'],['commercial_shop','Commercial Shop']];
-    var ALL_TYPES = { bedsitter:'Bedsitter', '1br':'1-Bedroom', '2br':'2-Bedroom', '3br_plus':'3-Bedroom+', commercial_shop:'Commercial Shop' };
+    var TYPES = [['BEDSITTER','Bedsitter'],['1BR','1 Bedroom'],['2BR','2 Bedroom'],['3BR','3 Bedroom'],['4BR','4 Bedroom'],['5BR','5 Bedroom'],['OWN_COMPOUND','Own Compound'],['SHOP','Commercial Shop']];
+    var ALL_TYPES = { BEDSITTER:'Bedsitter', STUDIO:'Studio', '1BR':'1 Bedroom', '2BR':'2 Bedroom', '3BR':'3 Bedroom', '4BR':'4 Bedroom', '5BR':'5 Bedroom', OWN_COMPOUND:'Own Compound', SHOP:'Commercial Shop', OTHER:'Other', bedsitter:'Bedsitter', '1br':'1 Bedroom', '2br':'2 Bedroom', '3br_plus':'3 Bedroom+', commercial_shop:'Commercial Shop' };
     var RENTS = [5000,8000,10000,15000,20000,30000,50000];
     /* Share links point at the portal: only the portal server-renders the per-listing Open Graph tags. */
     var SHARE_BASE = 'https://portal.ambuanestrealty.co.ke/houses';
@@ -215,6 +247,7 @@
         '<div class="info">' +
           '<div class="verified">✅ Verified Eldoret Agent</div>' +
           (l.tiktokVideoUrl ? '<a class="tt-pill" href="' + esc(l.tiktokVideoUrl) + '" target="_blank" rel="noopener noreferrer">▶ Open on TikTok</a>' : '') +
+          '<span id="listing-rating-' + esc(l.listingCode) + '" style="margin-bottom:4px;display:inline-block"></span>' +
           '<p class="agent">' + esc(agentName) + (l.agent.agencyName && l.agent.name !== l.agent.agencyName ? ' · ' + esc(l.agent.name) : '') + '</p>' +
           '<h2 class="title">' + esc(l.title) + '</h2>' +
           '<p class="meta">' + esc(locationLabel(l)) + ' · <code>' + esc(l.listingCode) + '</code></p>' +
@@ -222,6 +255,7 @@
           '<p class="rent">' + kes(l.monthlyRentKes) + '<small>/month</small>' + (l.depositKes ? '<em>Deposit ' + kes(l.depositKes) + '</em>' : '') + '</p>' +
           (l.amenities && l.amenities.length ? '<p class="amen">' + esc(l.amenities.slice(0, 5).join(' · ')) + '</p>' : '') +
           '<button class="cta" data-inquire="' + esc(l.listingCode) + '">Is this still available?</button>' +
+          '<button class="link" data-rate-listing="' + esc(l.listingCode) + '" data-rate-label="' + esc(l.listingCode + ' · ' + l.title) + '" style="display:block;margin:6px auto 0;text-align:center;font-size:11px">★ Rate this listing</button>' +
         '</div></article>';
     }
 
@@ -267,7 +301,7 @@
       var q = new URLSearchParams();
       if (state.code) { q.set('code', state.code); q.set('availability', 'all'); }
       if (state.agent) q.set('agent', state.agent);
-      if (state.type) q.set('type', state.type);
+      if (state.type) q.set('category', state.type);
       if (state.area) q.set('area', state.area);
       if (state.maxRent) q.set('max_rent', String(state.maxRent));
       q.set('limit', '20'); q.set('offset', String(offset));
@@ -347,6 +381,7 @@
       sheet('Is this still available?',
         '<div class="note"><strong><code>' + esc(l.listingCode) + '</code></strong> · ' + esc(l.title) + '<br>' + esc(locationLabel(l)) + '<br>Agent: <strong>' + esc(l.agent.name) + '</strong></div>' +
         '<p class="fee">💰 ' + esc(feeNotice(l)) + '<small>Meet at the landmark you were given (e.g. near Tamasha). Never pay for a plot you have not seen.</small></p>' +
+        COMMITMENT_FEE_HTML +
         '<a class="wa-btn" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, pre)) + '" target="_blank" rel="noopener noreferrer">💬 Ask on WhatsApp now</a>' +
         '<p style="text-align:center;font-size:11px;color:#64748b;margin:0 0 8px">or leave your number and the agent calls you back</p>' +
         '<form id="inq"><input name="clientName" placeholder="Your name (optional)" maxlength="120"><input name="clientPhone" placeholder="Your phone e.g. 0712 345 678" inputmode="tel" required maxlength="20"><input class="honey" name="website" tabindex="-1" autocomplete="off"><p class="err" id="inqErr"></p><button class="primary" type="submit">Request a call back</button></form>');
@@ -409,6 +444,231 @@
       });
     }
 
+    /* ------------------------------------------------------------------ */
+    /* Commitment Fee notice (in inquiry sheet)                           */
+    /* ------------------------------------------------------------------ */
+    var COMMITMENT_FEE_HTML = '<span class="commitment-note"><strong>Commitment Fee &amp; Cancellation:</strong> A commitment fee is required before the agent reserves the unit. Cancellations or no-shows after a confirmed viewing appointment may incur a transport reimbursement charge. Full terms are shared on request.</span>';
+
+    /* ------------------------------------------------------------------ */
+    /* Move-In & Setup Directory                                          */
+    /* ------------------------------------------------------------------ */
+    var MOVEIN_CATEGORIES = [['','All'],['MOVERS','Movers & Transport'],['CLEANING','Cleaning'],['GAS_WATER','Gas & Water'],['PEST_CONTROL','Pest Control'],['WIFI_CCTV','WiFi & CCTV']];
+    var MOVEIN_LABELS = { MOVERS:'Movers & Transport', CLEANING:'Cleaning', GAS_WATER:'Gas & Water', PEST_CONTROL:'Pest Control', WIFI_CCTV:'WiFi & CCTV' };
+
+    /* Seed data for when the API is unreachable. The cleaning partner is verified. */
+    var MOVEIN_SEEDS = [
+      { id:'movein-eld-cleaning-verified', name:'Eldoret Deep Clean Services', category:'CLEANING', phone:'0700000000', areaCoverage:'Langas, Pioneer, Kapsoya, Elgon View, Town/CBD, Racecourse', pricingNote:'Deep-clean package from KES 3,500 (bedsitter) · KES 5,000 (2-bedroom) · KES 8,000 (3-bedroom+)', verified:true, active:true }
+    ];
+
+    var moveinState = { category:'', services:[], loaded:false };
+
+    function renderMoveIn() {
+      var container = document.getElementById('movein-directory');
+      if (!container) return;
+      var html = '<h2>Move-In &amp; Setup</h2>';
+      html += '<p class="subtitle">Vetted Eldoret providers to help you settle in — contact them directly. <strong>No commissions, no referral fees.</strong></p>';
+      html += '<p class="disclosure">Partner contacts are separate from the Ambua Nest desk line (0722 712 935) and M-Pesa Till 9597373 (Beavon Atambo).</p>';
+      html += '<div class="movein-chips">';
+      MOVEIN_CATEGORIES.forEach(function (c) {
+        var active = moveinState.category === c[0] ? ' active' : '';
+        html += '<button class="movein-chip' + active + '" data-mcat="' + esc(c[0]) + '">' + esc(c[1]) + '</button>';
+      });
+      html += '</div>';
+      if (!moveinState.loaded) {
+        html += '<p style="text-align:center;font-size:14px;color:#64748b;padding:24px 0">Loading verified providers…</p>';
+      } else if (moveinState.services.length === 0) {
+        html += '<p style="text-align:center;font-size:14px;color:#64748b;padding:24px 0">No verified providers in this category yet — Ambua Nest Realty adds vetted Eldoret partners here first.</p>';
+      } else {
+        moveinState.services.forEach(function (s) {
+          var digits = String(s.phone || '').replace(/\D/g, '');
+          html += '<div class="partner-card">';
+          html += '<div class="name">' + esc(s.name);
+          if (s.verified) html += ' <span class="verified-badge">✓ Verified</span>';
+          html += '</div>';
+          html += '<div class="meta">' + esc(MOVEIN_LABELS[s.category] || s.category) + (s.areaCoverage ? ' · ' + esc(s.areaCoverage) : '') + '</div>';
+          html += '<div id="partner-rating-' + esc(s.id) + '" style="margin-top:6px"></div>';
+          if (s.pricingNote) html += '<div class="pricing">' + esc(s.pricingNote) + '</div>';
+          html += '<div class="actions">';
+          if (digits) {
+            html += '<a class="call" href="tel:+' + esc(digits) + '">📞 Call</a>';
+            html += '<a href="https://wa.me/' + esc(digits) + '?text=' + encodeURIComponent('Hello ' + s.name + ', I found you on the Ambua Nest Realty Move-In & Setup directory.') + '" target="_blank" rel="noreferrer">💬 WhatsApp</a>';
+          }
+          html += '<button data-rate-partner="' + esc(s.id) + '" data-rate-name="' + esc(s.name) + '">★ Rate</button>';
+          html += '</div>';
+          html += '<p class="partner-disclosure">Direct contact · no commission · no referral fee</p>';
+          html += '</div>';
+        });
+      }
+      container.innerHTML = html;
+    }
+
+    function loadMoveIn() {
+      var params = new URLSearchParams();
+      if (moveinState.category) params.set('category', moveinState.category);
+      var qs = params.toString();
+      fetch(API + '/api/move-in-services' + (qs ? '?' + qs : ''), { headers: { Accept: 'application/json' } })
+        .then(function (r) { if (!r.ok) throw new Error('Failed'); return r.json(); })
+        .then(function (data) {
+          var services = (data.services || []).filter(function (s) { return s.active && s.verified; });
+          if (services.length === 0) services = MOVEIN_SEEDS.filter(function (s) { return s.active && s.verified; });
+          moveinState.services = services;
+          moveinState.loaded = true;
+          renderMoveIn();
+          loadPartnerRatings();
+        })
+        .catch(function () {
+          moveinState.services = MOVEIN_SEEDS.filter(function (s) { return s.active && s.verified; });
+          moveinState.loaded = true;
+          renderMoveIn();
+          loadPartnerRatings();
+        });
+    }
+
+    document.addEventListener('click', function (e) {
+      var chip = e.target.closest('[data-mcat]');
+      if (chip) { moveinState.category = chip.getAttribute('data-mcat'); moveinState.loaded = false; renderMoveIn(); loadMoveIn(); return; }
+      var rateBtn = e.target.closest('[data-rate-partner]');
+      if (rateBtn) { openRatingModal(rateBtn.getAttribute('data-rate-partner'), 'partner', rateBtn.getAttribute('data-rate-name')); return; }
+      var listingRateBtn = e.target.closest('[data-rate-listing]');
+      if (listingRateBtn) { openRatingModal(listingRateBtn.getAttribute('data-rate-listing'), 'listing', listingRateBtn.getAttribute('data-rate-label')); return; }
+    });
+
+    /* ------------------------------------------------------------------ */
+    /* Ratings & Reviews                                                  */
+    /* ------------------------------------------------------------------ */
+    var LS_RATING_PREFIX = 'ambua-nest-ratings:';
+    var LS_SUBMITTED_PREFIX = 'ambua-nest-rating-submitted:';
+
+    function ratingEndpoint(itemType) { return itemType === 'listing' ? '/api/public/ratings' : '/api/public/ratings/partners'; }
+    function hashPhoneSimple(phone) { var h = 5381; for (var i = 0; i < phone.length; i++) h = ((h << 5) + h + phone.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+    function readLocalRating(id) { try { var r = localStorage.getItem(LS_RATING_PREFIX + id); return r ? JSON.parse(r) : { ratingAvg:0, ratingCount:0, reviews:[] }; } catch(e) { return { ratingAvg:0, ratingCount:0, reviews:[] }; } }
+    function writeLocalRating(id, s) { try { localStorage.setItem(LS_RATING_PREFIX + id, JSON.stringify(s)); } catch(e) {} }
+    function hasRated(id, ph) { try { return localStorage.getItem(LS_SUBMITTED_PREFIX + id + ':' + ph) === '1'; } catch(e) { return false; } }
+    function markRated(id, ph) { try { localStorage.setItem(LS_SUBMITTED_PREFIX + id + ':' + ph, '1'); } catch(e) {} }
+
+    function renderRatingBadge(elId, summary, itemId, itemType, label) {
+      var el = document.getElementById(elId);
+      if (!el) return;
+      if (summary.ratingCount > 0) {
+        el.innerHTML = '<button class="rating-badge" data-rate-' + itemType + '="' + esc(itemId) + '" data-rate-label="' + esc(label || '') + '">★ ' + summary.ratingAvg.toFixed(1) + ' (' + summary.ratingCount + ')</button>';
+      } else {
+        el.innerHTML = '<button class="rating-badge empty" data-rate-' + itemType + '="' + esc(itemId) + '" data-rate-label="' + esc(label || '') + '">No ratings yet</button>';
+      }
+    }
+
+    function loadPartnerRatings() {
+      moveinState.services.forEach(function (s) {
+        fetch(API + ratingEndpoint('partner') + '?itemId=' + encodeURIComponent(s.id), { headers: { Accept: 'application/json' } })
+          .then(function (r) { return r.ok ? r.json() : readLocalRating(s.id); })
+          .then(function (d) {
+            var summary = { ratingAvg: d.ratingAvg || 0, ratingCount: d.ratingCount || 0, reviews: d.reviews || [] };
+            writeLocalRating(s.id, summary);
+            renderRatingBadge('partner-rating-' + s.id, summary, s.id, 'partner', s.name);
+          })
+          .catch(function () {
+            var local = readLocalRating(s.id);
+            renderRatingBadge('partner-rating-' + s.id, local, s.id, 'partner', s.name);
+          });
+      });
+    }
+
+    function loadListingRatings() {
+      state.items.forEach(function (l) {
+        fetch(API + ratingEndpoint('listing') + '?itemId=' + encodeURIComponent(l.listingCode), { headers: { Accept: 'application/json' } })
+          .then(function (r) { return r.ok ? r.json() : readLocalRating(l.listingCode); })
+          .then(function (d) {
+            var summary = { ratingAvg: d.ratingAvg || 0, ratingCount: d.ratingCount || 0, reviews: d.reviews || [] };
+            writeLocalRating(l.listingCode, summary);
+            renderRatingBadge('listing-rating-' + l.listingCode, summary, l.listingCode, 'listing', l.listingCode + ' · ' + l.title);
+          })
+          .catch(function () {
+            var local = readLocalRating(l.listingCode);
+            renderRatingBadge('listing-rating-' + l.listingCode, local, l.listingCode, 'listing', l.listingCode + ' · ' + l.title);
+          });
+      });
+    }
+
+    function openRatingModal(itemId, itemType, label) {
+      var summary = readLocalRating(itemId);
+      var rm = document.getElementById('ratingModals');
+      var html = '<div class="rating-modal-bg" id="ratingBg"><div class="rating-modal"><div class="handle"></div>';
+      html += '<h3>Rate &amp; Review<button data-close-rating aria-label="Close">✕</button></h3>';
+      html += '<p style="font-size:12px;color:#64748b;margin:0 0 12px">' + esc(label || itemId) + '</p>';
+      if (summary.ratingCount > 0) {
+        html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;padding:12px;background:#f8fafc;border-radius:12px">';
+        html += '<span style="font-size:24px;font-weight:800;color:#f59e0b">' + summary.ratingAvg.toFixed(1) + '</span>';
+        html += '<div><span style="font-size:12px;color:#64748b">' + summary.ratingCount + ' review' + (summary.ratingCount === 1 ? '' : 's') + '</span></div>';
+        html += '</div>';
+      } else {
+        html += '<p style="font-size:12px;color:#64748b;margin:0 0 12px">No ratings yet. Be the first!</p>';
+      }
+      html += '<form id="ratingForm">';
+      html += '<div class="star-picker" id="starPicker">';
+      for (var i = 1; i <= 5; i++) html += '<button type="button" data-star="' + i + '">★</button>';
+      html += '</div>';
+      html += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">';
+      html += '<input id="ratingName" placeholder="Your name" maxlength="60" style="border:1px solid #cbd5e1;border-radius:8px;padding:8px 12px;font-size:14px">';
+      html += '<input id="ratingPhone" placeholder="Phone (07…)" inputmode="tel" required style="border:1px solid #cbd5e1;border-radius:8px;padding:8px 12px;font-size:14px">';
+      html += '</div>';
+      html += '<textarea id="ratingComment" placeholder="Short comment (optional)" rows="2" maxlength="500" style="width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px 12px;font-size:14px;margin-bottom:8px;box-sizing:border-box"></textarea>';
+      html += '<p class="err" id="ratingErr"></p>';
+      html += '<button type="submit" class="primary">Submit rating</button>';
+      html += '</form></div></div>';
+      rm.innerHTML = html;
+      var selectedStar = 0;
+      var picker = document.getElementById('starPicker');
+      picker.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-star]');
+        if (!btn) return;
+        selectedStar = parseInt(btn.getAttribute('data-star'), 10);
+        picker.querySelectorAll('button').forEach(function (b) { b.classList.toggle('active', parseInt(b.getAttribute('data-star'), 10) <= selectedStar); });
+      });
+      document.getElementById('ratingBg').addEventListener('click', function (e) { if (e.target === e.currentTarget || e.target.hasAttribute('data-close-rating')) rm.innerHTML = ''; });
+      document.getElementById('ratingForm').addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (selectedStar < 1) { document.getElementById('ratingErr').textContent = 'Tap a star rating first.'; return; }
+        var phone = document.getElementById('ratingPhone').value.replace(/\D/g, '');
+        if (!phone) { document.getElementById('ratingErr').textContent = 'Enter your phone.'; return; }
+        var ph = hashPhoneSimple(phone);
+        if (hasRated(itemId, ph)) { document.getElementById('ratingErr').textContent = 'You have already rated this item.'; return; }
+        var body = { itemId: itemId, rating: selectedStar, comment: document.getElementById('ratingComment').value, reviewerName: document.getElementById('ratingName').value || 'Anonymous', phoneHash: ph };
+        fetch(API + ratingEndpoint(itemType), { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) })
+          .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok && r.status !== 409) throw new Error(d.error || 'Failed'); return d; }); })
+          .then(function (d) {
+            var s = { ratingAvg: d.ratingAvg || 0, ratingCount: d.ratingCount || 0, reviews: d.reviews || [] };
+            // localStorage fallback
+            if (!d.ratingCount) {
+              var local = readLocalRating(itemId);
+              local.reviews.unshift({ rating: body.rating, comment: body.comment, reviewerName: body.reviewerName, createdAt: new Date().toISOString() });
+              local.ratingCount = local.reviews.length;
+              local.ratingAvg = local.reviews.reduce(function (a, r) { return a + r.rating; }, 0) / local.ratingCount;
+              s = local;
+            }
+            writeLocalRating(itemId, s);
+            markRated(itemId, ph);
+            rm.innerHTML = '';
+            // Re-render the badge.
+            if (itemType === 'partner') {
+              renderRatingBadge('partner-rating-' + itemId, s, itemId, 'partner', label);
+            } else {
+              renderRatingBadge('listing-rating-' + itemId, s, itemId, 'listing', label);
+            }
+          })
+          .catch(function (err) {
+            // Fallback to localStorage.
+            var local = readLocalRating(itemId);
+            local.reviews.unshift({ rating: body.rating, comment: body.comment, reviewerName: body.reviewerName, createdAt: new Date().toISOString() });
+            local.ratingCount = local.reviews.length;
+            local.ratingAvg = local.reviews.reduce(function (a, r) { return a + r.rating; }, 0) / local.ratingCount;
+            writeLocalRating(itemId, local);
+            markRated(itemId, ph);
+            rm.innerHTML = '';
+            if (itemType === 'partner') renderRatingBadge('partner-rating-' + itemId, local, itemId, 'partner', label);
+            else renderRatingBadge('listing-rating-' + itemId, local, itemId, 'listing', label);
+          });
+      });
+    }
+
     /* PWA install + service worker */
     var deferredInstall = null;
     window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferredInstall = e; var b = document.getElementById('install'); if (b) b.style.display = 'inline-flex'; });
@@ -417,6 +677,9 @@
 
     if (location.hash === '#request') setTimeout(openRequest, 300);
     load(0);
+    loadMoveIn();
+    // Load listing ratings after feed loads.
+    setTimeout(loadListingRatings, 2000);
   })();
   </script>
 </body>

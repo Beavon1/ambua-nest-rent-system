@@ -11,14 +11,14 @@ export type UnitType = (typeof UNIT_TYPES)[number];
 
 export const UNIT_TYPE_LABELS: Record<UnitType, string> = {
   bedsitter: "Bedsitter",
-  "1br": "1-Bedroom",
-  "2br": "2-Bedroom",
-  "3br_plus": "3-Bedroom+",
+  "1br": "1 Bedroom",
+  "2br": "2 Bedroom",
+  "3br_plus": "3 Bedroom+",
   commercial_shop: "Commercial Shop",
 };
 
-/** Unit types surfaced as quick filters on the public feed. */
-export const FEED_UNIT_TYPES: UnitType[] = ["bedsitter", "1br", "2br", "commercial_shop"];
+/** Unit types surfaced in the API meta response (legacy storage buckets). */
+export const FEED_UNIT_TYPES: UnitType[] = ["bedsitter", "1br", "2br", "3br_plus", "commercial_shop"];
 
 /** Eldoret estates/neighbourhoods the marketplace covers. */
 export const ELDORET_AREAS = [

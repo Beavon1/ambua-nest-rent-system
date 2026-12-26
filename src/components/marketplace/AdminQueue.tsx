@@ -7,7 +7,7 @@
  * agent, and sees house requests plus the WhatsApp auto-matcher log.
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { BadgeCheck, Ban, CheckCircle2, KeyRound, MessageSquareText, RotateCcw } from "lucide-react";
+import { BadgeCheck, Ban, CheckCircle2, Copy, KeyRound, MessageSquareText, RotateCcw } from "lucide-react";
 import { api, apiErrorDetail, card, errorText, Pill, primaryButton, quietButton, type ApiErrorDetail } from "@/components/ui-kit";
 import { UNIT_TYPE_LABELS, type UnitType } from "@/lib/marketplace/constants";
 import type { HouseRequestRow, ListingPhoneHistoryRow, PropertyListingRow, WhatsappInboundLogRow } from "@/db/schema";
@@ -26,6 +26,27 @@ interface RequestsResponse {
   requests: HouseRequestRow[];
   inbound: WhatsappInboundLogRow[];
 }
+/** Successful PATCH …/agents/[id] response for password-reset actions. */
+interface AgentResetResponse {
+  ok?: boolean;
+  delivery?: { sms: string; whatsapp: string };
+  /** Present only for the temporary SKIP_SCOUT_LOGIN_OTP + trustedBypass flow. */
+  resetToken?: string;
+  resetUrl?: string;
+  resetExpiresAt?: string;
+  bypassActive?: boolean;
+  message?: string;
+}
+/** Copyable one-time reset link surfaced to the admin after a reset action. */
+interface ResetLinkState {
+  agentName: string;
+  agentPhone: string;
+  url: string;
+  expiresAt: string;
+  bypassActive: boolean;
+  delivery: { sms: string; whatsapp: string };
+  message: string;
+}
 
 function fmt(value: string | Date | null | undefined): string {
   if (!value) return "—";
@@ -41,6 +62,22 @@ export function AdminQueue() {
   const [error, setError] = useState("");
   const [failure, setFailure] = useState<ApiErrorDetail | null>(null);
   const [busy, setBusy] = useState("");
+  const [resetLink, setResetLink] = useState<ResetLinkState | null>(null);
+  const [notice, setNotice] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const copyResetLink = async () => {
+    if (!resetLink) return;
+    try {
+      await navigator.clipboard.writeText(resetLink.url);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2500);
+    } catch {
+      // Clipboard API can be blocked (permissions / insecure context); the
+      // admin can still select the URL manually from the read-only input.
+      setCopied(false);
+    }
+  };
 
   const refresh = useCallback(async () => {
     try {
@@ -71,8 +108,27 @@ export function AdminQueue() {
     if (action === "suspend" && note === null) return;
     if (action === "reset_password" && !window.confirm("Send a one-time password reset code to this agent's SMS and WhatsApp?")) return;
     setBusy(id);
+    setNotice("");
+    if (action === "reset_password") setResetLink(null);
     try {
-      await api(`/api/marketplace/admin/agents/${id}`, { method: "PATCH", body: JSON.stringify({ action, note }) });
+      const response = await api<AgentResetResponse>(`/api/marketplace/admin/agents/${id}`, { method: "PATCH", body: JSON.stringify({ action, note }) });
+      const agentEntry = agents?.agents.find(({ agent }) => agent.id === id)?.agent;
+      if (action === "reset_password") {
+        if (response.resetUrl) {
+          setResetLink({
+            agentName: agentEntry?.fullName ?? "Scout",
+            agentPhone: agentEntry?.phone ?? "",
+            url: response.resetUrl,
+            expiresAt: response.resetExpiresAt ?? "",
+            bypassActive: Boolean(response.bypassActive),
+            delivery: response.delivery ?? { sms: "unknown", whatsapp: "unknown" },
+            message: response.message ?? "",
+          });
+        } else {
+          // Non-bypassed scouts keep the normal OTP flow: no link is issued.
+          setNotice(`${response.message ?? "A one-time reset code was sent to SMS and WhatsApp."} SMS: ${response.delivery?.sms ?? "?"} · WhatsApp: ${response.delivery?.whatsapp ?? "?"}. Grant Trusted Bypass (with SKIP_SCOUT_LOGIN_OTP=true) to get a copyable reset link.`);
+        }
+      }
       await refresh();
     } catch (err) {
       setError(errorText(err));
@@ -152,6 +208,48 @@ export function AdminQueue() {
 
       {tab === "agents" ? (
         <div className="space-y-3">
+          {notice ? <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{notice}</p> : null}
+          {resetLink ? (
+            <div className={`${card} border-2 border-forest/40`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+                  <KeyRound className="h-4 w-4 text-forest" /> One-time reset link · {resetLink.agentName}
+                </h3>
+                <button type="button" onClick={() => setResetLink(null)} className={quietButton}>Close</button>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                {resetLink.message} Single use · expires {fmt(resetLink.expiresAt)}.
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <input
+                  readOnly
+                  value={resetLink.url}
+                  onFocus={(event) => event.currentTarget.select()}
+                  aria-label="One-time scout password reset link"
+                  className="min-w-0 flex-1 rounded-lg border border-hairline-strong bg-white px-2 py-1.5 font-mono text-[11px] text-slate-700"
+                />
+                <button type="button" onClick={() => void copyResetLink()} className={primaryButton}>
+                  <Copy className="h-4 w-4" /> {copied ? "Copied!" : "Copy Reset Link"}
+                </button>
+                {resetLink.agentPhone ? (
+                  <a
+                    href={`https://wa.me/${resetLink.agentPhone}?text=${encodeURIComponent(`Ambua Nest Realty password reset: ${resetLink.url} (one-time, expires in 30 minutes).`)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={quietButton}
+                  >
+                    Send on WhatsApp
+                  </a>
+                ) : null}
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-500">Delivery attempt: SMS {resetLink.delivery.sms} · WhatsApp {resetLink.delivery.whatsapp}</p>
+              {!resetLink.bypassActive ? (
+                <p className="mt-2 rounded-lg bg-amber-50 p-2 text-[11px] font-semibold text-amber-800">
+                  This link only completes for Trusted-Bypass scouts while SKIP_SCOUT_LOGIN_OTP=true. Other scouts must use their SMS/WhatsApp code — grant Trusted Bypass first if SMS is not wired.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           {(agents?.agents ?? []).map(({ agent, workspaceName, listingCount, liveCount }) => (
             <div key={agent.id} className={`${card} flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between`}>
               <div className="min-w-0">

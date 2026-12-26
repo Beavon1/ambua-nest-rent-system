@@ -11,12 +11,17 @@ export default async function ScoutResetPasswordPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const rawPhone = params.phone;
-  const phone = Array.isArray(rawPhone) ? rawPhone[0] : rawPhone;
+  const first = (key: string) => {
+    const value = params[key];
+    return Array.isArray(value) ? value[0] : value;
+  };
   return (
     <main className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-3 py-8">
       <Link href="/scout/login" className="text-xs font-extrabold text-forest">← Scout sign in</Link>
-      <ScoutForgotPasswordForm initialPhone={phone ?? ""} />
+      {/* ?token=… comes from the admin-issued one-time "Copy Reset Link"
+          (temporary SKIP_SCOUT_LOGIN_OTP support flow) and pre-fills the
+          secure reset form instead of the 6-digit SMS/WhatsApp OTP. */}
+      <ScoutForgotPasswordForm initialPhone={first("phone") ?? ""} initialToken={first("token") ?? ""} />
     </main>
   );
 }

@@ -14,10 +14,13 @@ import { normalizeTikTokHandle } from "@/lib/marketplace/tiktok";
 import { auditPatch, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
 import { adminMarketplaceAgentDto } from "@/lib/marketplace/dto";
 import {
+  issueScoutAdminResetToken,
   issueScoutVerification,
   publicScoutDelivery,
   ScoutVerificationRateLimitError,
+  scoutLoginOtpBypassEnabled,
 } from "@/lib/marketplace/scout-auth";
+import { appBaseUrl } from "@/lib/app-url";
 import { rateLimitResponse } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -40,6 +43,12 @@ const schema = z.object({
 
 /**
  * PATCH /api/marketplace/admin/agents/[id]
+ *
+ * SECURITY GATE: every action below — including all password-reset actions —
+ * is reserved to an authenticated Ambua Nest Realty platform-owner admin
+ * session (`requireMarketplaceAdmin` → 401 without a session, 403 for any
+ * non-platform-owner actor). The gate runs before any body parsing that
+ * touches agent state.
  *
  * Verification, suspension and trust decisions are platform-admin only. When
  * verification or trust changes, pending/live rows are re-audited: clean rows
@@ -69,25 +78,66 @@ export const PATCH = withStructuredErrors(async (request: NextRequest, context: 
         const purpose = agent.verificationStatus === "verified" && !agent.passwordHash
           ? "set_password"
           : "password_reset";
-        const issued = await issueScoutVerification({ agent, purpose });
+        // TEMPORARY BYPASS — SKIP_SCOUT_LOGIN_OTP (see scout-auth.ts for the
+        // removal plan): while the env flag is enabled AND this scout carries
+        // a `trustedBypass` grant, the reset issues a copyable one-time LINK
+        // instead of relying on the 6-digit SMS/WhatsApp OTP whose live
+        // delivery is still being verified. SMS is still attempted first when
+        // SCOUT_SMS_GATEWAY_URL / SCOUT_SMS_GATEWAY_TOKEN are configured, and
+        // a blocked WhatsApp Auth template or missing gateway is recorded as
+        // per-channel delivery status — it can NEVER fail the whole action
+        // because the admin can send the returned link to the scout manually.
+        const linkBypassActive = scoutLoginOtpBypassEnabled() && agent.trustedBypass === true;
+        let delivery: { sms: string; whatsapp: string };
+        let resetToken: string | undefined;
+        let resetUrl: string | undefined;
+        let resetExpiresAt: string | undefined;
+        let message: string;
+        if (linkBypassActive) {
+          const issued = await issueScoutAdminResetToken({ agent, purpose, baseUrl: appBaseUrl(request) });
+          delivery = publicScoutDelivery(issued.delivery);
+          resetToken = issued.token;
+          resetUrl = issued.resetUrl;
+          resetExpiresAt = issued.expiresAt.toISOString();
+          message = issued.delivery.sms === "sent"
+            ? "A one-time reset link was sent by SMS (and WhatsApp where possible). A copyable fallback link is included for manual WhatsApp delivery."
+            : "SMS delivery did not complete; copy the one-time reset link below and send it to the scout on WhatsApp or read out the token.";
+        } else {
+          const issued = await issueScoutVerification({ agent, purpose });
+          delivery = publicScoutDelivery(issued.delivery);
+          message = issued.alreadyIssued
+            ? "A reset code was already sent; no duplicate message was dispatched."
+            : "A one-time reset code was sent to SMS and WhatsApp.";
+        }
         await writeAuditLog({
           agencyId: actor.agencyId,
           actor,
           action: "marketplace.agent.reset_password",
           entityType: "marketplace_agent",
           entityId: id,
-          summary: `${agent.fullName} password reset code requested by support; verification and trust unchanged`,
+          // The plaintext token/link is deliberately NOT written to the audit
+          // row — only the per-channel delivery status is.
+          summary: `${agent.fullName} password reset ${linkBypassActive ? "link" : "code"} requested by support; verification and trust unchanged`,
           before: { verificationStatus: agent.verificationStatus, trustedBypass: agent.trustedBypass },
-          after: { verificationStatus: agent.verificationStatus, trustedBypass: agent.trustedBypass, delivery: publicScoutDelivery(issued.delivery) },
+          after: {
+            verificationStatus: agent.verificationStatus,
+            trustedBypass: agent.trustedBypass,
+            delivery,
+            resetLinkIssued: linkBypassActive,
+          },
           ip: request.headers.get("x-forwarded-for") ?? "",
           userAgent: request.headers.get("user-agent") ?? "",
         });
         return Response.json({
           ok: true,
           agent: adminMarketplaceAgentDto(agent),
-          delivery: publicScoutDelivery(issued.delivery),
-          message: issued.alreadyIssued ? "A reset code was already sent; no duplicate message was dispatched." : "A one-time reset code was sent to SMS and WhatsApp.",
-        });
+          delivery,
+          resetToken,
+          resetUrl,
+          resetExpiresAt,
+          bypassActive: linkBypassActive,
+          message,
+        }, { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
         if (error instanceof ScoutVerificationRateLimitError) return rateLimitResponse(error.retryAfterMs);
         throw error;

@@ -7,8 +7,8 @@
  *  - The platform owner (Ambua Nest Realty admin console) moderates everything.
  */
 import type { UnitType, VerificationStatus } from "./constants";
-import { isUnitType } from "./constants";
 import {
+  isSingleRoomUnitInput,
   normalizeUnitCategory,
   toStorageUnitType,
   type UnitCategory,
@@ -119,20 +119,19 @@ export type ValidateUnitTypeResult =
  * Rejects single-room listings explicitly, with a helpful message, before the
  * CHECK constraint ever sees them. Accepts both the legacy lowercase storage
  * values and the expanded uppercase categories (BEDSITTER, STUDIO, 1BR,
- * 2BR, 3BR, 4BR, OWN_COMPOUND, SHOP, OTHER); the canonical category rides
+ * 2BR, 3BR, 4BR, 5BR, OWN_COMPOUND, SHOP, OTHER); the canonical category rides
  * along in `unitCategory` while `unitType` keeps the legacy storage value.
  */
 export function validateUnitType(raw: unknown): ValidateUnitTypeResult {
-  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (/single|singleroom|single_room|single-room|room\b/.test(value) && !isUnitType(value)) {
+  if (isSingleRoomUnitInput(raw)) {
     return {
       ok: false,
-      error: "Single-room listings are not accepted on this marketplace. Allowed: bedsitter, studio, 1br, 2br, 3br, 4br, own compound, shop, other.",
+      error: "Single-room listings are not accepted on this marketplace. Allowed: bedsitter, studio, 1br, 2br, 3br, 4br, 5br, own compound, shop, other.",
     };
   }
   const category = normalizeUnitCategory(typeof raw === "string" ? raw : "");
   if (!category) {
-    return { ok: false, error: "unit_type must be one of bedsitter, studio, 1br, 2br, 3br, 4br, own_compound, shop, other (legacy values accepted)." };
+    return { ok: false, error: "unit_type must be one of bedsitter, studio, 1br, 2br, 3br, 4br, 5br, own_compound, shop, other (legacy values accepted)." };
   }
   return { ok: true, unitType: toStorageUnitType(category), unitCategory: category };
 }

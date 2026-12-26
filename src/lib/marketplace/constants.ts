@@ -80,6 +80,15 @@ export const ELDORET_AREAS = [
 ] as const;
 export type EldoretArea = (typeof ELDORET_AREAS)[number];
 
+/** Featured first in house-request and Scout area selectors; remaining areas stay available. */
+export const HOUSE_REQUEST_FEATURED_AREAS: readonly EldoretArea[] = [
+  "Kapsoya", "Marura", "Ndupawa", "Teleview", "Kisumu Road", "Iten Road", "Pioneer", "Elgon View", "Langas", "Racecourse",
+];
+export const HOUSE_REQUEST_AREA_OPTIONS: readonly EldoretArea[] = [
+  ...HOUSE_REQUEST_FEATURED_AREAS,
+  ...ELDORET_AREAS.filter((area) => !HOUSE_REQUEST_FEATURED_AREAS.includes(area)),
+];
+
 export const AVAILABILITY_STATUSES = ["available", "reserved", "taken"] as const;
 export type AvailabilityStatus = (typeof AVAILABILITY_STATUSES)[number];
 
@@ -123,6 +132,8 @@ const AREA_ALIASES: Record<string, EldoretArea> = {
   elgon: "Elgon View",
   kisumurd: "Kisumu Road",
   kisumuroad: "Kisumu Road",
+  kisumuroadeldoret: "Kisumu Road",
+  kisumurdeldoret: "Kisumu Road",
   kisumu: "Kisumu Road",
   konajunction: "Kona",
   konambaya: "Langas",
@@ -134,6 +145,9 @@ const AREA_ALIASES: Record<string, EldoretArea> = {
   kaptagat: "Kaptagat Road",
   ziwa: "Ziwa Road",
   iten: "Iten Road",
+  itenrd: "Iten Road",
+  itenroadeldoret: "Iten Road",
+  itenrdeldoret: "Iten Road",
   eldoretairport: "Airport",
   eldoretinternationalairport: "Airport",
   mtrh: "Hospital Road",

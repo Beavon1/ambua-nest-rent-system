@@ -2,6 +2,7 @@ import { UNIT_UNIQUE_INDEX_SQL } from "../lib/unit-key";
 import crypto from "crypto";
 import type { PoolClient } from "pg";
 import { pool } from "./index";
+import { HOUSE_ALERT_DDL } from "./house-alert-ddl";
 
 export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
 
@@ -23,8 +24,9 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  *                Scout lead penalties, TikTok cross-post tracking).
  * 2026-12-26.3 — 0025 managed_by indicator, scout_reviews + aggregates,
  *                client_blacklist (PENDING_REVIEW → ACTIVE / DISPUTED / CLEARED).
+ * 2026-12-26.5 — 0027 client house-match consent, publication outbox and delivery queue.
  */
-export const BOOTSTRAP_VERSION = "2026-12-26.4";
+export const BOOTSTRAP_VERSION = "2026-12-26.5";
 
 export interface BootstrapStatus {
   version: string;
@@ -4420,6 +4422,9 @@ $$ LANGUAGE plpgsql`,
        ON CONFLICT (id) DO NOTHING`,
     ];
     for (const statement of growthDdl) await client.query(statement);
+
+    // 0027 — client house-match consent, push subscriptions, publication triggers and delivery queue.
+    for (const statement of HOUSE_ALERT_DDL) await client.query(statement);
 
     // Beavon Atambo / Ambua Nest Realty (+254 722 712 935) is the verified
     // primary agency profile on the marketplace. Optional: a stale schema must

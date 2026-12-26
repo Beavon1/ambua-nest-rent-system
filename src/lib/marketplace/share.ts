@@ -18,6 +18,8 @@
  * are kept separate and are never substituted into these strings.
  */
 
+import { sanitizePublicListingText } from "./listing-copy";
+
 export const AGENCY_DESK_PHONE_DISPLAY = "0722 712 935";
 export const AGENCY_DESK_PHONE = "0722712935";
 export const AGENCY_TILL_NUMBER = "9597373";
@@ -67,7 +69,7 @@ export function normalizeScoutHandle(handle: string | null | undefined): string 
  */
 export function buildListingShareText(listing: ShareableListing): string {
   const lines: string[] = [];
-  lines.push(`🏠 ${listing.title}`);
+  lines.push(`🏠 ${sanitizePublicListingText(listing.title)}`);
   lines.push(
     `${listing.listingRef} · ${listing.eldoretArea} · ${kes(listing.monthlyRentKes)}/month`
   );
@@ -117,7 +119,7 @@ export async function shareListingNative(
 ): Promise<"shared" | "copied" | "cancelled" | "unavailable"> {
   const url = buildListingShareUrl(listing.listingRef);
   const text = buildListingShareText(listing);
-  const data: NativeShareData = { title: `${listing.title} — Ambua Nest Realty`, text, url };
+  const data: NativeShareData = { title: `${sanitizePublicListingText(listing.title)} — Ambua Nest Realty`, text, url };
   if (supportsNativeShare()) {
     try {
       await navigator.share(data);

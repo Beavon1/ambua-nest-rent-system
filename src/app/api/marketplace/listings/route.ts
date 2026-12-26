@@ -20,6 +20,8 @@ import { deriveMediaKind, validateVideoDurationSeconds } from "@/lib/marketplace
 import { normalizeVisibilityScope } from "@/lib/marketplace/visibility";
 import { normalizeUnitCategory } from "@/lib/marketplace/unit-categories";
 import { validateTikTokUrlStrict } from "@/lib/marketplace/tiktok";
+import { shouldQueueHouseAlerts } from "@/lib/marketplace/house-alerts";
+import { queueHouseAlertMatchesSafely } from "@/lib/marketplace/house-alert-queue";
 
 export const dynamic = "force-dynamic";
 
@@ -223,6 +225,7 @@ export async function POST(request: NextRequest) {
       }
     }
     if (!created) return Response.json({ error: "Could not allocate a listing code. Try again." }, { status: 500 });
+    if (shouldQueueHouseAlerts(null, { ...created, agentVerificationStatus: resolved.agent.verificationStatus })) await queueHouseAlertMatchesSafely(created.id);
     const phoneSource = actor.role === "scout_only" ? "scout" : resolved.isPlatformAdmin ? "admin" : "profile";
     const initialPhoneChanges: Array<{ phoneType: "call" | "whatsapp"; oldPhone: string; newPhone: string }> = [];
     if (callPhone !== resolved.agent.phone) {

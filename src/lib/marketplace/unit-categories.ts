@@ -68,6 +68,7 @@ export function isUnitCategory(value: unknown): value is UnitCategory {
  * so callers reject it instead of silently bucketing it as a bedsitter.
  */
 const SINGLE_ROOM_COMPACT: ReadonlySet<string> = new Set([
+  "single",
   "singleroom",
   "singlerooms",
   "singlebedsitterroom",
@@ -81,7 +82,7 @@ const SINGLE_ROOM_COMPACT: ReadonlySet<string> = new Set([
 export function isSingleRoomUnitInput(raw: unknown): boolean {
   if (typeof raw !== "string") return false;
   const compact = raw.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-  return SINGLE_ROOM_COMPACT.has(compact);
+  return SINGLE_ROOM_COMPACT.has(compact) || /\b(?:single|one|1)[\s_-]*rooms?\b/i.test(raw);
 }
 
 const CATEGORY_ALIASES: Record<string, UnitCategory> = {

@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { BadgeCheck, ShieldCheck } from "lucide-react";
 import { api, card, errorText, field, Field, primaryButton } from "@/components/ui-kit";
-import { ELDORET_AREAS } from "@/lib/marketplace/constants";
+import { ELDORET_AREAS, HOUSE_REQUEST_AREA_OPTIONS } from "@/lib/marketplace/constants";
 import { ScoutVerificationForm } from "./ScoutVerificationForm";
 
 interface RegistrationResult {
@@ -88,9 +88,10 @@ export function ScoutRegistrationForm() {
         <Field label="Primary city"><input className={field} required maxLength={80} value={primaryCity} onChange={(e) => setPrimaryCity(e.target.value)} /></Field>
       </div>
       <div>
-        <p className="mb-2 text-xs font-semibold text-slate-600">Operating estates</p>
-        <div className="flex flex-wrap gap-2">
-          {ELDORET_AREAS.map((area) => {
+        <p className="mb-2 text-xs font-semibold text-slate-600">Operating estates (choose one or more)</p>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Operating estates">
+          <button type="button" aria-pressed={estates.length === ELDORET_AREAS.length} onClick={() => setEstates((current) => current.length === ELDORET_AREAS.length ? [] : [...ELDORET_AREAS])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${estates.length === ELDORET_AREAS.length ? "border-forest bg-forest text-white" : "border-hairline-strong bg-white text-slate-700"}`}>All Areas</button>
+          {HOUSE_REQUEST_AREA_OPTIONS.map((area) => {
             const active = estates.includes(area);
             return <button key={area} type="button" aria-pressed={active} onClick={() => setEstates((prev) => active ? prev.filter((item) => item !== area) : [...prev, area])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${active ? "border-forest bg-forest text-white" : "border-hairline-strong bg-white text-slate-700"}`}>{area}</button>;
           })}

@@ -13,8 +13,34 @@ import {
   toStorageUnitType,
   type UnitCategory,
 } from "@/lib/marketplace/unit-categories";
+import {
+  containsSingleRoom,
+  HOUSE_ALERT_MAX_AREAS,
+  houseAlertInputFields,
+  houseAlertOptInRequested,
+  normalizeHouseAlertAreas,
+  normalizeHouseAlertPreferences,
+  normalizeHouseAlertTags,
+  type HouseAlertPreferences,
+} from "./house-alerts";
 
 export const REQUEST_CODE_PREFIX = "REQ-ELD-";
+
+/** Repeated or comma-separated Scout filters; unknown-only input is an empty result, not all requests. */
+export function parseHouseRequestAreaFilter(values: readonly string[]): { areas: EldoretArea[]; invalid: boolean } {
+  const areas = new Set<EldoretArea>();
+  let invalid = false;
+  for (const value of values) {
+    for (const part of value.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const area = canonicalArea(trimmed);
+      if (area) areas.add(area);
+      else invalid = true;
+    }
+  }
+  return { areas: [...areas], invalid };
+}
 
 /** `REQ-ELD-001`, `REQ-ELD-042`, `REQ-ELD-1234` (never shorter than 3 digits). */
 export function formatRequestCode(sequence: number): string {
@@ -60,9 +86,18 @@ export interface RawHouseRequestInput {
   notes?: unknown;
   source?: unknown;
   listingCode?: unknown;
+  alertOptIn?: unknown;
+  alertChannels?: unknown;
+  unitTags?: unknown;
+  alertUnitTags?: unknown;
+  listingTags?: unknown;
+  preferredCorridors?: unknown;
+  alerts?: unknown;
+  alertPreferences?: unknown;
+  [key: string]: unknown;
 }
 
-export interface NormalizedHouseRequestInput {
+export interface NormalizedHouseRequestInput extends HouseAlertPreferences {
   clientName: string;
   requesterPhone: string;
   /** Legacy storage value (see unit-categories.toStorageUnitType). */
@@ -93,6 +128,7 @@ function asTrimmedString(value: unknown, maxLen: number): string {
 export function parseShorthandBudgetKes(value: unknown): number {
   if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.round(value));
   if (typeof value !== "string" || !value.trim()) return 0;
+  if (/^\s*(?:KES|KSH)?\s*-\s*\d/i.test(value)) return 0;
   const shorthand = parseBudgetKes(value);
   if (shorthand > 0) return shorthand;
   const cleaned = value.replace(/[^\d]/g, "");
@@ -130,74 +166,57 @@ export function normalizeHouseRequestInput(
     };
   }
 
+  if (containsSingleRoom([input.unitCategory, input.category, input.unitType])) {
+    return { ok: false, error: "Single rooms are not supported. Choose Bedsitter, 1–5 Bedroom, Own Compound or Commercial Shop." };
+  }
+  const alertFields = houseAlertInputFields(input);
+  const rawTags = alertFields.tags !== undefined ? alertFields.tags : alertFields.nestedTags;
+  const tags = normalizeHouseAlertTags(rawTags);
+  if (!tags.ok) return tags;
   const rawUnitTypeInput =
     asTrimmedString(input.unitCategory, 40) ||
     asTrimmedString(input.category, 40) ||
-    asTrimmedString(input.unitType, 40);
+    asTrimmedString(input.unitType, 40) || tags.tags[0] || "";
   const unitCategory = normalizeUnitCategory(rawUnitTypeInput);
   if (!unitCategory) {
     return {
       ok: false,
       error:
-        "Please select a valid unit type (bedsitter, studio, 1-bedroom, 2-bedroom, 3-bedroom, 4-bedroom, own compound, shop, or other). Single rooms are not supported.",
+        "Please select a valid unit type (bedsitter, studio, 1-bedroom, 2-bedroom, 3-bedroom, 4-bedroom, 5-bedroom, own compound, shop, or other). Single rooms are not supported.",
     };
   }
   const unitType = toStorageUnitType(unitCategory);
 
   const preferredRaw: string[] = [];
-  if (typeof input.area === "string" && input.area.trim()) {
-    preferredRaw.push(input.area.trim());
-  }
+  if (typeof input.area === "string" && input.area.trim()) preferredRaw.push(input.area.trim());
   if (Array.isArray(input.preferredAreas)) {
-    for (const item of input.preferredAreas) {
-      if (typeof item === "string" && item.trim()) preferredRaw.push(item.trim());
-    }
+    if (input.preferredAreas.length > HOUSE_ALERT_MAX_AREAS) return { ok: false, error: `Choose up to ${HOUSE_ALERT_MAX_AREAS} preferred areas.` };
+    for (const item of input.preferredAreas) if (typeof item === "string" && item.trim()) preferredRaw.push(item.trim());
   }
+  const normalizedAreas = normalizeHouseAlertAreas(input, preferredRaw);
+  const canonicalAreas = normalizedAreas.areas;
+  const explicitlyOpted = houseAlertOptInRequested(input);
+  if (explicitlyOpted && normalizedAreas.invalid.length) {
+    return { ok: false, error: `Unknown Eldoret area/corridor: ${normalizedAreas.invalid[0]}.` };
+  }
+  if (canonicalAreas.length === 0) return { ok: false, error: "Please select a valid Eldoret estate/area." };
 
-  const canonicalAreas: EldoretArea[] = [];
-  for (const candidate of preferredRaw) {
-    const area = canonicalArea(candidate);
-    if (area && !canonicalAreas.includes(area)) {
-      canonicalAreas.push(area);
-    }
-  }
-  if (canonicalAreas.length === 0) {
-    return {
-      ok: false,
-      error: "Please select a valid Eldoret estate/area.",
-    };
-  }
-
-  const budgetMaxKes =
-    asBudgetKes(input.budgetMaxKes) ||
-    asBudgetKes(input.maxBudgetKes) ||
-    asBudgetKes(input.budgetKes) ||
-    asBudgetKes(input.budget);
-  if (budgetMaxKes <= 0) {
-    return {
-      ok: false,
-      error: "Please provide a valid maximum monthly budget in KES.",
-    };
-  }
+  const budgetMaxKes = asBudgetKes(input.budgetMaxKes) || asBudgetKes(input.maxBudgetKes) || asBudgetKes(input.budgetKes) || asBudgetKes(input.budget);
+  if (budgetMaxKes <= 0) return { ok: false, error: "Please provide a valid maximum monthly budget in KES." };
 
   const notes = asTrimmedString(input.notes, 600);
   const rawSource = asTrimmedString(input.source, 40).toLowerCase();
   const source = rawSource || "web";
   const listingCode = asTrimmedString(input.listingCode, 30);
+  const alerts = normalizeHouseAlertPreferences(input, { unitCategory, unitType, preferredAreas: canonicalAreas, budget: budgetMaxKes });
+  if (!alerts.ok) return alerts;
 
   return {
     ok: true,
     data: {
-      clientName,
-      requesterPhone,
-      unitType,
-      unitCategory,
-      area: canonicalAreas[0],
-      preferredAreas: canonicalAreas,
-      budgetMaxKes,
-      notes,
-      source,
-      listingCode,
+      clientName, requesterPhone, unitType, unitCategory,
+      area: canonicalAreas[0], preferredAreas: canonicalAreas, budgetMaxKes,
+      notes, source, listingCode, ...alerts.data,
     },
   };
 }

@@ -64,7 +64,7 @@ export interface MatchOutcome {
   replyStatus: "sent" | "failed" | "skipped";
   replyError: string;
   duplicate: boolean;
-  kind: "greeting" | "matches" | "no_match" | "duplicate" | "availability";
+  kind: "greeting" | "matches" | "no_match" | "duplicate" | "availability" | "alert_control";
 }
 
 export interface MatcherOptions {
@@ -74,6 +74,8 @@ export interface MatcherOptions {
   publicSiteUrl?: string;
   /** Agency WhatsApp for the "talk to a human" footer. */
   helpdeskPhone?: string;
+  /** Optional house-alert consent command handler, called after message-id dedupe. */
+  controlReply?(message: InboundTextMessage): Promise<string | null>;
 }
 
 function siteBase(options: MatcherOptions): string {
@@ -210,8 +212,12 @@ export async function processInboundWhatsAppMessage(
   let kind: MatchOutcome["kind"];
   let replyBody: string;
   let matched: MatchedListing[] = [];
+  const controlReply = options.controlReply ? await options.controlReply(message) : null;
 
-  if (intent.listingCodes.length) {
+  if (controlReply) {
+    kind = "alert_control";
+    replyBody = controlReply;
+  } else if (intent.listingCodes.length) {
     kind = "availability";
     const found: MatchedListing[] = [];
     for (const code of intent.listingCodes.slice(0, MAX_MATCHES)) {

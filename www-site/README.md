@@ -98,7 +98,7 @@ npm run test:houses-update    # tags, share text, ?listing=, scout edge scope
 npm run test:scout            # incl. patch byte-identity vs this bundle
 ```
 
-`www-site/sw.js` is versioned (`anr-www-v2`): bump the `CACHE` suffix
+`www-site/sw.js` is versioned (`anr-www-v5`): bump the `CACHE` suffix
 whenever `houses/index.html` changes so returning visitors bust the old
 app shell. The patch (`ambuanestrealty-site.patch`, base blob `9933364`)
 must be regenerated against that base whenever the bundle changes —
@@ -107,7 +107,10 @@ must be regenerated against that base whenever the bundle changes —
 resulting `houses/index.html` is byte-identical to the bundle here.
 
 The portal serves an identical React version at
-`https://portal.ambuanestrealty.co.ke/houses` (`src/app/houses`).
+`https://portal.ambuanestrealty.co.ke/houses` (`src/app/houses`). The static
+bundle also includes opt-in house-match alerts and a management sheet; deploy
+`www-site/sw.js` alongside `houses/index.html` so Web Push actions work. The
+incremental patch covers `houses/index.html`; copy the updated `sw.js` separately.
 
 ## One-shot apply
 

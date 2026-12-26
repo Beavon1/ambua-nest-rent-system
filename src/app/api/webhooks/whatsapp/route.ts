@@ -5,6 +5,8 @@ import { pgMatcherStore } from "@/lib/marketplace/server";
 import { verifyHubSignature, verifyWebhookChallenge } from "@/lib/marketplace/whatsapp-signature";
 import { cloudApiSender } from "@/lib/marketplace/whatsapp-reply";
 import { PRIMARY_AGENT_PHONE, PUBLIC_SITE_URL } from "@/lib/marketplace/constants";
+import { HOUSE_ALERT_DESK_PHONE, houseAlertCommandStatus } from "@/lib/marketplace/house-alerts";
+import { setHouseAlertStatusByPhone } from "@/lib/marketplace/house-alert-server";
 
 export const dynamic = "force-dynamic";
 
@@ -71,6 +73,11 @@ export async function POST(request: NextRequest) {
             sender: cloudApiSender,
             publicSiteUrl: process.env.PUBLIC_SITE_URL || PUBLIC_SITE_URL,
             helpdeskPhone: PRIMARY_AGENT_PHONE,
+            controlReply: async (inbound) => {
+              const status = houseAlertCommandStatus(inbound.text);
+              if (!status || !await setHouseAlertStatusByPhone(inbound.fromPhone, status)) return null;
+              return status === "unsubscribed" ? `You are unsubscribed from Ambua Nest Realty house-match alerts. Reply START to resume. Desk: ${HOUSE_ALERT_DESK_PHONE}.` : status === "paused" ? `Ambua Nest Realty house-match alerts paused. Reply START to resume. Desk: ${HOUSE_ALERT_DESK_PHONE}.` : `Ambua Nest Realty house-match alerts resumed. Reply STOP to unsubscribe. Desk: ${HOUSE_ALERT_DESK_PHONE}.`;
+            },
           })
         );
         if (outcome.replyStatus === "failed") {

@@ -4,7 +4,7 @@
  * instantly from the home screen; listing data and videos always come from the
  * portal API / R2 and are never cached here.
  */
-const CACHE = 'anr-www-v3';
+const CACHE = 'anr-www-v5';
 const SHELL = ['/houses', '/houses/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -24,7 +24,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.ok && (url.pathname === '/houses' || url.pathname === '/houses/')) {
+          if (response.ok && (url.pathname === '/houses' || url.pathname === '/houses/') && !url.searchParams.has('alert_token')) {
             caches.open(CACHE).then((cache) => cache.put('/houses', response.clone())).catch(() => undefined);
           }
           return response;
@@ -34,4 +34,38 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   event.respondWith(caches.match(request).then((cached) => cached || fetch(request)));
+});
+
+function houseAlertUrl(raw) {
+  try {
+    const url = new URL(raw, self.location.origin);
+    const allowed = ['https://ambuanestrealty.co.ke', 'https://www.ambuanestrealty.co.ke', 'https://portal.ambuanestrealty.co.ke', self.location.origin];
+    if (!allowed.includes(url.origin) || (url.pathname !== '/houses' && url.pathname !== '/houses/')) return '';
+    return url.href;
+  } catch { return ''; }
+}
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch { return; }
+  if (!data.data || data.data.type !== 'house-alert') return;
+  event.waitUntil(self.registration.showNotification(data.title || 'New house match', {
+    body: data.body || '', icon: data.icon || '/icons/icon-192.png', badge: data.badge || '/icons/icon-192.png',
+    tag: data.tag || 'house-alert', data: data.data, actions: data.actions || [], requireInteraction: true,
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  const data = event.notification.data || {};
+  if (data.type !== 'house-alert') return;
+  event.notification.close();
+  const manage = houseAlertUrl(data.manageUrl);
+  const listing = houseAlertUrl(data.url || data.listingUrl);
+  if (event.action === 'pause' || event.action === 'unsubscribe') {
+    const api = self.location.hostname.endsWith('.e2b.app') || self.location.hostname === 'portal.ambuanestrealty.co.ke' ? self.location.origin : 'https://portal.ambuanestrealty.co.ke';
+    const request = data.token ? fetch(api + '/api/public/house-alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: data.token, action: event.action }) }).catch(() => undefined) : Promise.resolve();
+    event.waitUntil(request.then(() => manage ? self.clients.openWindow(manage) : undefined));
+    return;
+  }
+  if (listing) event.waitUntil(self.clients.openWindow(listing));
 });

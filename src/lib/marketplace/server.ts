@@ -31,6 +31,7 @@ import { normalizeVisibilityScope, type VisibilityScope } from "./visibility";
 import { deriveMediaKind } from "./video-first";
 import { redactDiscoverContacts } from "./dto";
 import { serverPhoneHmac } from "./phone-hmac";
+import { sanitizePublicListingText } from "./listing-copy";
 
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(10).toString("hex")}`;
@@ -214,15 +215,15 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
   return {
     id: listing.id,
     listingCode: listing.listingCode,
-    title: listing.title,
-    description: listing.description,
+    title: sanitizePublicListingText(listing.title),
+    description: sanitizePublicListingText(listing.description),
     unitType: listing.unitType,
     eldoretArea: listing.eldoretArea,
     monthlyRentKes: listing.monthlyRentKes,
     depositKes: listing.depositKes,
     // Public by design: no agent-private field ever rides along with the fee.
     viewingFeeKes: typeof listing.viewingFeeKes === "number" && listing.viewingFeeKes > 0 ? listing.viewingFeeKes : null,
-    landmark: extractApproximateLandmark(listing.title, listing.description),
+    landmark: sanitizePublicListingText(extractApproximateLandmark(listing.title, listing.description)),
     videoUrl: listing.videoUrl,
     mediaKind: listing.mediaKind === "VIDEO" || listing.mediaKind === "IMAGE"
       ? listing.mediaKind
@@ -243,7 +244,7 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
     tiktokEmbedUrl: tiktokVideoId ? tiktokEmbedUrl(tiktokVideoId) : null,
     thumbnailUrl: listing.thumbnailUrl,
     photoUrls: Array.isArray(listing.photoUrls) ? listing.photoUrls : [],
-    amenities: Array.isArray(listing.amenities) ? listing.amenities : [],
+    amenities: Array.isArray(listing.amenities) ? listing.amenities.map((amenity) => typeof amenity === "string" ? sanitizePublicListingText(amenity) : amenity) : [],
     availabilityStatus: listing.availabilityStatus,
     managedBy: isManagedBy(listing.managedBy) ? listing.managedBy : DEFAULT_MANAGED_BY,
     auditStatus: listing.auditStatus,
@@ -513,7 +514,7 @@ function toMatched(row: ListingWithAgent): MatchedListing {
   return {
     id: row.listing.id,
     listingCode: row.listing.listingCode,
-    title: row.listing.title,
+    title: sanitizePublicListingText(row.listing.title),
     unitType: row.listing.unitType,
     eldoretArea: row.listing.eldoretArea,
     monthlyRentKes: row.listing.monthlyRentKes,

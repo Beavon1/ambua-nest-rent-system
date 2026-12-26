@@ -1,0 +1,297 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import test from "node:test";
+import {
+  HOUSE_ALERT_CHANNELS, HOUSE_ALERT_UNIT_TAGS, houseAlertCommandStatus, houseAlertManageUrl, houseAlertMessage,
+  houseAlertPushPayload, houseAlertRetryAt, matchesHouseAlertRequest, nextHouseAlertSlot,
+  normalizeHouseAlertAreas, normalizeHouseAlertPreferences, normalizeHouseAlertTags, orderedHouseAlertChannels,
+  publicHouseAlertListing, shouldQueueHouseAlerts, type HouseAlertListing, type HouseAlertRequest,
+} from "../src/lib/marketplace/house-alerts";
+import { normalizeHouseRequestInput, parseHouseRequestAreaFilter } from "../src/lib/marketplace/house-requests";
+import { ELDORET_AREAS, HOUSE_REQUEST_AREA_OPTIONS, HOUSE_REQUEST_FEATURED_AREAS } from "../src/lib/marketplace/constants";
+import { sanitizePublicListingText } from "../src/lib/marketplace/listing-copy";
+import { validateUnitType } from "../src/lib/marketplace/policy";
+import { buildListingShareText } from "../src/lib/marketplace/share";
+import { houseAlertTokenHash, houseRequestIdempotencyKey, normalizeHouseAlertPushSubscription, validHouseAlertToken, validPushEndpoint } from "../src/lib/marketplace/house-alert-security";
+import { houseAlertChannelConfigured, houseAlertFailureAllowsFallback, houseAlertPushTopic, sendHouseAlertHook, sendHouseAlertPushToFirstAvailable, sendHouseAlertWhatsApp } from "../src/lib/marketplace/house-alert-delivery";
+import { HOUSE_ALERT_DDL } from "../src/db/house-alert-ddl";
+
+const token = "a".repeat(43);
+const listing: HouseAlertListing = {
+  id: "lst_house_123", listingCode: "ANR-ELD-123", title: "3-Bedroom Own Compound near Tamasha", description: "Secure compound",
+  unitType: "3br_plus", unitCategory: "3BR", eldoretArea: "Kisumu Road", monthlyRentKes: 18000,
+  moderationStatus: "live", availabilityStatus: "available", visibilityScope: "PUBLIC", auditStatus: "clean", agentVerificationStatus: "verified",
+};
+const request: HouseAlertRequest = {
+  alertOptIn: true, status: "open", preferredAreas: ["Kisumu Rd Eldoret"], alertUnitTags: ["OWN_COMPOUND"], maxBudgetKes: 18000,
+};
+
+function normalize(extra: Record<string, unknown> = {}) {
+  return normalizeHouseRequestInput({ clientPhone: "0712345678", unitCategory: "2BR", area: "Kisumu Rd Eldoret", budgetMaxKes: "12k", ...extra });
+}
+
+test("house alerts are opt-in and explicit false overrides channel selection", () => {
+  const off = normalize();
+  assert.equal(off.ok, true);
+  if (off.ok) assert.deepEqual({ optIn: off.data.alertOptIn, channels: off.data.alertChannels }, { optIn: false, channels: [] });
+  const explicit = normalize({ alertOptIn: false, alertChannels: ["whatsapp"], preferredCorridors: ["Unknown"] });
+  assert.equal(explicit.ok, true);
+  if (explicit.ok) assert.deepEqual(explicit.data.alertChannels, []);
+  const on = normalize({ alertOptIn: true, alertChannels: ["sms", "whatsapp", "web_push", "sms"] });
+  assert.equal(on.ok, true);
+  if (on.ok) {
+    assert.equal(on.data.alertOptIn, true);
+    assert.deepEqual(on.data.alertChannels, ["web_push", "whatsapp", "sms"]);
+    assert.deepEqual(on.data.alertUnitTags, ["2BR"]);
+    assert.deepEqual(on.data.preferredAreas, ["Kisumu Road"]);
+  }
+  assert.equal(normalize({ alertChannels: ["sms"] }).ok, true);
+  assert.equal(normalize({ alertOptIn: true }).ok, false);
+  assert.equal(normalize({ alertOptIn: true, alertChannels: ["email"] }).ok, false);
+  assert.equal(normalize({ alertOptIn: true, alertChannels: ["sms"], budgetMaxKes: "-5000" }).ok, false);
+});
+
+test("single rooms are strictly rejected and only allowed unit tags are stored", () => {
+  for (const value of ["single", "single room", "single-room", "one room", "1 room", "SINGLE_ROOM", "room"]) {
+    assert.equal(normalize({ unitCategory: value }).ok, false, value);
+    assert.equal(normalize({ unitTags: [value] }).ok, false, value);
+  }
+  assert.deepEqual(normalizeHouseAlertTags(["Bedsitter", "1 Bedroom", "2BR", "3BR", "4 Bedroom", "5BR", "Own Compound", "Commercial Shop"]), { ok: true, tags: [...HOUSE_ALERT_UNIT_TAGS] });
+  assert.equal(normalizeHouseAlertTags(["STUDIO"]).ok, false);
+  assert.equal(normalizeHouseAlertTags(["OTHER"]).ok, false);
+  assert.equal(normalizeHouseAlertTags(["6BR"]).ok, false);
+  assert.equal(normalize({ unitCategory: "STUDIO", alertOptIn: true, alertChannels: ["sms"] }).ok, false);
+  assert.equal(normalize({ unitCategory: "STUDIO", alertOptIn: false }).ok, true);
+  assert.equal(normalize({ unitCategory: "OTHER", alertOptIn: false }).ok, true);
+  assert.equal(normalize({ unitCategory: "single bedroom" }).ok, true); // a 1-bedroom is not a single room
+  assert.equal(validateUnitType("single bedroom").ok, true);
+  assert.equal(validateUnitType("single room").ok, false);
+  assert.equal(validateUnitType("5BR").ok, true);
+});
+
+test("corridors normalize and opt-in requires a known area and positive budget", () => {
+  assert.deepEqual(normalizeHouseAlertAreas({ preferredCorridors: ["Iten Rd Eldoret", "Iten Road", "Kisumu Road Eldoret"] }).areas, ["Iten Road", "Kisumu Road"]);
+  assert.equal(normalize({ alertOptIn: true, alertChannels: ["sms"], preferredCorridors: ["Unknown"] }).ok, false);
+  assert.equal(normalize({ alertOptIn: true, alertChannels: ["sms"], budgetMaxKes: 0 }).ok, false);
+  assert.equal(normalizeHouseAlertPreferences({ alertOptIn: true, alertChannels: ["sms"] }, { unitCategory: "1BR", preferredAreas: ["Iten Road"], budget: 2000001 }).ok, false);
+  assert.deepEqual(orderedHouseAlertChannels(["sms", "web push", "WhatsApp", "sms"]), [...HOUSE_ALERT_CHANNELS]);
+});
+
+test("featured multi-area chips and Scout filters share canonical locations", () => {
+  assert.deepEqual(HOUSE_REQUEST_FEATURED_AREAS, ["Kapsoya", "Marura", "Ndupawa", "Teleview", "Kisumu Road", "Iten Road", "Pioneer", "Elgon View", "Langas", "Racecourse"]);
+  assert.deepEqual(HOUSE_REQUEST_AREA_OPTIONS.slice(0, 10), HOUSE_REQUEST_FEATURED_AREAS);
+  assert.equal(new Set(HOUSE_REQUEST_AREA_OPTIONS).size, ELDORET_AREAS.length);
+  assert.deepEqual(parseHouseRequestAreaFilter(["Kapsoya,Marura", "Ndupawa", "kisumu rd eldoret", "Marura"]), { areas: ["Kapsoya", "Marura", "Ndupawa", "Kisumu Road"], invalid: false });
+  assert.deepEqual(parseHouseRequestAreaFilter(["Unknown"]), { areas: [], invalid: true });
+  assert.deepEqual(parseHouseRequestAreaFilter(["Unknown", "Teleview"]), { areas: ["Teleview"], invalid: true });
+  const all = normalize({ alertOptIn: true, alertChannels: ["sms"], preferredAreas: [...ELDORET_AREAS] });
+  assert.equal(all.ok, true);
+  if (all.ok) assert.equal(all.data.preferredAreas.length, ELDORET_AREAS.length);
+  const portal = readFileSync("src/components/scout/ScoutPortal.tsx", "utf8");
+  const board = readFileSync("src/components/marketplace/ClientRequestsTab.tsx", "utf8");
+  assert.match(portal, /Client Requests \(\{openRequestCount\}\)/);
+  assert.match(portal, /countOnly=1/);
+  assert.match(portal, /60_000/);
+  assert.match(board, /HOUSE_REQUEST_AREA_OPTIONS\.map/);
+  assert.match(board, /All Areas/);
+  assert.match(board, /Preferred areas/);
+  assert.match(board, /params\.append\("area", area\)/);
+  const registration = readFileSync("src/components/scout/ScoutRegistrationForm.tsx", "utf8");
+  assert.match(registration, /HOUSE_REQUEST_AREA_OPTIONS\.map/);
+  assert.match(registration, /All Areas/);
+  assert.match(portal, /HOUSE_REQUEST_AREA_OPTIONS\.map/);
+  assert.match(portal, /All Areas/);
+  const profile = readFileSync("src/app/api/scout/profile/route.ts", "utf8");
+  assert.match(profile, /operatingEstates: z\.array\(z\.string\(\)\.trim\(\)\.max\(40\)\)\.min\(1\)\.max\(60\)/);
+});
+
+test("matcher uses public state, normalized area, listingTags and inclusive monthly budget", () => {
+  assert.equal(matchesHouseAlertRequest(listing, request), true);
+  assert.equal(matchesHouseAlertRequest({ ...listing, listingTags: ["SHOP"] }, { ...request, alertUnitTags: ["SHOP", "5BR"] }), true);
+  assert.equal(matchesHouseAlertRequest({ ...listing, eldoretArea: "Iten Road" }, request), false);
+  assert.equal(matchesHouseAlertRequest({ ...listing, monthlyRentKes: 18001 }, request), false);
+  assert.equal(matchesHouseAlertRequest({ ...listing, monthlyRentKes: 18000 }, request), true);
+  assert.equal(matchesHouseAlertRequest({ ...listing, availabilityStatus: "taken" }, request), false);
+  assert.equal(matchesHouseAlertRequest({ ...listing, visibilityScope: "PRIVATE" }, request), false);
+  assert.equal(matchesHouseAlertRequest({ ...listing, auditStatus: "blocked" }, request), false);
+  assert.equal(matchesHouseAlertRequest({ ...listing, agentVerificationStatus: "pending" }, request), false);
+  assert.equal(matchesHouseAlertRequest(listing, { ...request, alertOptIn: false }), false);
+  assert.equal(matchesHouseAlertRequest(listing, { ...request, status: "closed" }), false);
+  assert.equal(matchesHouseAlertRequest(listing, { ...request, expiresAt: new Date(Date.now() - 1) }), false);
+  assert.equal(matchesHouseAlertRequest(listing, { ...request, alertUnitTags: ["5BR"] }), false);
+});
+
+test("publication hooks trigger only on transitions into public availability", () => {
+  assert.equal(publicHouseAlertListing(listing), true);
+  assert.equal(shouldQueueHouseAlerts(null, listing), true);
+  assert.equal(shouldQueueHouseAlerts({ ...listing, moderationStatus: "pending" }, listing), true);
+  assert.equal(shouldQueueHouseAlerts({ ...listing, availabilityStatus: "taken" }, listing), true);
+  assert.equal(shouldQueueHouseAlerts({ ...listing, visibilityScope: "PRIVATE" }, listing), true);
+  assert.equal(shouldQueueHouseAlerts({ ...listing, agentVerificationStatus: "pending" }, listing), true);
+  assert.equal(shouldQueueHouseAlerts(listing, { ...listing, title: "Edited title" }), false);
+  assert.equal(shouldQueueHouseAlerts(listing, { ...listing, monthlyRentKes: 19000 }), false);
+  assert.equal(shouldQueueHouseAlerts(listing, { ...listing, availabilityStatus: "reserved" }), false);
+});
+
+test("alerts use the apex listing ID, desk contact and pause/unsubscribe controls without Till", () => {
+  const message = houseAlertMessage({ id: listing.id!, listingCode: listing.listingCode, title: listing.title!, eldoretArea: listing.eldoretArea!, monthlyRentKes: listing.monthlyRentKes! }, token);
+  assert.equal(message.listingUrl, "https://ambuanestrealty.co.ke/houses/?listing=lst_house_123");
+  assert.match(message.text, /0722712935/);
+  assert.match(message.text, /Pause \/ unsubscribe/);
+  assert.doesNotMatch(message.text, /9597373|M-Pesa Till/);
+  assert.equal(message.manageUrl, `https://portal.ambuanestrealty.co.ke/houses?alert_token=${token}`);
+  assert.equal(houseAlertManageUrl(token, "https://portal.ambuanestrealty.co.ke/houses?x=1"), `https://portal.ambuanestrealty.co.ke/houses?x=1&alert_token=${token}`);
+  const push = houseAlertPushPayload({ id: listing.id!, title: "House M-Pesa Till 9597373", eldoretArea: "Kisumu Road", monthlyRentKes: 18000 }, token);
+  assert.deepEqual(push.actions.map((action) => action.action), ["pause", "unsubscribe"]);
+  assert.equal(push.data.type, "house-alert");
+  assert.equal(push.data.url, message.listingUrl);
+  assert.doesNotMatch(push.body, /9597373|M-Pesa Till/);
+  assert.equal(sanitizePublicListingText("House M-Pesa Till 9 597 373"), "House payment details");
+  assert.doesNotMatch(buildListingShareText({ listingRef: "ANR-ELD-123", title: "House Till 9597373", eldoretArea: "Kapsoya", monthlyRentKes: 12000 }), /9597373|M-Pesa Till/);
+});
+
+test("rate limits are durable-policy inputs with EAT daily reset and exponential retries", () => {
+  const now = new Date("2026-12-26T10:00:00Z");
+  assert.equal(nextHouseAlertSlot({ lastSentAt: new Date("2026-12-26T09:30:00Z") }, now)?.toISOString(), "2026-12-26T10:30:00.000Z");
+  assert.equal(nextHouseAlertSlot({ lastSentAt: new Date("2026-12-26T08:59:00Z") }, now), null);
+  assert.equal(nextHouseAlertSlot({ sentDay: "2026-12-26", sentCount: 5 }, new Date("2026-12-26T20:59:59Z"))?.toISOString(), "2026-12-26T21:00:00.000Z");
+  assert.equal(nextHouseAlertSlot({ sentDay: "2026-12-26", sentCount: 5 }, new Date("2026-12-26T21:00:00Z")), null);
+  assert.equal(houseAlertRetryAt(1, now).toISOString(), "2026-12-26T10:01:00.000Z");
+  assert.equal(houseAlertRetryAt(3, now).toISOString(), "2026-12-26T10:04:00.000Z");
+});
+
+test("bearer tokens are hashed and push endpoints/subscriptions are validated", () => {
+  assert.equal(validHouseAlertToken(token), true);
+  assert.equal(validHouseAlertToken("short"), false);
+  assert.equal(houseAlertTokenHash(token), crypto.createHash("sha256").update(token).digest("hex"));
+  assert.equal(houseRequestIdempotencyKey("same-key", "a".repeat(64)), `${"a".repeat(16)}_same-key`);
+  assert.notEqual(houseRequestIdempotencyKey("same-key", "a".repeat(64)), houseRequestIdempotencyKey("same-key", "b".repeat(64)));
+  assert.equal(validPushEndpoint("https://fcm.googleapis.com/fcm/send/abc"), "https://fcm.googleapis.com/fcm/send/abc");
+  assert.equal(validPushEndpoint("https://evil.example/push"), "");
+  assert.equal(validPushEndpoint("http://fcm.googleapis.com/fcm/send/abc"), "");
+  assert.ok(normalizeHouseAlertPushSubscription({ endpoint: "https://fcm.googleapis.com/fcm/send/abc", keys: { p256dh: "A".repeat(87), auth: "B".repeat(22) } }));
+  assert.equal(normalizeHouseAlertPushSubscription({ endpoint: "https://fcm.googleapis.com/fcm/send/abc", keys: { p256dh: "bad", auth: "bad" } }), null);
+});
+
+test("Web Push sends to one browser and only falls back after definitive failures", async () => {
+  const subscriptions = ["a", "b"].map((id) => ({ endpoint: `https://fcm.googleapis.com/fcm/send/${id}`, keys: { p256dh: "A".repeat(87), auth: "B".repeat(22) } }));
+  const sent: string[] = [];
+  const disabled: string[] = [];
+  const first = await sendHouseAlertPushToFirstAvailable(subscriptions, async (subscription) => { sent.push(subscription.endpoint); return { kind: "sent" }; }, async (subscription) => { disabled.push(subscription.endpoint); });
+  assert.equal(first.kind, "sent");
+  assert.deepEqual(sent, [subscriptions[0].endpoint]);
+  sent.length = 0;
+  const fallback = await sendHouseAlertPushToFirstAvailable(subscriptions, async (subscription) => { sent.push(subscription.endpoint); return sent.length === 1 ? { kind: "failed", status: 410 } : { kind: "sent" }; }, async (subscription) => { disabled.push(subscription.endpoint); });
+  assert.equal(fallback.kind, "sent");
+  assert.deepEqual(disabled, [subscriptions[0].endpoint]);
+  sent.length = 0;
+  const ambiguous = await sendHouseAlertPushToFirstAvailable(subscriptions, async (subscription) => { sent.push(subscription.endpoint); return { kind: "failed", status: 503 }; });
+  assert.equal(ambiguous.status, 503);
+  assert.deepEqual(sent, [subscriptions[0].endpoint]);
+  assert.equal(houseAlertFailureAllowsFallback({ kind: "failed", status: 503 }), false);
+  assert.equal(houseAlertFailureAllowsFallback({ kind: "failed", status: 429 }), false);
+  assert.equal(houseAlertFailureAllowsFallback({ kind: "failed", status: 404 }), true);
+  assert.equal(houseAlertPushTopic("had_123"), houseAlertPushTopic("had_123"));
+  assert.match(houseAlertPushTopic("had_123"), /^[A-Za-z0-9_-]{32}$/);
+});
+
+test("SMS and WhatsApp hooks carry stable idempotency and desk-only alert copy", async () => {
+  const input = { id: "had_123", to: "254712345678", listing: { id: listing.id!, listingCode: listing.listingCode, title: listing.title!, eldoretArea: listing.eldoretArea!, monthlyRentKes: listing.monthlyRentKes! }, token };
+  const env: NodeJS.ProcessEnv = { NODE_ENV: "test", HOUSE_ALERT_WEBHOOK_ALLOWED_HOSTS: "hooks.example.com", HOUSE_ALERT_SMS_WEBHOOK_URL: "https://hooks.example.com/sms", HOUSE_ALERT_SMS_WEBHOOK_TOKEN: "sms-token" };
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const fetchMock = (async (url: string | URL | Request, init?: RequestInit) => { calls.push({ url: String(url), init }); return new Response(JSON.stringify({ id: "provider-1" }), { status: 200 }); }) as typeof fetch;
+  assert.equal(houseAlertChannelConfigured("sms", env), true);
+  const sms = await sendHouseAlertHook("sms", input, fetchMock, env);
+  assert.equal(sms.kind, "sent");
+  assert.equal(sms.providerId, "provider-1");
+  assert.equal(calls[0].url, "https://hooks.example.com/sms");
+  assert.equal((calls[0].init?.headers as Record<string, string>)["Idempotency-Key"], "house-alert:had_123");
+  const payload = JSON.parse(String(calls[0].init?.body));
+  assert.equal(payload.to, "+254712345678");
+  assert.equal(payload.listingUrl, "https://ambuanestrealty.co.ke/houses/?listing=lst_house_123");
+  assert.equal(payload.deskPhone, "0722712935");
+  assert.doesNotMatch(payload.message, /9597373|M-Pesa Till/);
+
+  const cloud: NodeJS.ProcessEnv = { NODE_ENV: "test", WHATSAPP_CLOUD_ACCESS_TOKEN: "cloud-token", WHATSAPP_PHONE_NUMBER_ID: "123", HOUSE_ALERT_WHATSAPP_TEMPLATE: "house_match" };
+  assert.equal(houseAlertChannelConfigured("whatsapp", cloud), true);
+  const wa = await sendHouseAlertWhatsApp(input, fetchMock, cloud);
+  assert.equal(wa.kind, "sent");
+  assert.match(calls[1].url, /graph\.facebook\.com\/v21\.0\/123\/messages/);
+  const waBody = JSON.parse(String(calls[1].init?.body));
+  assert.equal(waBody.template.name, "house_match");
+  assert.deepEqual(waBody.template.components[0].parameters.map((item: { text: string }) => item.text).slice(3), [payload.listingUrl, "0722712935", payload.manageUrl]);
+});
+
+test("WhatsApp STOP/PAUSE/START commands are explicit and case-insensitive", () => {
+  assert.equal(houseAlertCommandStatus(" STOP! "), "unsubscribed");
+  assert.equal(houseAlertCommandStatus("pause alerts"), "paused");
+  assert.equal(houseAlertCommandStatus("START"), "active");
+  assert.equal(houseAlertCommandStatus("I want to stop looking"), null);
+});
+
+test("both service workers display and route house alerts, and static script parses", async () => {
+  const payload = houseAlertPushPayload({ id: listing.id!, title: listing.title!, eldoretArea: listing.eldoretArea!, monthlyRentKes: listing.monthlyRentKes! }, token);
+  for (const file of ["public/sw.js", "www-site/sw.js"]) {
+    const listeners: Record<string, (event: unknown) => void> = {};
+    const shown: unknown[] = [];
+    const opened: string[] = [];
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    const cached: string[] = [];
+    const self = {
+      location: { origin: "https://portal.ambuanestrealty.co.ke", hostname: "portal.ambuanestrealty.co.ke" },
+      addEventListener: (name: string, handler: (event: unknown) => void) => { listeners[name] = handler; },
+      registration: { showNotification: async (...args: unknown[]) => { shown.push(args); } },
+      clients: { openWindow: async (url: string) => { opened.push(url); } },
+    };
+    vm.runInNewContext(readFileSync(file, "utf8"), { self, URL, Response, Promise, caches: { open: async () => ({ put: async (key: string) => { cached.push(key); } }), match: async () => undefined }, fetch: async (url: string, init?: RequestInit) => { requests.push({ url, init }); return { ok: true, clone: () => ({}) }; } });
+    let waiting: Promise<unknown> = Promise.resolve();
+    listeners.push({ data: { json: () => payload }, waitUntil: (value: Promise<unknown>) => { waiting = value; } });
+    await waiting;
+    assert.equal(shown.length, 1, file);
+    assert.deepEqual((shown[0] as Array<{ actions?: Array<{ action: string }> }>)[1].actions?.map((item) => item.action), ["pause", "unsubscribe"]);
+    listeners.notificationclick({ action: "pause", notification: { data: payload.data, close: () => undefined }, waitUntil: (value: Promise<unknown>) => { waiting = value; } });
+    await waiting;
+    assert.equal(JSON.parse(String(requests[0].init?.body)).action, "pause");
+    assert.equal(opened[0], payload.data.manageUrl);
+    listeners.notificationclick({ action: "", notification: { data: payload.data, close: () => undefined }, waitUntil: (value: Promise<unknown>) => { waiting = value; } });
+    await waiting;
+    assert.equal(opened[1], payload.data.url);
+    let navigation: Promise<unknown> = Promise.resolve();
+    listeners.fetch({ request: { method: "GET", mode: "navigate", url: `https://portal.ambuanestrealty.co.ke/houses?alert_token=${token}` }, respondWith: (value: Promise<unknown>) => { navigation = value; } });
+    await navigation;
+    assert.deepEqual(cached, [], file);
+    listeners.fetch({ request: { method: "GET", mode: "navigate", url: "https://portal.ambuanestrealty.co.ke/houses" }, respondWith: (value: Promise<unknown>) => { navigation = value; } });
+    await navigation;
+    await Promise.resolve();
+    assert.deepEqual(cached, ["/houses"], file);
+  }
+  const html = readFileSync("www-site/houses/index.html", "utf8");
+  const areaDefinitions = html.split("\n").filter((line) => /^    var (AREAS|REQUEST_AREAS) =/.test(line)).join("\n");
+  const staticAreas = vm.runInNewContext(`${areaDefinitions}\n[AREAS, REQUEST_AREAS]`) as [string[], string[]];
+  assert.deepEqual(Array.from(staticAreas[0]), [...HOUSE_REQUEST_AREA_OPTIONS]);
+  assert.deepEqual(Array.from(staticAreas[1]), [...HOUSE_REQUEST_AREA_OPTIONS]);
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
+  assert.ok(script);
+  assert.doesNotThrow(() => new vm.Script(script));
+  assert.match(html, /Iten Road/);
+  assert.match(html, /name="alertOptIn"/);
+  assert.match(html, /__all__/);
+  assert.match(html, /All Areas/);
+  assert.doesNotMatch(html, /9597373|M-Pesa Till/);
+  const middleware = readFileSync("src/middleware.ts", "utf8");
+  assert.match(middleware, /GET, POST, PATCH, DELETE, OPTIONS/);
+  assert.match(middleware, /private, no-store/);
+});
+
+test("migration and bootstrap mirror retain durable dedupe and publication triggers", () => {
+  const migration = readFileSync("drizzle/0027_house_match_alerts.sql", "utf8");
+  for (const text of [migration, HOUSE_ALERT_DDL.join("\n")]) {
+    assert.match(text, /uq_house_alert_delivery_client_listing/);
+    assert.match(text, /trg_house_alert_listing/);
+    assert.match(text, /trg_house_alert_agent/);
+    assert.match(text, /alert_opt_in BOOLEAN NOT NULL DEFAULT FALSE/);
+    assert.match(text, /chk_house_requests_alert_tags/);
+  }
+});

@@ -3795,14 +3795,92 @@ export const houseRequests = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     /** Client-supplied idempotency key; partial-unique when set (0026). */
     idempotencyKey: text("idempotency_key").notNull().default(""),
+    /** Explicit house-match consent; legacy/WhatsApp matcher leads default off. */
+    alertOptIn: boolean("alert_opt_in").notNull().default(false),
+    alertChannels: text("alert_channels").array().notNull().default(sql`'{}'::text[]`),
+    alertUnitTags: text("alert_unit_tags").array().notNull().default(sql`'{}'::text[]`),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     index("idx_house_requests_status").on(table.status, table.createdAt),
     index("idx_house_requests_phone").on(table.clientPhone),
     index("idx_house_requests_status_area_unit").on(table.status, table.area, table.unitType),
+    index("idx_house_requests_alerts").on(table.alertOptIn, table.status, table.createdAt),
   ]
 );
+
+/** Global consent and durable per-client rate limits; keyed by canonical phone HMAC. */
+export const houseAlertClients = pgTable("house_alert_clients", {
+  clientKey: text("client_key").primaryKey(),
+  phone: text("phone").notNull(),
+  status: text("status").notNull().default("active"),
+  channels: text("channels").array().notNull().default(sql`'{}'::text[]`),
+  lastSentAt: timestamp("last_sent_at", { withTimezone: true }),
+  sentDay: text("sent_day").notNull().default(""),
+  sentCount: integer("sent_count").notNull().default(0),
+  dispatchLeaseUntil: timestamp("dispatch_lease_until", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/** Bearer tokens are random; only SHA-256 hashes are persisted. Multiple links can coexist. */
+export const houseAlertTokens = pgTable("house_alert_tokens", {
+  tokenHash: text("token_hash").primaryKey(),
+  clientKey: text("client_key").notNull().references(() => houseAlertClients.clientKey, { onDelete: "cascade" }),
+  requestId: text("request_id").references(() => houseRequests.id, { onDelete: "set null" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [index("idx_house_alert_tokens_client").on(table.clientKey, table.expiresAt)]);
+
+/** One endpoint belongs to one client; a shared browser can explicitly transfer ownership. */
+export const houseAlertPushSubscriptions = pgTable("house_alert_push_subscriptions", {
+  endpointHash: text("endpoint_hash").primaryKey(),
+  clientKey: text("client_key").notNull().references(() => houseAlertClients.clientKey, { onDelete: "cascade" }),
+  endpoint: text("endpoint").notNull(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  disabledAt: timestamp("disabled_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [index("idx_house_alert_push_client").on(table.clientKey, table.disabledAt)]);
+
+/** Durable publication outbox; triggers capture transitions even for direct SQL writes. */
+export const houseAlertListingEvents = pgTable("house_alert_listing_events", {
+  id: text("id").primaryKey(),
+  listingId: text("listing_id").notNull().references(() => propertyListings.id, { onDelete: "cascade" }),
+  eventAt: timestamp("event_at", { withTimezone: true }).defaultNow().notNull(),
+  processedAt: timestamp("processed_at", { withTimezone: true }),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error").notNull().default(""),
+}, (table) => [
+  index("idx_house_alert_events_pending").on(table.processedAt, table.nextAttemptAt),
+  index("idx_house_alert_events_listing").on(table.listingId, table.eventAt),
+]);
+
+/** One delivery per client/listing for its lifetime; retries reuse the same row/idempotency key. */
+export const houseAlertDeliveries = pgTable("house_alert_deliveries", {
+  id: text("id").primaryKey(),
+  clientKey: text("client_key").notNull().references(() => houseAlertClients.clientKey, { onDelete: "cascade" }),
+  listingId: text("listing_id").notNull().references(() => propertyListings.id, { onDelete: "cascade" }),
+  requestId: text("request_id").references(() => houseRequests.id, { onDelete: "set null" }),
+  eventAt: timestamp("event_at", { withTimezone: true }).notNull(),
+  channels: text("channels").array().notNull().default(sql`'{}'::text[]`),
+  status: text("status").notNull().default("pending"),
+  attempts: integer("attempts").notNull().default(0),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+  lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  sentChannel: text("sent_channel").notNull().default(""),
+  providerId: text("provider_id").notNull().default(""),
+  lastError: text("last_error").notNull().default(""),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("uq_house_alert_delivery_client_listing").on(table.clientKey, table.listingId),
+  index("idx_house_alert_deliveries_pending").on(table.status, table.nextAttemptAt),
+  index("idx_house_alert_deliveries_client").on(table.clientKey, table.status),
+]);
 
 /** Scout pitch responses to open house requests. */
 export const houseRequestResponses = pgTable(
@@ -4070,6 +4148,11 @@ export type PropertyListingRow = typeof propertyListings.$inferSelect;
 export type ListingPhoneHistoryRow = typeof listingPhoneHistory.$inferSelect;
 export type MarketplaceAuditSettingsRow = typeof marketplaceAuditSettings.$inferSelect;
 export type HouseRequestRow = typeof houseRequests.$inferSelect;
+export type HouseAlertClientRow = typeof houseAlertClients.$inferSelect;
+export type HouseAlertTokenRow = typeof houseAlertTokens.$inferSelect;
+export type HouseAlertPushSubscriptionRow = typeof houseAlertPushSubscriptions.$inferSelect;
+export type HouseAlertListingEventRow = typeof houseAlertListingEvents.$inferSelect;
+export type HouseAlertDeliveryRow = typeof houseAlertDeliveries.$inferSelect;
 export type HouseRequestResponseRow = typeof houseRequestResponses.$inferSelect;
 export type HouseRequestClaimRow = typeof houseRequestClaims.$inferSelect;
 export type HouseRequestPhoneUnlockRow = typeof houseRequestPhoneUnlocks.$inferSelect;

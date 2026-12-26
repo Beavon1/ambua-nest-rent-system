@@ -1,0 +1,169 @@
+/**
+ * Helpers for the Client Requests Board.
+ *
+ * Pure functions safe to import from client components, API routes, scripts,
+ * and `tsx --test` suites.
+ */
+
+import { canonicalArea, isUnitType, type EldoretArea, type UnitType } from "@/lib/marketplace/constants";
+import { normalizeKenyanPhone } from "@/lib/phone";
+
+export const REQUEST_CODE_PREFIX = "REQ-ELD-";
+
+/** `REQ-ELD-001`, `REQ-ELD-042`, `REQ-ELD-1234` (never shorter than 3 digits). */
+export function formatRequestCode(sequence: number): string {
+  const n = Math.max(1, Math.floor(sequence));
+  return `${REQUEST_CODE_PREFIX}${String(n).padStart(3, "0")}`;
+}
+
+export function isRequestCode(value: unknown): value is string {
+  return typeof value === "string" && /^REQ-ELD-\d{3,6}$/.test(value);
+}
+
+/**
+ * Masks a phone number for the public/scout feed before unlock.
+ * Example: `254712345678` -> `254 712 ••• 678` or `0712 ••• 678`.
+ */
+export function maskPhoneForFeed(raw: string | null | undefined): string {
+  const normalized = normalizeKenyanPhone((raw ?? "").trim());
+  if (!normalized) {
+    const digits = (raw ?? "").replace(/[^\d]/g, "");
+    if (digits.length < 6) return "••••••";
+    return `${digits.slice(0, 3)}•••${digits.slice(-2)}`;
+  }
+  // 254712345678 -> 0712 ••• 678
+  const local = `0${normalized.slice(3)}`;
+  return `${local.slice(0, 4)} ••• ${local.slice(-3)}`;
+}
+
+export interface RawHouseRequestInput {
+  clientName?: unknown;
+  requesterName?: unknown;
+  clientPhone?: unknown;
+  requesterPhone?: unknown;
+  phone?: unknown;
+  unitType?: unknown;
+  area?: unknown;
+  preferredAreas?: unknown;
+  maxBudgetKes?: unknown;
+  budgetMaxKes?: unknown;
+  notes?: unknown;
+  source?: unknown;
+  listingCode?: unknown;
+}
+
+export interface NormalizedHouseRequestInput {
+  clientName: string;
+  requesterPhone: string;
+  unitType: UnitType;
+  area: EldoretArea;
+  preferredAreas: EldoretArea[];
+  budgetMaxKes: number;
+  notes: string;
+  source: string;
+  listingCode: string;
+}
+
+export type NormalizeHouseRequestResult =
+  | { ok: true; data: NormalizedHouseRequestInput }
+  | { ok: false; error: string };
+
+function asTrimmedString(value: unknown, maxLen: number): string {
+  return typeof value === "string" ? value.trim().slice(0, maxLen) : "";
+}
+
+function asBudgetKes(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.round(value));
+  if (typeof value === "string") {
+    const cleaned = value.replace(/[^\d]/g, "");
+    const n = Number(cleaned);
+    if (Number.isFinite(n)) return Math.max(0, Math.round(n));
+  }
+  return 0;
+}
+
+/**
+ * Validates and normalizes a tenant house request payload.
+ * Rejects single rooms (via `isUnitType()`), unknown estates, and invalid
+ * Kenyan phone numbers.
+ */
+export function normalizeHouseRequestInput(
+  input: RawHouseRequestInput
+): NormalizeHouseRequestResult {
+  const clientName =
+    asTrimmedString(input.clientName, 80) || asTrimmedString(input.requesterName, 80);
+
+  const rawPhone =
+    asTrimmedString(input.requesterPhone, 40) ||
+    asTrimmedString(input.clientPhone, 40) ||
+    asTrimmedString(input.phone, 40);
+  const requesterPhone = normalizeKenyanPhone(rawPhone);
+  if (!requesterPhone) {
+    return {
+      ok: false,
+      error: "Please enter a valid Kenyan phone number (07XX or 01XX).",
+    };
+  }
+
+  const rawUnitType = asTrimmedString(input.unitType, 40).toLowerCase();
+  if (!isUnitType(rawUnitType)) {
+    return {
+      ok: false,
+      error:
+        "Please select a valid unit type (bedsitter, 1-bedroom, 2-bedroom, 3-bedroom+, or commercial shop). Single rooms are not supported.",
+    };
+  }
+
+  const preferredRaw: string[] = [];
+  if (typeof input.area === "string" && input.area.trim()) {
+    preferredRaw.push(input.area.trim());
+  }
+  if (Array.isArray(input.preferredAreas)) {
+    for (const item of input.preferredAreas) {
+      if (typeof item === "string" && item.trim()) preferredRaw.push(item.trim());
+    }
+  }
+
+  const canonicalAreas: EldoretArea[] = [];
+  for (const candidate of preferredRaw) {
+    const area = canonicalArea(candidate);
+    if (area && !canonicalAreas.includes(area)) {
+      canonicalAreas.push(area);
+    }
+  }
+  if (canonicalAreas.length === 0) {
+    return {
+      ok: false,
+      error: "Please select a valid Eldoret estate/area.",
+    };
+  }
+
+  const budgetMaxKes =
+    asBudgetKes(input.budgetMaxKes) || asBudgetKes(input.maxBudgetKes);
+  if (budgetMaxKes <= 0) {
+    return {
+      ok: false,
+      error: "Please provide a valid maximum monthly budget in KES.",
+    };
+  }
+
+  const notes = asTrimmedString(input.notes, 600);
+  const rawSource = asTrimmedString(input.source, 40).toLowerCase();
+  const source = rawSource || "web";
+  const listingCode = asTrimmedString(input.listingCode, 30);
+
+  return {
+    ok: true,
+    data: {
+      clientName,
+      requesterPhone,
+      unitType: rawUnitType,
+      area: canonicalAreas[0],
+      preferredAreas: canonicalAreas,
+      budgetMaxKes,
+      notes,
+      source,
+      listingCode,
+    },
+  };
+}

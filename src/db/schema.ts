@@ -3747,11 +3747,15 @@ export const houseRequests = pgTable(
   "house_requests",
   {
     id: text("id").primaryKey(),
+    requestCode: text("request_code").notNull().default(""),
     clientName: text("client_name").notNull().default(""),
     clientPhone: text("client_phone").notNull(),
+    requesterPhone: text("requester_phone").notNull().default(""),
     unitType: text("unit_type").notNull().default(""),
+    area: text("area").notNull().default(""),
     preferredAreas: text("preferred_areas").array().notNull().default(sql`'{}'::text[]`),
     maxBudgetKes: integer("max_budget_kes").notNull().default(0),
+    budgetMaxKes: integer("budget_max_kes").notNull().default(0),
     notes: text("notes").notNull().default(""),
     /** `web` | `whatsapp` | `availability_check` */
     source: text("source").notNull().default("web"),
@@ -3763,6 +3767,129 @@ export const houseRequests = pgTable(
   (table) => [
     index("idx_house_requests_status").on(table.status, table.createdAt),
     index("idx_house_requests_phone").on(table.clientPhone),
+    index("idx_house_requests_status_area_unit").on(table.status, table.area, table.unitType),
+  ]
+);
+
+/** Scout pitch responses to open house requests. */
+export const houseRequestResponses = pgTable(
+  "house_request_responses",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id")
+      .notNull()
+      .references(() => houseRequests.id, { onDelete: "cascade" }),
+    scoutId: text("scout_id")
+      .notNull()
+      .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+    pitchNote: text("pitch_note").notNull().default(""),
+    listingCode: text("listing_code").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_house_request_responses_request").on(table.requestId, table.createdAt),
+    index("idx_house_request_responses_scout").on(table.scoutId, table.createdAt),
+  ]
+);
+
+/** 24h scouting claims (max 2 active claims per request). */
+export const houseRequestClaims = pgTable(
+  "house_request_claims",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id")
+      .notNull()
+      .references(() => houseRequests.id, { onDelete: "cascade" }),
+    scoutId: text("scout_id")
+      .notNull()
+      .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    /** `active` | `expired` | `released` | `fulfilled` */
+    status: text("status").notNull().default("active"),
+  },
+  (table) => [
+    index("idx_house_request_claims_lookup").on(table.requestId, table.scoutId, table.expiresAt),
+    index("idx_house_request_claims_active").on(table.requestId, table.status, table.expiresAt),
+  ]
+);
+
+/** Audit log of every requester phone unlock. */
+export const houseRequestPhoneUnlocks = pgTable(
+  "house_request_phone_unlocks",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id")
+      .notNull()
+      .references(() => houseRequests.id, { onDelete: "cascade" }),
+    scoutId: text("scout_id")
+      .notNull()
+      .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+    /** `matching_listing` | `scouting_claim` | `admin` */
+    method: text("method").notNull(),
+    listingCode: text("listing_code").notNull().default(""),
+    unlockedAt: timestamp("unlocked_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_house_request_phone_unlocks_scout_time").on(table.scoutId, table.unlockedAt),
+    index("idx_house_request_phone_unlocks_request").on(table.requestId, table.unlockedAt),
+  ]
+);
+
+/** Per-scout lead penalties (strikes & temporary unlock suspensions). */
+export const scoutLeadPenalties = pgTable("scout_lead_penalties", {
+  id: text("id").primaryKey(),
+  scoutId: text("scout_id")
+    .notNull()
+    .unique()
+    .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+  strikeCount: integer("strike_count").notNull().default(0),
+  unlocksSuspendedUntil: timestamp("unlocks_suspended_until", { withTimezone: true }),
+  lastReason: text("last_reason").notNull().default(""),
+  updatedBy: text("updated_by").notNull().default(""),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/** Connected TikTok accounts for live-only automated cross-posting. */
+export const scoutTiktokAccounts = pgTable("scout_tiktok_accounts", {
+  id: text("id").primaryKey(),
+  scoutId: text("scout_id")
+    .notNull()
+    .unique()
+    .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+  tiktokOpenId: text("tiktok_open_id").notNull().default(""),
+  tiktokHandle: text("tiktok_handle").notNull().default(""),
+  accessTokenEncrypted: text("access_token_encrypted").notNull().default(""),
+  refreshTokenEncrypted: text("refresh_token_encrypted").notNull().default(""),
+  autoCrossPost: boolean("auto_cross_post").notNull().default(false),
+  connectedAt: timestamp("connected_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/** TikTok direct video publish tracking (polled by /api/cron/tiktok-status). */
+export const listingTiktokPublishes = pgTable(
+  "listing_tiktok_publishes",
+  {
+    id: text("id").primaryKey(),
+    listingId: text("listing_id")
+      .notNull()
+      .references(() => propertyListings.id, { onDelete: "cascade" }),
+    scoutId: text("scout_id")
+      .notNull()
+      .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+    publishId: text("publish_id").notNull().default(""),
+    /** `pending` | `processing` | `published` | `failed` */
+    status: text("status").notNull().default("pending"),
+    tiktokVideoId: text("tiktok_video_id").notNull().default(""),
+    tiktokVideoUrl: text("tiktok_video_url").notNull().default(""),
+    errorMessage: text("error_message").notNull().default(""),
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_listing_tiktok_publishes_status").on(table.status, table.updatedAt),
+    index("idx_listing_tiktok_publishes_listing").on(table.listingId, table.createdAt),
   ]
 );
 
@@ -3790,4 +3917,10 @@ export type PropertyListingRow = typeof propertyListings.$inferSelect;
 export type ListingPhoneHistoryRow = typeof listingPhoneHistory.$inferSelect;
 export type MarketplaceAuditSettingsRow = typeof marketplaceAuditSettings.$inferSelect;
 export type HouseRequestRow = typeof houseRequests.$inferSelect;
+export type HouseRequestResponseRow = typeof houseRequestResponses.$inferSelect;
+export type HouseRequestClaimRow = typeof houseRequestClaims.$inferSelect;
+export type HouseRequestPhoneUnlockRow = typeof houseRequestPhoneUnlocks.$inferSelect;
+export type ScoutLeadPenaltyRow = typeof scoutLeadPenalties.$inferSelect;
+export type ScoutTiktokAccountRow = typeof scoutTiktokAccounts.$inferSelect;
+export type ListingTiktokPublishRow = typeof listingTiktokPublishes.$inferSelect;
 export type WhatsappInboundLogRow = typeof whatsappInboundLog.$inferSelect;

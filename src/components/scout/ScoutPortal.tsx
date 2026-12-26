@@ -24,11 +24,12 @@ import {
   type CaptionAutoFillPatch,
 } from "@/lib/marketplace/caption-parser";
 import { TikTokAutoFillBanner, TikTokAutoFillButton, useTikTokAutoFill } from "@/components/marketplace/TikTokAutoFill";
+import { ClientRequestsTab } from "@/components/marketplace/ClientRequestsTab";
 import type { PropertyListingRow } from "@/db/schema";
 import type { MarketplaceAgentDto } from "@/lib/marketplace/dto";
 
 export type ScoutAgent = MarketplaceAgentDto;
-type Tab = "profile" | "units" | "post";
+type Tab = "profile" | "units" | "post" | "requests";
 
 interface ProfileResponse { agent: ScoutAgent; stats: { total: number; live: number; pending: number; flagged: number; blocked: number }; areas: string[] }
 interface ListingsResponse { listings: PropertyListingRow[] }
@@ -166,9 +167,11 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
       <nav className="flex gap-2 overflow-x-auto" aria-label="Scout Portal sections">
         <TabButton active={tab === "profile"} onClick={() => setTab("profile")}>Profile &amp; TikTok Handle</TabButton>
         <TabButton active={tab === "units"} onClick={() => { setTab("units"); setEditing(null); }}>My Units ({listings.length})</TabButton>
+        <TabButton active={tab === "requests"} onClick={() => { setTab("requests"); setEditing(null); }}>Client Requests</TabButton>
         <TabButton active={tab === "post"} onClick={() => { setTab("post"); setEditing(null); }} disabled={agent.verificationStatus === "suspended"}>Post Unit</TabButton>
       </nav>
 
+      {tab === "requests" ? <ClientRequestsTab /> : null}
       {tab === "profile" ? <ProfilePanel agent={agent} onSaved={async (updated) => { setAgent(updated); setNotice(updated.verificationStatus === "verified" ? "Profile saved." : "Profile saved. Re-verification may be required."); await refresh(); }} /> : null}
       {tab === "post" && agent.verificationStatus !== "suspended" ? <UnitForm agent={agent} onSave={(payload) => saveUnit(null, payload)} busy={busy} submitLabel="Submit unit for audit" sharedTikTokUrl={sharedPayload?.tiktokUrl ?? ""} sharedText={sharedPayload?.sharedText ?? ""} /> : null}
       {tab === "units" ? (

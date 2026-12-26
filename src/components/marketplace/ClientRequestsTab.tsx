@@ -17,7 +17,7 @@ import {
   UNIT_TYPE_LABELS,
   type UnitType,
 } from "@/lib/marketplace/constants";
-import { UNIT_CATEGORIES, UNIT_CATEGORY_LABELS } from "@/lib/marketplace/unit-categories";
+import { FEED_FILTER_CATEGORIES, UNIT_CATEGORY_LABELS } from "@/lib/marketplace/unit-categories";
 
 export interface ClientRequestItem {
   id: string;
@@ -73,7 +73,10 @@ export function ClientRequestsTab() {
   // the spinner on first mount and on filter changes without calling setState
   // synchronously inside an effect.
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  const filterKey = `${areaFilter}|${unitTypeFilter}`;
+  // Bumping the nonce forces a refetch with unchanged filters (Retry button
+  // on the API-error banner) without deriving loading from a stored flag.
+  const [retryNonce, setRetryNonce] = useState(0);
+  const filterKey = `${areaFilter}|${unitTypeFilter}|${retryNonce}`;
   const loading = loadedKey !== filterKey;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -85,7 +88,7 @@ export function ClientRequestsTab() {
   // Reloads the board from event handlers (unlock / claim). setState runs only
   // after the await settles, which is allowed outside effects.
   const reload = useCallback(async () => {
-    const key = `${areaFilter}|${unitTypeFilter}`;
+    const key = `${areaFilter}|${unitTypeFilter}|${retryNonce}`;
     try {
       const reqs = await fetchOpenRequests(areaFilter, unitTypeFilter);
       setRequests(reqs);
@@ -95,7 +98,7 @@ export function ClientRequestsTab() {
     } finally {
       setLoadedKey(key);
     }
-  }, [areaFilter, unitTypeFilter]);
+  }, [areaFilter, unitTypeFilter, retryNonce]);
 
   // Initial load + reload on filter change. Calls the pure fetch helper
   // directly; setState happens only inside the async callbacks, guarded by
@@ -234,7 +237,7 @@ export function ClientRequestsTab() {
               aria-label="Filter by unit type"
             >
               <option value="">All Unit Types</option>
-              {UNIT_CATEGORIES.map((type) => (
+              {FEED_FILTER_CATEGORIES.map((type) => (
                 <option key={type} value={type}>
                   {UNIT_CATEGORY_LABELS[type]}
                 </option>
@@ -245,8 +248,20 @@ export function ClientRequestsTab() {
       </div>
 
       {error ? (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-          {error}
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+        >
+          <span>
+            <strong>Could not load client requests.</strong> {error}
+          </span>
+          <button
+            type="button"
+            onClick={() => setRetryNonce((n) => n + 1)}
+            className={`${quietButton} shrink-0 px-3 py-1.5 text-xs`}
+          >
+            Retry
+          </button>
         </div>
       ) : null}
 
@@ -259,6 +274,13 @@ export function ClientRequestsTab() {
       {loading ? (
         <div className={`${card} p-8 text-center text-sm text-slate-500`}>
           Loading open tenant requests…
+        </div>
+      ) : requests.length === 0 && error ? (
+        // An API failure is NOT an empty board: the banner above carries the
+        // Retry action; never render the "no requests" copy for an error.
+        <div className={`${card} p-8 text-center text-sm text-slate-500`}>
+          Nothing is loaded yet — tap <strong>Retry</strong> above. If the problem
+          persists, sign out and sign back in as a verified scout.
         </div>
       ) : requests.length === 0 ? (
         <div className={`${card} p-8 text-center text-sm text-slate-500`}>

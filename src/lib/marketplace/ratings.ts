@@ -105,6 +105,8 @@ export interface SubmitRatingResult {
   ok: boolean;
   /** True when persisted to the backend; false when only localStorage. */
   persisted: boolean;
+  /** True when the backend rejected this as a duplicate (409) — not re-added locally. */
+  duplicate?: boolean;
   summary: RatingSummary;
   error?: string;
 }
@@ -145,7 +147,14 @@ export async function submitRating(input: SubmitRatingInput): Promise<SubmitRati
       reviews?: RatingItem[];
     };
     if (!response.ok) {
-      // Backend rejected (e.g. duplicate) — fall back to local only.
+      if (response.status === 409) {
+        // Duplicate guard tripped server-side: keep the existing summary,
+        // mark this device as rated, and do NOT add a second local review.
+        markAsRated(itemId, phoneHash);
+        const fresh = await fetchRatingSummary(itemId, itemType, apiBase);
+        return { ok: false, persisted: false, duplicate: true, summary: fresh, error: data.error || "You have already rated this item." };
+      }
+      // Other backend rejections (validation etc.) — fall back to local only.
       const local = mergeLocalRating(itemId, { rating, comment, reviewerName, createdAt: new Date().toISOString() });
       return { ok: true, persisted: false, summary: local, error: data.error };
     }

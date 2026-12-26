@@ -5,7 +5,7 @@ import { withDatabaseReady } from "@/db/bootstrap";
 import { isListingCode, PORTAL_SITE_URL, PUBLIC_SITE_URL, UNIT_TYPE_LABELS, type UnitType } from "@/lib/marketplace/constants";
 import { normalizeAgentKey } from "@/lib/marketplace/filters";
 import { formatViewingFeeNotice } from "@/lib/marketplace/listing-copy";
-import { getPublicAgentSummary, getPublicListingByCode } from "@/lib/marketplace/server";
+import { getPublicAgentSummary, getPublicListingByRef } from "@/lib/marketplace/server";
 
 export const dynamic = "force-dynamic";
 
@@ -65,19 +65,22 @@ function deepLinkMetadata(input: { title: string; description: string; image: st
 }
 
 /**
- * Open Graph tags for shared deep links — `/houses?code=ANR-ELD-001` and
- * `/houses?agent=ambuanestrealty`. Crawlers (WhatsApp, TikTok, Facebook) do not
- * run JavaScript, so these are rendered on the server. Anything unknown, taken
- * off the feed, or unverified falls back to the generic houses metadata.
+ * Open Graph tags for shared deep links — `/houses?listing=ANR-ELD-001`
+ * (canonical share URL), `/houses?code=ANR-ELD-001` (legacy alias) and
+ * `/houses?agent=ambuanestrealty`. Crawlers (WhatsApp, TikTok, Facebook) do
+ * not run JavaScript, so these are rendered on the server. Anything unknown,
+ * taken off the feed, or unverified falls back to the generic houses metadata.
  */
 export async function generateMetadata({ searchParams }: { searchParams: Promise<SearchParams> }): Promise<Metadata> {
   const params = await searchParams;
   const code = pickParam(params, "code").trim().toUpperCase();
+  const listingRef = pickParam(params, "listing").trim();
   const agentKey = normalizeAgentKey(pickParam(params, "agent"));
 
   try {
-    if (isListingCode(code)) {
-      const listing = await withDatabaseReady(() => getPublicListingByCode(code));
+    const ref = isListingCode(code) ? code : listingRef;
+    if (ref) {
+      const listing = await withDatabaseReady(() => getPublicListingByRef(ref));
       if (listing) {
         const unit = UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType;
         const agentName = listing.agent.agencyName || listing.agent.name;
@@ -86,7 +89,7 @@ export async function generateMetadata({ searchParams }: { searchParams: Promise
         const feeText = formatViewingFeeNotice(listing.viewingFeeKes);
         const description = `${status}. ${listing.title} by ${agentName}, a verified Eldoret agent. Watch the walkthrough, then call or WhatsApp the agent. ${feeText}.`;
         const image = listing.thumbnailUrl.startsWith("https://") ? listing.thumbnailUrl : DEFAULT_OG_IMAGE;
-        return deepLinkMetadata({ title, description, image, query: new URLSearchParams({ code: listing.listingCode }) });
+        return deepLinkMetadata({ title, description, image, query: new URLSearchParams({ listing: listing.listingCode }) });
       }
     }
 
@@ -122,9 +125,11 @@ export default async function HousesPage({ searchParams }: { searchParams: Promi
     <HouseFeed
       initialFilters={{
         type: pick("type"),
+        category: pick("category"),
         area: pick("area"),
         maxRent: pick("max_rent"),
         code: pick("code"),
+        listing: pick("listing"),
         agent: pick("agent"),
       }}
     />

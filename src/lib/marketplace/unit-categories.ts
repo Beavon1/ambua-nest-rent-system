@@ -61,6 +61,29 @@ export function isUnitCategory(value: unknown): value is UnitCategory {
   return typeof value === "string" && (UNIT_CATEGORIES as readonly string[]).includes(value.trim().toUpperCase());
 }
 
+/**
+ * Explicit single-room spellings. A "single room" / "single-room" is NOT a
+ * bedsitter and NOT a "single bedroom" (1BR): it is deliberately unsupported
+ * everywhere (feed chips, request forms, filters) and must normalise to ""
+ * so callers reject it instead of silently bucketing it as a bedsitter.
+ */
+const SINGLE_ROOM_COMPACT: ReadonlySet<string> = new Set([
+  "singleroom",
+  "singlerooms",
+  "singlebedsitterroom",
+  "oneroom",
+  "1room",
+  "room",
+  "rooms",
+  "bedsitterroom",
+]);
+
+export function isSingleRoomUnitInput(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  const compact = raw.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  return SINGLE_ROOM_COMPACT.has(compact);
+}
+
 const CATEGORY_ALIASES: Record<string, UnitCategory> = {
   bedsitter: "BEDSITTER",
   bedsiter: "BEDSITTER",
@@ -73,6 +96,7 @@ const CATEGORY_ALIASES: Record<string, UnitCategory> = {
   "1bedrooms": "1BR",
   "1b": "1BR",
   onebedroom: "1BR",
+  singlebedroom: "1BR",
   "2br": "2BR",
   "2bed": "2BR",
   "2bedroom": "2BR",
@@ -124,6 +148,7 @@ export function normalizeUnitCategory(raw: unknown): UnitCategory | "" {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (!trimmed) return "";
+  if (isSingleRoomUnitInput(trimmed)) return "";
   const upper = trimmed.toUpperCase().replace(/[\s-]+/g, "_");
   if ((UNIT_CATEGORIES as readonly string[]).includes(upper)) return upper as UnitCategory;
   const compact = trimmed.toLowerCase().replace(/[^a-z0-9+]/g, "");
@@ -186,4 +211,92 @@ export function unitCategoryLabel(
 ): string {
   const canonical = normalizeUnitCategory(category ?? "") || categoryFromStorageUnitType(legacyUnitType ?? "");
   return canonical ? UNIT_CATEGORY_LABELS[canonical] : "";
+}
+
+// ---------------------------------------------------------------------------
+// Multi-tag derivation (a listing can be both a bedroom tier AND a compound)
+// ---------------------------------------------------------------------------
+
+const BEDROOM_WORDS: Record<string, number> = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+};
+
+const TAG_ORDER: UnitCategory[] = [
+  "BEDSITTER",
+  "STUDIO",
+  "1BR",
+  "2BR",
+  "3BR",
+  "4BR",
+  "5BR",
+  "OWN_COMPOUND",
+  "SHOP",
+  "OTHER",
+];
+
+/**
+ * Derives EVERY feed category a listing belongs to, so a multi-feature
+ * listing matches each relevant chip:
+ *
+ *   "3-Bedroom Own Compound at Marura" (ANR-ELD-004) → ["3BR", "OWN_COMPOUND"]
+ *
+ * Sources, in order: the explicit `unitCategory`, an explicit `tags` /
+ * `unitCategories` array when supplied, keywords in title/description
+ * (bedroom count, own compound, shop, bedsitter, studio), and finally the
+ * legacy storage bucket. Single rooms never appear. The primary stored
+ * category is always included first-class; keyword-derived tags are added
+ * (never substituted), and a legacy `3br_plus` bucket only contributes 3BR
+ * unless the copy actually states 4/5 bedrooms.
+ */
+export function deriveListingTags(input: {
+  title?: string | null;
+  description?: string | null;
+  unitType?: string | null;
+  unitCategory?: string | null;
+  tags?: readonly string[] | null;
+  unitCategories?: readonly string[] | null;
+}): UnitCategory[] {
+  const found = new Set<UnitCategory>();
+  const add = (cat: UnitCategory | "") => {
+    if (cat) found.add(cat);
+  };
+
+  add(normalizeUnitCategory(input.unitCategory ?? ""));
+  for (const raw of [...(input.tags ?? []), ...(input.unitCategories ?? [])]) {
+    add(normalizeUnitCategory(raw));
+  }
+
+  const text = `${input.title ?? ""} ${input.description ?? ""}`.toLowerCase();
+  if (text) {
+    // Bedroom count: "3 bedroom", "3-bedroom", "3br", "three bedroom".
+    const numeric = /\b([1-5])\s*[- ]?(?:bedrooms?|br|bed)\b/.exec(text);
+    const word = /\b(one|two|three|four|five)\s+bedrooms?\b/.exec(text);
+    const count = numeric ? Number(numeric[1]) : word ? BEDROOM_WORDS[word[1]] : 0;
+    if (count >= 1 && count <= 5) add(`${count}BR` as UnitCategory);
+    if (/\b(own compound|compound|bungalow|standalone|own yard)\b/.test(text)) add("OWN_COMPOUND");
+    if (/\b(bedsitter|bedsiter)\b/.test(text)) add("BEDSITTER");
+    if (/\bstudio\b/.test(text)) add("STUDIO");
+    if (/\b(commercial shop|shop|stall|duka|kiosk|business space)\b/.test(text)) add("SHOP");
+  }
+
+  // Legacy storage fallback only when nothing more specific was found, so a
+  // stored 3br_plus never invents 4BR/5BR/Own Compound tags on its own.
+  if (found.size === 0) add(categoryFromStorageUnitType(input.unitType ?? ""));
+
+  return TAG_ORDER.filter((cat) => found.has(cat));
+}
+
+/** True when a listing (in any of its tag forms) belongs to `category`. */
+export function listingMatchesCategory(
+  input: Parameters<typeof deriveListingTags>[0],
+  category: UnitCategory | ""
+): boolean {
+  if (!category) return true;
+  const supplied = input.tags ?? input.unitCategories;
+  if (supplied && supplied.some((t) => normalizeUnitCategory(t) === category)) return true;
+  return deriveListingTags(input).includes(category);
 }

@@ -31,9 +31,80 @@ Then:
 3. Nothing else is required — CORS for `https://www.ambuanestrealty.co.ke` is
    already allowed by the portal (`src/middleware.ts` + `src/lib/marketplace/cors.ts`).
 
-Deep links understood by the page: `?code=ANR-ELD-001`, `?type=1br`,
-`?area=Langas,Kapsoya`, `?max_rent=12000`, `#request` (opens the House Request
-form) — the same URLs the WhatsApp auto-matcher sends.
+Deep links understood by the page: `?listing=ANR-ELD-001` (canonical share
+URL, also accepts the internal listing id), `?code=ANR-ELD-001` (legacy
+alias), `?type=1br` / `?category=3BR`, `?area=Langas,Kapsoya`,
+`?max_rent=12000`, `#request` (opens the House Request form) — the same URLs
+the WhatsApp auto-matcher sends. A deep-linked taken/reserved unit shows its
+status with “Show similar units” + “Post a House Request” actions; a
+taken/archived ref with no live card shows the same notice as the empty
+state instead of a blank feed.
+
+## Data schemas (feed + partners)
+
+Public listing (`GET /api/public/listings`, also typed as `PublicListing`):
+
+```jsonc
+{
+  "id": "string (internal)", "listingCode": "ANR-ELD-001",
+  "title": "string", "description": "string",
+  "unitType": "bedsitter|1br|2br|3br_plus|commercial_shop (legacy bucket)",
+  "unitCategory": "BEDSITTER|STUDIO|1BR|2BR|3BR|4BR|5BR|OWN_COMPOUND|SHOP|OTHER (primary)",
+  "listingTags": ["3BR", "OWN_COMPOUND"],   // every chip this listing matches
+  "eldoretArea": "Marura", "landmark": "near …",
+  "monthlyRentKes": 45000, "depositKes": 45000,
+  "viewingFeeKes": 2500,                    // null = "Viewing fee charges apply" (no figure)
+  "videoUrl": "…", "tiktokVideoUrl": "…|null", "tiktokEmbedUrl": "…|null",
+  "thumbnailUrl": "…", "photoUrls": [], "amenities": [],
+  "availabilityStatus": "available|reserved|taken",
+  "managedBy": "AGENT|LANDLORD", "freshness": {}, "lastVerifiedAt": "ISO",
+  "agent": { "id": "…", "name": "…", "agencyName": "…", "phone": "254…",
+             "whatsappPhone": "254…", "tiktokHandle": "…|null", "verified": true }
+}
+```
+
+`listingTags` is derived server-side (`deriveListingTags` in
+`src/lib/marketplace/unit-categories.ts`) from the stored category plus
+title/description keywords, so “3-Bedroom Own Compound at Marura”
+(`ANR-ELD-004`) matches both the **3 Bedroom** and **Own Compound** chips.
+Feed chips are exactly: All, Bedsitter, 1 Bedroom, 2 Bedroom, 3 Bedroom,
+4 Bedroom, 5 Bedroom, Own Compound, Commercial Shop — single rooms are
+deliberately absent everywhere.
+
+Move-In partner (`GET /api/move-in-services`, admin CRUD + JSON import):
+
+```jsonc
+{
+  "id": "movein-eld-cleaning-verified",
+  "name": "Eldoret Deep Clean Services",
+  "category": "MOVERS|CLEANING|GAS_WATER|PEST_CONTROL|WIFI_CCTV",
+  "phone": "254700000000",                 // canonical; "" until the partner claims it
+  "areaCoverage": "Langas, Pioneer, Kapsoya, Elgon View, Town/CBD, Racecourse",
+  "pricingNote": "Deep-clean package from KES 3,500 (bedsitter) · …",
+  "verified": true, "active": true         // only active+verified are public
+}
+```
+
+Partner cards always carry “Direct contact · no commission · no referral
+fee” and the directory states partner contacts are separate from the
+Ambua Nest desk line (0722 712 935) and M-Pesa Till 9597373
+(Beavon Atambo).
+
+## GitHub Pages build / cache verification
+
+```bash
+npm run verify:github-pages   # bundle surface + patch blob + SW cache versions
+npm run test:houses-update    # tags, share text, ?listing=, scout edge scope
+npm run test:scout            # incl. patch byte-identity vs this bundle
+```
+
+`www-site/sw.js` is versioned (`anr-www-v2`): bump the `CACHE` suffix
+whenever `houses/index.html` changes so returning visitors bust the old
+app shell. The patch (`ambuanestrealty-site.patch`, base blob `9933364`)
+must be regenerated against that base whenever the bundle changes —
+`verify:github-pages` fails if its post-image blob no longer matches
+`houses/index.html`. Apply to the site repo with `git am` as below; the
+resulting `houses/index.html` is byte-identical to the bundle here.
 
 The portal serves an identical React version at
 `https://portal.ambuanestrealty.co.ke/houses` (`src/app/houses`).

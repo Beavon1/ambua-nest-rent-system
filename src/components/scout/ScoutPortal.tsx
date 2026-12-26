@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { BadgeCheck, Clock3, Edit3, LogOut, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { BadgeCheck, Clock3, Copy, Edit3, LogOut, MessageCircle, Plus, Share2, ShieldAlert, Trash2 } from "lucide-react";
 import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
 import { ELDORET_AREAS, UNIT_TYPE_LABELS, UNIT_TYPES } from "@/lib/marketplace/constants";
 import {
@@ -18,6 +18,14 @@ import {
   VIEWING_FEE_PLACEHOLDER,
 } from "@/lib/marketplace/listing-copy";
 import { extractApproximateLandmark, formatListingLocation } from "@/lib/marketplace/location";
+import {
+  buildListingShareUrl,
+  buildStatusCopyText,
+  buildWhatsAppChatUrl,
+  shareListingNative,
+  STATUS_COPY_TOAST,
+  type ShareableListing,
+} from "@/lib/marketplace/share";
 import {
   CAPTION_MISSING_RENT_LABEL,
   parseTikTokShareParams,
@@ -51,12 +59,14 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
   const [editing, setEditing] = useState<PropertyListingRow | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [toast, setToast] = useState("");
+  const [justPosted, setJustPosted] = useState<PropertyListingRow | null>(null);
   const [busy, setBusy] = useState(false);
   // Web Share Target payload ("Share from TikTok" → Ambua Nest Realty).
   const [sharedPayload, setSharedPayload] = useState<{ tiktokUrl: string; sharedText: string } | null>(null);
   const sharedCapturedRef = useRef(false);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<PropertyListingRow[]> => {
     try {
       const [profile, mine] = await Promise.all([
         api<ProfileResponse>("/api/scout/profile"),
@@ -66,8 +76,10 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
       setStats(profile.stats);
       setListings(mine.listings);
       setError("");
+      return mine.listings;
     } catch (err) {
       setError(errorText(err));
+      return [];
     }
   }, []);
 
@@ -103,7 +115,19 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
       setNotice(result.message || (id ? "Listing updated and re-audited." : "Unit submitted for Anti-Scam Audit."));
       setEditing(null);
       setTab("units");
-      await refresh();
+      const fresh = await refresh();
+      // After Post Unit, surface the share panel for the new listing: the
+      // create route's returned row, or the freshest row in My Units.
+      if (!id) {
+        const created =
+          result.listing ??
+          fresh.find((row) => row.listingCode && (payload as { title?: string }).title === row.title) ??
+          fresh[0] ??
+          null;
+        setJustPosted(created);
+      } else {
+        setJustPosted(null);
+      }
     } catch (err) {
       setError(errorText(err));
       throw err;
@@ -138,6 +162,11 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
     }
   };
 
+  const notifyShare = useCallback((message: string) => {
+    setToast(message);
+    window.setTimeout(() => setToast(""), 6000);
+  }, []);
+
   const logout = async () => {
     await api("/api/auth/session", { method: "DELETE" }).catch(() => undefined);
     window.location.href = "/scout";
@@ -166,6 +195,7 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
       ) : null}
       {error ? <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-700">{error}</p> : null}
       {notice ? <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{notice}</p> : null}
+      {toast ? <p role="status" className="rounded-xl bg-slate-900 p-3 text-sm font-semibold text-white">{toast}</p> : null}
 
       <nav className="flex gap-2 overflow-x-auto" aria-label="Scout Portal sections">
         <TabButton active={tab === "profile"} onClick={() => setTab("profile")}>Profile &amp; TikTok Handle</TabButton>
@@ -181,6 +211,7 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-extrabold text-slate-900">My Units</h2><button type="button" className={quietButton} onClick={() => { setEditing(null); setTab("post"); }}><Plus className="h-4 w-4" /> Post another unit</button></div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Stat label="Total" value={stats.total} /><Stat label="Live" value={stats.live} /><Stat label="In review" value={stats.pending + stats.flagged} /><Stat label="Blocked" value={stats.blocked} /></div>
+          {justPosted ? <ListingSharePanel listing={justPosted} agent={agent} onNotify={notifyShare} onDismiss={() => setJustPosted(null)} /> : null}
           {editing ? <UnitForm key={editing.id} agent={agent} initial={editing} onSave={(payload) => saveUnit(editing.id, payload)} busy={busy} submitLabel="Save & re-audit" onCancel={() => setEditing(null)} /> : null}
           <div className="space-y-3">
             {listings.map((listing) => (
@@ -192,6 +223,7 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
                 <p className="text-xs text-slate-500">Risk {listing.riskScore}/100 · audited {dateText(listing.auditedAt)} · {listing.availabilityStatus}</p>
                 {Array.isArray(listing.auditFlags) && listing.auditFlags.length ? <ul className="space-y-1 text-xs text-amber-800">{listing.auditFlags.map((flag, index) => <li key={index}>• {typeof flag === "object" && flag && "message" in flag ? String(flag.message) : String(flag)}</li>)}</ul> : null}
                 {listing.moderationNote ? <p className="text-xs italic text-rose-700">{listing.moderationNote}</p> : null}
+                <ListingShareActions listing={listing} agent={agent} onNotify={notifyShare} />
                 <div className="flex flex-wrap gap-2">
                   <button type="button" disabled={busy} onClick={() => setEditing(listing)} className={quietButton}><Edit3 className="h-4 w-4" /> Edit</button>
                   {listing.availabilityStatus === "taken" ? <button type="button" disabled={busy} onClick={() => void unitAction(listing, "mark_available")} className={quietButton}>Mark available</button> : <button type="button" disabled={busy} onClick={() => void unitAction(listing, "mark_taken")} className={quietButton}>Mark taken</button>}
@@ -205,6 +237,90 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
         </section>
       ) : null}
     </div>
+  );
+}
+
+function shareableFromListing(listing: PropertyListingRow, agent: ScoutAgent): ShareableListing {
+  return {
+    listingRef: listing.listingCode || listing.id,
+    title: listing.title,
+    eldoretArea: listing.eldoretArea,
+    monthlyRentKes: listing.monthlyRentKes,
+    viewingFeeKes: listing.viewingFeeKes,
+    scoutHandle: agent.tiktokHandle,
+    postedByName: agent.fullName,
+  };
+}
+
+/**
+ * Share / WhatsApp Chat / Copy-for-Status for one unit. The URL is the
+ * canonical `https://ambuanestrealty.co.ke/houses/?listing=<id>`; Share uses
+ * the OS sheet (navigator.share) so scouts can pick WhatsApp Status
+ * directly, WhatsApp Chat opens `https://wa.me/?text=…`, and Copy for
+ * Status puts caption + URL on the clipboard with a Status toast.
+ */
+function ListingShareActions({ listing, agent, onNotify }: { listing: PropertyListingRow; agent: ScoutAgent; onNotify: (message: string) => void }) {
+  const shareable = shareableFromListing(listing, agent);
+  const shareUrl = buildListingShareUrl(shareable.listingRef);
+  return (
+    <div className="space-y-1.5">
+      <a href={shareUrl} target="_blank" rel="noopener noreferrer" className="block truncate font-mono text-[11px] font-semibold text-forest underline">
+        {shareUrl}
+      </a>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={quietButton}
+          onClick={async () => {
+            const outcome = await shareListingNative(shareable);
+            if (outcome === "copied") onNotify(STATUS_COPY_TOAST);
+            else if (outcome === "unavailable") onNotify("Sharing is not available here — use Copy for Status instead.");
+          }}
+        >
+          <Share2 className="h-4 w-4" /> Share
+        </button>
+        <a
+          href={buildWhatsAppChatUrl(buildStatusCopyText(shareable))}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={quietButton}
+        >
+          <MessageCircle className="h-4 w-4" /> WhatsApp Chat
+        </a>
+        <button
+          type="button"
+          className={quietButton}
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(buildStatusCopyText(shareable));
+              onNotify(STATUS_COPY_TOAST);
+            } catch {
+              onNotify("Could not copy — open the link above and copy the caption from /houses.");
+            }
+          }}
+        >
+          <Copy className="h-4 w-4" /> Copy for Status
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Shown right after Post Unit so the scout can share before leaving. */
+function ListingSharePanel({ listing, agent, onNotify, onDismiss }: { listing: PropertyListingRow; agent: ScoutAgent; onNotify: (message: string) => void; onDismiss: () => void }) {
+  return (
+    <section className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-4" aria-label="Share your new unit">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-extrabold text-emerald-900">Unit posted — share it anywhere</h3>
+          <p className="mt-0.5 text-xs text-emerald-800">
+            {listing.listingCode} · {listing.title}. Send it to WhatsApp Status or a chat with the buttons below.
+          </p>
+        </div>
+        <button type="button" onClick={onDismiss} className="text-xs font-bold text-emerald-700 underline">Dismiss</button>
+      </div>
+      <ListingShareActions listing={listing} agent={agent} onNotify={onNotify} />
+    </section>
   );
 }
 

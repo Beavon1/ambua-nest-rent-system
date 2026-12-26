@@ -89,8 +89,8 @@ test("house-request normalization accepts shorthand budget + new categories", ()
 // 2. Expanded unit categories
 // ---------------------------------------------------------------------------
 
-test("category normalization covers BEDSITTER, STUDIO, 1BR-4BR, OWN_COMPOUND, SHOP, OTHER", () => {
-  assert.deepEqual([...UNIT_CATEGORIES], ["BEDSITTER", "STUDIO", "1BR", "2BR", "3BR", "4BR", "OWN_COMPOUND", "SHOP", "OTHER"]);
+test("category normalization covers BEDSITTER, STUDIO, 1BR-5BR, OWN_COMPOUND, SHOP, OTHER", () => {
+  assert.deepEqual([...UNIT_CATEGORIES], ["BEDSITTER", "STUDIO", "1BR", "2BR", "3BR", "4BR", "5BR", "OWN_COMPOUND", "SHOP", "OTHER"]);
   assert.equal(normalizeUnitCategory("bedsitter"), "BEDSITTER");
   assert.equal(normalizeUnitCategory("Studio"), "STUDIO");
   assert.equal(normalizeUnitCategory("1 bedroom"), "1BR");

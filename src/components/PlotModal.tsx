@@ -45,6 +45,7 @@ interface PlotModalProps {
     houseRules: string;
     announcements: string;
     restrictedAgentIds: string[];
+    managedBy: "AGENT" | "LANDLORD";
   }) => Promise<void>;
 }
 
@@ -111,6 +112,9 @@ function PlotModalInner({
   const [restrictedAgentIds, setRestrictedAgentIds] = useState<string[]>(
     parseRestrictedAgentIds(editingPlot?.restrictedAgentIds)
   );
+  const [managedBy, setManagedBy] = useState<"AGENT" | "LANDLORD">(
+    editingPlot?.managedBy === "LANDLORD" ? "LANDLORD" : "AGENT"
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -145,6 +149,7 @@ function PlotModalInner({
         houseRules: houseRules.trim(),
         announcements: announcements.trim(),
         restrictedAgentIds,
+        managedBy,
       });
       onClose();
     } catch (err) {
@@ -470,6 +475,31 @@ function PlotModalInner({
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none"
             />
           </div>
+
+          <fieldset>
+            <legend className="mb-1.5 block text-xs font-semibold text-slate-700">Managed by</legend>
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Managed by">
+              {(["AGENT", "LANDLORD"] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={managedBy === option}
+                  onClick={() => setManagedBy(option)}
+                  className={`rounded-xl border px-3 py-2.5 text-left text-sm font-semibold transition ${
+                    managedBy === option
+                      ? "border-emerald-600 bg-emerald-50 text-emerald-900 ring-2 ring-emerald-600/20"
+                      : "border-slate-300 text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  {option === "AGENT" ? "Managed by Agent" : "Managed by Landlord"}
+                  <span className="mt-0.5 block text-[11px] font-normal text-slate-500">
+                    {option === "AGENT" ? "Ambua Nest handles viewings and rent." : "The owner handles viewings and rent."}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </fieldset>
 
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-700">

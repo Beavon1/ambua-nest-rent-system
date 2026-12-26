@@ -10,6 +10,7 @@ import {
   type EldoretArea,
   type UnitType,
 } from "./constants";
+import { isManagedBy, type ManagedBy } from "../property-management";
 
 export interface ListingFilters {
   unitType: UnitType | "";
@@ -23,6 +24,8 @@ export interface ListingFilters {
   agent: string;
   /** `available` (default) | `all` — "all" keeps taken listings in the feed. */
   availability: "available" | "all";
+  /** `AGENT` | `LANDLORD` (`?managedBy=`); "" = any. Unknown values are ignored. */
+  managedBy: ManagedBy | "";
   limit: number;
   offset: number;
 }
@@ -88,10 +91,12 @@ export function parseListingFilters(params: SearchParamsLike): ListingFilters {
   const code = isListingCode(codeRaw) ? codeRaw : "";
   const agent = normalizeAgentKey(params.get("agent") ?? "");
   const availability = (params.get("availability") ?? "").toLowerCase() === "all" ? "all" : "available";
+  const managedByRaw = (params.get("managedBy") ?? "").trim().toUpperCase();
+  const managedBy: ManagedBy | "" = isManagedBy(managedByRaw) ? managedByRaw : "";
   const limit = Math.max(1, Math.min(MAX_FEED_PAGE, parseIntSafe(params.get("limit"), DEFAULT_FEED_PAGE)));
   const offset = Math.max(0, Math.min(10_000, parseIntSafe(params.get("offset"), 0)));
 
-  return { unitType, areas, maxRentKes, code, agent, availability, limit, offset };
+  return { unitType, areas, maxRentKes, code, agent, availability, managedBy, limit, offset };
 }
 
 /**
@@ -113,6 +118,7 @@ export interface FilterableListing {
   availabilityStatus: AvailabilityStatus | string;
   moderationStatus?: string;
   agentVerificationStatus?: string;
+  managedBy?: string;
 }
 
 /**
@@ -127,6 +133,7 @@ export function matchesListingFilters(listing: FilterableListing, filters: Parti
     return false;
   }
   if (filters.unitType && listing.unitType !== filters.unitType) return false;
+  if (filters.managedBy && listing.managedBy && listing.managedBy !== filters.managedBy) return false;
   if (filters.areas && filters.areas.length > 0) {
     const area = canonicalArea(listing.eldoretArea);
     if (!area || !filters.areas.includes(area)) return false;

@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
 import { propertyListings } from "@/db/schema";
@@ -15,6 +15,7 @@ import { planListingMedia, SCOUT_R2_UPLOADS_DISABLED_MESSAGE } from "@/lib/marke
 import { isUniqueViolation, newId, nextListingCode, resolveMarketplaceActor } from "@/lib/marketplace/server";
 import { auditPatch, recordListingPhoneChanges, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
 import { marketplaceAgentDto } from "@/lib/marketplace/dto";
+import { isManagedBy } from "@/lib/property-management";
 
 export const dynamic = "force-dynamic";
 
@@ -26,10 +27,19 @@ export async function GET(request: NextRequest) {
     if (denied) return denied;
     const resolved = await resolveMarketplaceActor(actor);
     if (!resolved.agent) return Response.json({ listings: [], agent: null });
+    // `?managedBy=AGENT|LANDLORD` narrows the list; an unknown value is a 400, not a silent empty list.
+    const managedByParam = (request.nextUrl.searchParams.get("managedBy") ?? "").trim().toUpperCase();
+    if (managedByParam && !isManagedBy(managedByParam)) {
+      return Response.json({ error: "managedBy must be AGENT or LANDLORD.", code: "MANAGED_BY_INVALID" }, { status: 400 });
+    }
     const listings = await db
       .select()
       .from(propertyListings)
-      .where(eq(propertyListings.agentId, resolved.agent.id))
+      .where(
+        managedByParam
+          ? and(eq(propertyListings.agentId, resolved.agent.id), eq(propertyListings.managedBy, managedByParam))
+          : eq(propertyListings.agentId, resolved.agent.id)
+      )
       .orderBy(desc(propertyListings.createdAt));
     return Response.json({ listings, agent: resolved.agent ? marketplaceAgentDto(resolved.agent) : null });
   });
@@ -162,6 +172,7 @@ export async function POST(request: NextRequest) {
       photoUrls: isScout ? [] : data.photoUrls,
       amenities,
       availabilityStatus: data.availabilityStatus,
+      managedBy: data.managedBy,
       moderationStatus,
       moderationNote,
       ...auditPatch(audit),

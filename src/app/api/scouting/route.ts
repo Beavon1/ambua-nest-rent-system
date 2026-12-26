@@ -7,6 +7,7 @@ import { writeAuditLog } from "@/lib/audit";
 import { formatKES } from "@/lib/format";
 
 import { requireWriteAccess } from "@/lib/tenant-guard";
+import { clientCheckForPhone } from "@/lib/marketplace/trust-server";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,8 @@ const quoteSchema = z.object({
   zone: z.string().trim().max(80).optional().default(""),
   scoutName: z.string().trim().max(120).optional().default(""),
   prospectName: z.string().trim().max(120).optional().default(""),
+  /** Optional client phone; when given, the client blacklist is checked before quoting. */
+  clientPhone: z.string().trim().max(20).optional().default(""),
 });
 
 /**
@@ -57,6 +60,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Booking check: an ACTIVE client flag blocks the quote. PENDING/DISPUTED
+    // flags are returned as a warning the UI shows as an amber banner.
+    let clientCheck: { level: string; message: string } = { level: "clear", message: "" };
+    if (parsed.data.clientPhone) {
+      const check = await clientCheckForPhone(parsed.data.clientPhone);
+      if (check.phoneHash === null) {
+        return Response.json({ error: "Enter a valid Kenyan phone number for the client.", code: "PHONE_INVALID" }, { status: 422 });
+      }
+      clientCheck = { level: check.level, message: check.message };
+      if (check.blocking) {
+        return Response.json({ error: check.message, code: "CLIENT_BLACKLISTED", clientCheck }, { status: 403 });
+      }
+    }
+
     const quote = computeScoutingFees(parsed.data);
 
     await writeAuditLog({
@@ -81,6 +98,7 @@ export async function POST(request: NextRequest) {
       zone: parsed.data.zone,
       scoutName: parsed.data.scoutName,
       prospectName: parsed.data.prospectName,
+      clientCheck,
       summary: [
         `Viewing fee: ${formatKES(quote.viewingFee)} × ${quote.viewings}`,
         quote.commitmentFee > 0 ? `Commitment: ${formatKES(quote.commitmentFee)}` : "",

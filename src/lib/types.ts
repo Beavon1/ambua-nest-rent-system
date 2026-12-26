@@ -193,6 +193,8 @@ export interface PlotSummary {
   announcements?: string;
   /** JSON array of `agency_users.id` allowed on this plot ("" = everyone). */
   restrictedAgentIds: string;
+  /** Who manages the property: `AGENT` (default) or `LANDLORD` (migration 0025). */
+  managedBy?: "AGENT" | "LANDLORD";
   /** Water Paybill business number configured for this property. */
   waterPaybillBusinessNo: string;
   /** Default water account for the property (tenants may override). */

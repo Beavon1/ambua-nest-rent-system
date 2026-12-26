@@ -673,16 +673,26 @@ test("public listing DTO carries viewingFeeKes and the approximate landmark, nev
   assert.equal("scoutAccessCodeHash" in dto.agent, false);
   assert.equal("trustedBypass" in dto.agent, false);
   assert.equal("idOrBrsRef" in dto.agent, false);
+  // Public agent fields: rating aggregates (from published reviews only) were added deliberately.
   assert.deepEqual(Object.keys(dto.agent).sort(), [
     "agencyName",
     "id",
     "name",
     "phone",
+    "ratingAvg",
+    "reviewCount",
     "tiktokHandle",
     "tiktokProfileUrl",
     "verified",
     "whatsappPhone",
   ]);
+  // managed_by defaults to AGENT when a listing predates the column; LANDLORD passes through.
+  assert.equal(dto.managedBy, "AGENT");
+  const landlord = toPublicListing({
+    listing: { ...listingRow, managedBy: "LANDLORD" } as unknown as Parameters<typeof toPublicListing>[0]["listing"],
+    agent: agentRow as unknown as Parameters<typeof toPublicListing>[0]["agent"],
+  });
+  assert.equal(landlord.managedBy, "LANDLORD");
   // The public feed route returns that DTO directly (no widening of the payload).
   const route = readFileSync(path.join(ROOT, "src/app/api/public/listings/route.ts"), "utf8");
   assert.match(route, /listPublicListings/);

@@ -54,6 +54,8 @@ const updatePlotSchema = z.object({
    * office-wide visibility — every field agent in the agency may cover it.
    */
   restrictedAgentIds: z.array(z.string().trim().max(120)).max(200).optional(),
+  /** Who manages the property: the agency (AGENT) or the owner (LANDLORD). Omitted = unchanged. */
+  managedBy: z.enum(["AGENT", "LANDLORD"], { error: "Managed by must be Agent or Landlord." }).optional(),
 });
 
 export async function PATCH(

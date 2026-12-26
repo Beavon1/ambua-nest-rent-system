@@ -20,6 +20,7 @@ import { phoneForStorage } from "@/lib/phone";
 import { commissionLabel, resolvePlotTerms } from "@/lib/plot-terms";
 import { PLOT_TERMS_KEYS, plotTermsShape, windowError } from "@/lib/plot-terms-input";
 import { sanitizeMultilineText } from "@/lib/sanitize";
+import { isManagedBy } from "@/lib/property-management";
 
 export const dynamic = "force-dynamic";
 
@@ -52,6 +53,8 @@ const createPlotSchema = z.object({
   houseRules: z.string().trim().max(3000).optional().default(""),
   announcements: z.string().trim().max(2000).optional().default(""),
   restrictedAgentIds: z.array(z.string().trim()).optional(),
+  /** Who manages the property: the agency (AGENT, default) or the owner (LANDLORD). */
+  managedBy: z.enum(["AGENT", "LANDLORD"], { error: "Managed by must be Agent or Landlord." }).optional().default("AGENT"),
 });
 
 export async function GET(request: NextRequest) {
@@ -59,6 +62,11 @@ export async function GET(request: NextRequest) {
     const actor = await withDatabaseReady(() => resolveActorContext(request));
     const authErr = requireActorScope(actor);
     if (authErr) return authErr;
+    // `?managedBy=AGENT|LANDLORD` narrows the list. Unknown values are a 400.
+    const managedByParam = (request.nextUrl.searchParams.get("managedBy") ?? "").trim().toUpperCase();
+    if (managedByParam && !isManagedBy(managedByParam)) {
+      return Response.json({ error: "managedBy must be AGENT or LANDLORD.", code: "MANAGED_BY_INVALID" }, { status: 400 });
+    }
 
     const rows = await withDatabaseReady(async () => {
       const agencyPlots = await db
@@ -82,7 +90,9 @@ export async function GET(request: NextRequest) {
         return agencyPlots.filter((p) => p.id === myPlotId);
       }
 
-      return agencyPlots.filter((p) => isPlotAccessibleByActor(actor, p));
+      return agencyPlots
+        .filter((p) => isPlotAccessibleByActor(actor, p))
+        .filter((p) => !managedByParam || p.managedBy === managedByParam);
     });
     return Response.json({ plots: rows });
   } catch (error) {
@@ -184,6 +194,7 @@ export async function POST(request: NextRequest) {
           houseRules: sanitizeMultilineText(parsed.data.houseRules, 3000),
           announcements: sanitizeMultilineText(parsed.data.announcements, 2000),
           restrictedAgentIds,
+          managedBy: parsed.data.managedBy,
           createdAt: now,
           updatedAt: now,
         })

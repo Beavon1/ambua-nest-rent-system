@@ -25,6 +25,8 @@ import {
 } from "@/lib/marketplace/caption-parser";
 import { TikTokAutoFillBanner, TikTokAutoFillButton, useTikTokAutoFill } from "@/components/marketplace/TikTokAutoFill";
 import { ClientRequestsTab } from "@/components/marketplace/ClientRequestsTab";
+import { ClientFlagForm } from "@/components/marketplace/ClientFlagForm";
+import { StarRating } from "@/components/marketplace/trust-ui";
 import type { PropertyListingRow } from "@/db/schema";
 import type { MarketplaceAgentDto } from "@/lib/marketplace/dto";
 
@@ -148,6 +150,7 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
           <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-forest">Ambua Nest Realty · Scout Portal</p>
           <h1 className="mt-1 text-xl font-extrabold text-slate-900">{agent.fullName}</h1>
           <p className="text-xs text-slate-500">@ {agent.tiktokHandle || "TikTok handle not set"} · {agent.primaryCity}, {agent.primaryCounty}</p>
+          <div className="mt-1.5"><StarRating value={agent.ratingAvg} count={agent.reviewCount} /></div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {agent.verificationStatus === "verified" ? <Pill tone="good"><BadgeCheck className="mr-1 h-3.5 w-3.5" /> Verified scout</Pill> : agent.verificationStatus === "suspended" ? <Pill tone="bad">Suspended</Pill> : <Pill tone="warn"><Clock3 className="mr-1 h-3.5 w-3.5" /> {agent.verificationStatus}</Pill>}
@@ -171,7 +174,7 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
         <TabButton active={tab === "post"} onClick={() => { setTab("post"); setEditing(null); }} disabled={agent.verificationStatus === "suspended"}>Post Unit</TabButton>
       </nav>
 
-      {tab === "requests" ? <ClientRequestsTab /> : null}
+      {tab === "requests" ? <><ClientRequestsTab /><div className="mt-4"><ClientFlagForm /></div></> : null}
       {tab === "profile" ? <ProfilePanel agent={agent} onSaved={async (updated) => { setAgent(updated); setNotice(updated.verificationStatus === "verified" ? "Profile saved." : "Profile saved. Re-verification may be required."); await refresh(); }} /> : null}
       {tab === "post" && agent.verificationStatus !== "suspended" ? <UnitForm agent={agent} onSave={(payload) => saveUnit(null, payload)} busy={busy} submitLabel="Submit unit for audit" sharedTikTokUrl={sharedPayload?.tiktokUrl ?? ""} sharedText={sharedPayload?.sharedText ?? ""} /> : null}
       {tab === "units" ? (

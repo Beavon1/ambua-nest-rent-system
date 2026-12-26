@@ -149,6 +149,7 @@ import {
   type WaterPaybillPlot,
 } from "./WaterPaybillSettings";
 import { OfficialStamp } from "./OfficialStamp";
+import { ManagedByBadge } from "@/components/marketplace/trust-ui";
 
 type ActiveTab =
   | "overview"
@@ -813,6 +814,7 @@ export function AmbuaDashboard({
     houseRules: string;
     announcements: string;
     restrictedAgentIds: string[];
+    managedBy?: "AGENT" | "LANDLORD";
     waterBillingMode?: "direct" | "metered";
   }) => {
     const isEdit = Boolean(payload.id);
@@ -2056,6 +2058,7 @@ export function AmbuaDashboard({
                                         {plot.terms.collectionMode === "direct_to_landlord" ? "Commission paid" : "Remitted"}
                                       </span>
                                     )}
+                                    <ManagedByBadge value={plot.managedBy} />
                                   </div>
                                   <h3 className="mt-2 text-lg font-extrabold text-slate-900">
                                     {formatPlotName(plot.name)}

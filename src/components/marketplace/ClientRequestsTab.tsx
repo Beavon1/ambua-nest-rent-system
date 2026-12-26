@@ -1,0 +1,367 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { Lock, MessageCircle, Phone, Send, ShieldCheck, Unlock } from "lucide-react";
+import {
+  api,
+  card,
+  errorText,
+  field,
+  Pill,
+  primaryButton,
+  quietButton,
+} from "@/components/ui-kit";
+import {
+  ELDORET_AREAS,
+  formatKesShort,
+  UNIT_TYPE_LABELS,
+  UNIT_TYPES,
+  type UnitType,
+} from "@/lib/marketplace/constants";
+
+export interface ClientRequestItem {
+  id: string;
+  requestCode: string;
+  clientName: string;
+  unitType: string;
+  area: string;
+  preferredAreas: string[];
+  budgetMaxKes: number;
+  notes: string;
+  source: string;
+  status: string;
+  createdAt: string;
+  maskedPhone: string;
+  requesterPhone?: string;
+  isUnlocked: boolean;
+  hasActiveClaim: boolean;
+  myClaimExpiresAt: string | null;
+  activeClaimsCount: number;
+  maxActiveClaims: number;
+}
+
+interface ListResponse {
+  requests: ClientRequestItem[];
+}
+
+export function ClientRequestsTab() {
+  const [requests, setRequests] = useState<ClientRequestItem[]>([]);
+  const [areaFilter, setAreaFilter] = useState("");
+  const [unitTypeFilter, setUnitTypeFilter] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busyId, setBusyId] = useState("");
+  const [respondingId, setRespondingId] = useState("");
+  const [pitchNote, setPitchNote] = useState("");
+  const [pitchListingCode, setPitchListingCode] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ status: "open" });
+      if (areaFilter) params.set("area", areaFilter);
+      if (unitTypeFilter) params.set("unitType", unitTypeFilter);
+      const res = await api<ListResponse>(`/api/house-requests?${params.toString()}`);
+      setRequests(res.requests ?? []);
+      setError("");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [areaFilter, unitTypeFilter]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleUnlockWithLiveUnit = async (req: ClientRequestItem) => {
+    const code = prompt(
+      `Enter your LIVE ANR-ELD- listing code matching ${req.area} (${UNIT_TYPE_LABELS[req.unitType as UnitType] ?? req.unitType}):`
+    );
+    if (!code?.trim()) return;
+    setBusyId(req.id);
+    setNotice("");
+    try {
+      const res = await api<{ unlocked: boolean; requesterPhone?: string }>(
+        `/api/house-requests/${req.id}/unlock`,
+        {
+          method: "POST",
+          body: JSON.stringify({ listingCode: code.trim().toUpperCase() }),
+        }
+      );
+      if (res.unlocked) {
+        setNotice(`Unlocked ${req.requestCode || "request"} with live unit ${code.trim().toUpperCase()}.`);
+        await load();
+      }
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleClaim24h = async (req: ClientRequestItem) => {
+    setBusyId(req.id);
+    setNotice("");
+    try {
+      const res = await api<{ unlocked: boolean; expiresAt?: string }>(
+        `/api/house-requests/${req.id}/unlock`,
+        {
+          method: "POST",
+          body: JSON.stringify({}),
+        }
+      );
+      if (res.unlocked) {
+        setNotice(`Claimed ${req.requestCode || "request"} for 24h scouting.`);
+        await load();
+      }
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleSendPitch = async (requestId: string) => {
+    if (!pitchNote.trim()) {
+      setError("Please enter a short pitch note.");
+      return;
+    }
+    setBusyId(requestId);
+    try {
+      await api(`/api/house-requests/${requestId}/respond`, {
+        method: "POST",
+        body: JSON.stringify({
+          pitchNote: pitchNote.trim(),
+          listingCode: pitchListingCode.trim().toUpperCase() || undefined,
+        }),
+      });
+      setNotice("Pitch sent successfully.");
+      setRespondingId("");
+      setPitchNote("");
+      setPitchListingCode("");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className={`${card} p-4`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Client Requests Board</h2>
+            <p className="text-xs text-slate-500">
+              Match live Eldoret units to unlock immediately, or claim a 24-hour scouting slot (max 2 scouts per request).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={areaFilter}
+              onChange={(e) => setAreaFilter(e.target.value)}
+              className={`${field} w-44`}
+              aria-label="Filter by Eldoret area"
+            >
+              <option value="">All Eldoret Areas</option>
+              {ELDORET_AREAS.map((area) => (
+                <option key={area} value={area}>
+                  {area}
+                </option>
+              ))}
+            </select>
+            <select
+              value={unitTypeFilter}
+              onChange={(e) => setUnitTypeFilter(e.target.value)}
+              className={`${field} w-44`}
+              aria-label="Filter by unit type"
+            >
+              <option value="">All Unit Types</option>
+              {UNIT_TYPES.map((type) => (
+                <option key={type} value={type}>
+                  {UNIT_TYPE_LABELS[type]}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {error ? (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          {error}
+        </div>
+      ) : null}
+
+      {notice ? (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {notice}
+        </div>
+      ) : null}
+
+      {loading ? (
+        <div className={`${card} p-8 text-center text-sm text-slate-500`}>
+          Loading open tenant requests…
+        </div>
+      ) : requests.length === 0 ? (
+        <div className={`${card} p-8 text-center text-sm text-slate-500`}>
+          No open house requests match your filters right now.
+        </div>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {requests.map((req) => {
+            const label =
+              UNIT_TYPE_LABELS[req.unitType as UnitType] ?? req.unitType;
+            const phone = req.requesterPhone ?? "";
+            const isFull =
+              req.activeClaimsCount >= req.maxActiveClaims && !req.hasActiveClaim;
+            const waUrl = phone
+              ? `https://wa.me/${phone.replace(/^\+/, "")}?text=${encodeURIComponent(
+                  `Hello ${req.clientName || "there"}, I saw your ${label} request (${req.requestCode}) in ${req.area} on Ambua Nest Realty.`
+                )}`
+              : "";
+
+            return (
+              <div key={req.id} className={`${card} flex flex-col justify-between gap-4 p-4`}>
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-slate-500">
+                        {req.requestCode || "REQ"}
+                      </span>
+                      <Pill tone={req.isUnlocked ? "emerald" : "amber"}>
+                        {req.isUnlocked ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Unlock className="h-3 w-3" /> Unlocked
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1">
+                            <Lock className="h-3 w-3" /> Locked
+                          </span>
+                        )}
+                      </Pill>
+                    </div>
+                    <span className="text-xs font-medium text-slate-600">
+                      {req.activeClaimsCount}/{req.maxActiveClaims} active claims
+                    </span>
+                  </div>
+
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      {label} in {req.area || "Eldoret"}
+                    </h3>
+                    <p className="text-xs font-medium text-emerald-700">
+                      Budget up to {formatKesShort(req.budgetMaxKes)}/mo
+                    </p>
+                  </div>
+
+                  {req.notes ? (
+                    <p className="text-xs text-slate-600">{req.notes}</p>
+                  ) : null}
+
+                  <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                    <span className="text-slate-600">
+                      {req.clientName || "Tenant"}
+                    </span>
+                    <span className="font-mono font-medium text-slate-800">
+                      {req.isUnlocked && phone ? `+${phone}` : req.maskedPhone}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {req.isUnlocked && phone ? (
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href={`tel:+${phone}`}
+                        className={`${primaryButton} inline-flex items-center gap-1.5 text-xs`}
+                      >
+                        <Phone className="h-3.5 w-3.5" /> Call
+                      </a>
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={`${quietButton} inline-flex items-center gap-1.5 text-xs`}
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRespondingId(respondingId === req.id ? "" : req.id)
+                        }
+                        className={`${quietButton} inline-flex items-center gap-1.5 text-xs`}
+                      >
+                        <Send className="h-3.5 w-3.5" /> Pitch Unit
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={busyId === req.id}
+                        onClick={() => void handleUnlockWithLiveUnit(req)}
+                        className={`${primaryButton} inline-flex items-center gap-1.5 text-xs`}
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5" /> Unlock with Live Unit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === req.id || isFull}
+                        onClick={() => void handleClaim24h(req)}
+                        className={`${quietButton} inline-flex items-center gap-1.5 text-xs`}
+                      >
+                        <Unlock className="h-3.5 w-3.5" />
+                        {isFull ? "2/2 Claims Full" : "Claim 24h Scouting"}
+                      </button>
+                    </div>
+                  )}
+
+                  {respondingId === req.id ? (
+                    <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                      <input
+                        type="text"
+                        value={pitchListingCode}
+                        onChange={(e) => setPitchListingCode(e.target.value)}
+                        placeholder="Optional listing code (e.g. ANR-ELD-012)"
+                        className={`${field} text-xs`}
+                      />
+                      <textarea
+                        value={pitchNote}
+                        onChange={(e) => setPitchNote(e.target.value)}
+                        placeholder="Short pitch note to the tenant…"
+                        rows={2}
+                        className={`${field} text-xs`}
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setRespondingId("")}
+                          className={`${quietButton} text-xs`}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === req.id}
+                          onClick={() => void handleSendPitch(req.id)}
+                          className={`${primaryButton} text-xs`}
+                        >
+                          Send Pitch
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

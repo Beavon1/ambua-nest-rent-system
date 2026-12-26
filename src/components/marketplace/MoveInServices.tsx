@@ -171,7 +171,7 @@ export function MoveInServicesDirectory({ estate = "" }: { estate?: string }) {
             <span className="font-semibold text-slate-700">No commissions, no referral fees.</span>
           </p>
           <p className="mt-1 text-[10px] text-slate-400">
-            Partner contacts are separate from the Ambua Nest desk line (0722 712 935) and M-Pesa Till 9597373 (Beavon Atambo).
+            Partner contacts are separate from the Ambua Nest desk line (0722 712 935).
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">

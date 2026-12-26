@@ -26,9 +26,12 @@ export const AGENCY_TILL_HOLDER = "Beavon Atambo";
 /** Canonical share base (apex host from the brief; www redirects here too). */
 export const LISTING_SHARE_BASE_URL = "https://ambuanestrealty.co.ke/houses/";
 
-/** Booking-instructions line shared by every share caption. */
+/**
+ * Booking-instructions line shared by every share caption. Desk line only —
+ * the M-Pesa Till must never appear on public cards or WhatsApp captions.
+ */
 export const BOOKING_INSTRUCTIONS_LINE =
-  `Book a viewing: Ambua Nest Realty ${AGENCY_DESK_PHONE_DISPLAY} · M-Pesa Till ${AGENCY_TILL_NUMBER} (${AGENCY_TILL_HOLDER})`;
+  `Book a viewing: Ambua Nest Realty ${AGENCY_DESK_PHONE_DISPLAY}`;
 
 export interface ShareableListing {
   /** Listing code (ANR-ELD-…) or internal id — used as `?listing=<id>`. */

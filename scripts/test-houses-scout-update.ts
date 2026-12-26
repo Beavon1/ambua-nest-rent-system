@@ -134,7 +134,7 @@ test("?listing= parses codes and internal ids; ?code= stays an alias", () => {
   );
 });
 
-test("share URL + caption: title, area, rent, fee when set, scout handle, desk + Till", () => {
+test("share URL + caption: title, area, rent, fee when set, scout handle, desk line only (no Till)", () => {
   const url = buildListingShareUrl("ANR-ELD-001");
   assert.equal(url, "https://ambuanestrealty.co.ke/houses/?listing=ANR-ELD-001");
 
@@ -153,7 +153,9 @@ test("share URL + caption: title, area, rent, fee when set, scout handle, desk +
   assert.match(caption, /@eldoret_home_link/);
   assert.ok(caption.includes(BOOKING_INSTRUCTIONS_LINE));
   assert.match(caption, /0722 712 935/);
-  assert.match(caption, /M-Pesa Till 9597373 \(Beavon Atambo\)/);
+  // The M-Pesa Till is internal billing detail: never on public captions.
+  assert.doesNotMatch(caption, /9597373/);
+  assert.doesNotMatch(caption, /M-Pesa Till/);
   assert.ok(caption.endsWith(url));
 
   // No published fee → no figure invented.
@@ -194,11 +196,20 @@ test("Scout Portal units: share trio on My Units + after Post Unit", () => {
   assert.match(portal, /shareListingNative/);
 });
 
-test("www bundle: ?listing= deep link, share caption, no single-room chip", () => {
+test("www bundle: ?listing= deep link, share caption, no single-room chip, clean card layout", () => {
   const html = read("www-site/houses/index.html");
   assert.match(html, /https:\/\/ambuanestrealty\.co\.ke\/houses\//);
   assert.match(html, /\?listing=/);
   assert.match(html, /function shareText\(l\)/);
   assert.match(html, /data-similar/);
   assert.doesNotMatch(html, /Single Room/);
+  // Clean mobile card: badges in one strip below the media, no floating
+  // side rail over the video, one action row, and no Till anywhere.
+  assert.match(html, /class="strip"/);
+  assert.match(html, /data-play-toggle/);
+  assert.match(html, /data-copy-status/);
+  assert.match(html, /Copy for Status/);
+  assert.match(html, /Rate \/ Details/);
+  assert.doesNotMatch(html, /class="side"/);
+  assert.doesNotMatch(html, /9597373/);
 });

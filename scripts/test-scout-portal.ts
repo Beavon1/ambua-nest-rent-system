@@ -823,7 +823,7 @@ test("listing forms use the standard Eldoret house-hunter copy and the optional 
   assert.match(readFileSync(path.join(ROOT, "src/components/marketplace/AgentWorkspace.tsx"), "utf8"), /VIEWING_FEE_FIELD\]: fee\.value/);
 });
 
-test("public feed (portal + static bundle) shows the location and the fee notice next to Call/WhatsApp", () => {
+test("public feed (portal + static bundle) shows the location and the fee notice next to the WhatsApp action", () => {
   const feed = readFileSync(path.join(ROOT, "src/components/marketplace/HouseFeed.tsx"), "utf8");
   assert.match(feed, /formatViewingFeeNotice\(listing\.viewingFeeKes\)/);
   assert.match(feed, /formatListingLocation/);

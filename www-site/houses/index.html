@@ -38,25 +38,35 @@
     .chip.active { background:var(--green); color:#000; }
     .feed { height:100%; overflow-y:scroll; scroll-snap-type:y mandatory; overscroll-behavior:contain; scrollbar-width:none; }
     .feed::-webkit-scrollbar { display:none; }
-    .card { position:relative; height:100dvh; width:100%; scroll-snap-align:start; scroll-snap-stop:always; overflow:hidden; background:#0f172a; }
-    .card video, .card img.poster { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
-    .shade { position:absolute; inset:0; background:linear-gradient(to top, rgba(0,0,0,.9), rgba(0,0,0,.2) 50%, rgba(0,0,0,.3)); pointer-events:none; }
-    .status { position:absolute; right:12px; top:calc(120px + env(safe-area-inset-top)); z-index:10; display:flex; flex-direction:column; align-items:flex-end; gap:8px; }
-    .badge { border-radius:999px; padding:4px 12px; font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; }
+    .card { position:relative; height:100dvh; width:100%; scroll-snap-align:start; scroll-snap-stop:always; overflow:hidden; background:#000; display:flex; flex-direction:column; }
+    .media { position:relative; flex:1; min-height:0; overflow:hidden; background:#000; }
+    .media video, .media img.poster { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+    .play-toggle { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:10; width:64px; height:64px; border-radius:50%; border:1px solid rgba(255,255,255,.25); background:rgba(0,0,0,.55); backdrop-filter: blur(8px); color:#fff; font-size:24px; line-height:1; display:flex; align-items:center; justify-content:center; cursor:pointer; }
+    .play-toggle.playing { opacity:.6; }
+    .timestamp { position:absolute; left:12px; bottom:12px; z-index:10; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:600; color:rgba(255,255,255,.9); background:rgba(0,0,0,.55); backdrop-filter: blur(8px); }
+    .panel { background:#000; padding:12px 16px max(16px, env(safe-area-inset-bottom)); }
+    .strip { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:10px; }
+    .strip .badge { border-radius:999px; padding:3px 9px; font-size:10px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; }
     .badge.available { background:var(--green); color:#000; } .badge.reserved { background:#fbbf24; color:#000; } .badge.taken { background:#f43f5e; color:#fff; }
-    .confirmed { border-radius:999px; padding:4px 10px; font-size:11px; font-weight:600; color:rgba(255,255,255,.9); background:rgba(0,0,0,.5); backdrop-filter: blur(8px); }
-    .side { position:absolute; right:12px; bottom:calc(184px + env(safe-area-inset-bottom)); z-index:10; display:flex; flex-direction:column; align-items:center; gap:16px; }
-    .side a, .side button { display:flex; flex-direction:column; align-items:center; gap:4px; color:#fff; text-decoration:none; font-size:10px; font-weight:800; background:none; border:0; cursor:pointer; }
-    .side span.ic { display:flex; width:48px; height:48px; align-items:center; justify-content:center; border-radius:50%; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); font-size:20px; }
-    .side .wa span.ic { background:var(--wa); color:#000; }
-    .info { position:absolute; left:0; right:0; bottom:0; z-index:10; padding:0 80px max(16px, env(safe-area-inset-bottom)) 16px; }
-    .verified { display:inline-flex; align-items:center; gap:6px; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:800; color:#a7f3d0; background:rgba(16,185,129,.2); box-shadow: inset 0 0 0 1px rgba(52,211,153,.5); margin-bottom:8px; }
-    .agent { margin:0; font-size:14px; font-weight:600; color:rgba(255,255,255,.9); }
-    .title { margin:4px 0 0; font-size:20px; font-weight:800; line-height:1.15; }
-    .meta { margin:4px 0 0; font-size:14px; color:rgba(255,255,255,.8); } .meta code { font-size:12px; }
-    .rent { margin:4px 0 0; font-size:24px; font-weight:800; color:#6ee7b7; } .rent small { font-size:14px; font-weight:600; color:rgba(255,255,255,.7); } .rent em { font-style:normal; margin-left:8px; font-size:12px; font-weight:600; color:rgba(255,255,255,.6); }
-    .amen { margin:4px 0 0; font-size:12px; color:rgba(255,255,255,.7); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .cta { margin-top:12px; width:100%; border:0; border-radius:14px; padding:12px; font-size:14px; font-weight:800; color:var(--forest); background:#fff; box-shadow:0 10px 30px rgba(0,0,0,.4); cursor:pointer; }
+    .verified { display:inline-flex; align-items:center; gap:4px; border-radius:999px; padding:3px 9px; font-size:10px; font-weight:800; color:#a7f3d0; background:rgba(16,185,129,.2); box-shadow: inset 0 0 0 1px rgba(52,211,153,.5); }
+    .meta-chip { display:inline-flex; align-items:center; gap:4px; border-radius:999px; padding:3px 9px; font-size:10px; font-weight:700; color:#e0f2fe; background:rgba(56,189,248,.18); box-shadow: inset 0 0 0 1px rgba(56,189,248,.4); }
+    .meta-chip.managed { color:#e0e7ff; background:rgba(129,140,248,.18); box-shadow: inset 0 0 0 1px rgba(129,140,248,.4); }
+    .meta-chip.hunter { color:rgba(255,255,255,.9); background:rgba(255,255,255,.1); box-shadow: inset 0 0 0 1px rgba(255,255,255,.15); }
+    .scout-row { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+    .agent { margin:0; font-size:13px; font-weight:600; color:rgba(255,255,255,.85); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .tt-link { flex:0 0 auto; font-size:11px; font-weight:700; color:rgba(255,255,255,.7); text-decoration:underline; text-underline-offset:2px; }
+    .title { margin:4px 0 0; font-size:20px; font-weight:800; line-height:1.15; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+    .meta { margin:4px 0 0; font-size:13px; color:rgba(255,255,255,.65); } .meta code { font-size:12px; }
+    .rent { margin:6px 0 0; display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 8px; font-size:24px; font-weight:800; color:#6ee7b7; } .rent small { font-size:14px; font-weight:600; color:rgba(255,255,255,.7); } .rent .dep { white-space:nowrap; font-size:12px; font-weight:600; color:rgba(255,255,255,.6); }
+    .feerow { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin-top:6px; }
+    .feerow .fee { margin:0; }
+    .amen { margin:0; flex:1; min-width:0; font-size:12px; color:rgba(255,255,255,.6); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .actions { display:flex; align-items:stretch; gap:8px; margin-top:12px; }
+    .act { display:inline-flex; align-items:center; justify-content:center; gap:6px; border:0; border-radius:12px; padding:10px 10px; font-size:11px; font-weight:800; white-space:nowrap; text-decoration:none; cursor:pointer; background:rgba(255,255,255,.15); color:#fff; }
+    .act.wa { flex:1; min-width:0; background:var(--wa); color:#000; font-size:13px; }
+    .act.wa span { overflow:hidden; text-overflow:ellipsis; }
+    .act.details { background:#fff; color:var(--forest); }
+    .sheet-rate { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; border:1px solid #cbd5e1; border-radius:12px; padding:10px 12px; font-size:14px; font-weight:800; color:#1e293b; background:#fff; cursor:pointer; margin-bottom:10px; }
     .empty { height:100dvh; scroll-snap-align:start; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:0 32px; text-align:center; }
     .empty h2 { margin:0; font-size:20px; font-weight:800; } .empty p { margin:0; font-size:14px; color:rgba(255,255,255,.7); }
     .btn-green { border:0; border-radius:999px; padding:12px 20px; font-size:14px; font-weight:800; color:#000; background:#10b981; cursor:pointer; }
@@ -81,10 +91,8 @@
     .ok { border-radius:12px; background:#ecfdf5; color:#065f46; padding:12px; font-size:14px; font-weight:600; }
     .err { color:#e11d48; font-size:12px; font-weight:600; margin:0 0 8px; }
     .honey { position:absolute; left:-9999px; }
-    .embed { position:absolute; left:0; right:0; top:104px; bottom:210px; z-index:5; display:flex; align-items:center; justify-content:center; padding:0 8px; }
-    .embed iframe { height:100%; max-width:100%; aspect-ratio:9 / 16; border:0; border-radius:16px; background:#000; box-shadow:0 20px 50px rgba(0,0,0,.5); }
-    .side .tt-btn span.ic { background:#fe2c55; color:#fff; }
-    .tt-pill { display:inline-flex; align-items:center; gap:6px; margin:0 0 8px 8px; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:800; color:#fff; text-decoration:none; background:rgba(255,255,255,.15); box-shadow: inset 0 0 0 1px rgba(255,255,255,.3); backdrop-filter: blur(8px); }
+    .embed { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; }
+    .embed iframe { height:100%; max-width:100%; aspect-ratio:9 / 16; border:0; background:#000; }
     .fee { display:inline-flex; align-items:center; gap:6px; margin:6px 0 0; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:800; color:#000; background:#fbbf24; }
     .sheet .fee { display:block; border-radius:12px; background:#fffbeb; color:#78350f; box-shadow: inset 0 0 0 1px #fde68a; padding:10px 12px; margin:0 0 10px; font-size:12px; }
     .sheet .fee small { display:block; margin-top:4px; font-size:11px; font-weight:600; color:#92400e; }
@@ -190,7 +198,7 @@
       if (isFinite(fee) && fee > 0) lines.push('Viewing fee charges apply: ' + kes(fee));
       if (l.agent && l.agent.tiktokHandle) lines.push('Posted by Ambua Nest Realty scout @' + String(l.agent.tiktokHandle).replace(/^@+/, ''));
       else if (l.agent && l.agent.name) lines.push('Posted by ' + l.agent.name + ' via Ambua Nest Realty');
-      lines.push('Book a viewing: Ambua Nest Realty 0722 712 935 · M-Pesa Till 9597373 (Beavon Atambo)');
+      lines.push('Book a viewing: Ambua Nest Realty 0722 712 935');
       return lines.join('\n');
     }
     function showToast(msg) {
@@ -214,12 +222,20 @@
       return ALL_TYPES[l.unitType] || l.unitType;
     }
     function locationLabel(l) {
-      var base = typeLabel(l) + ' · ' + (l.eldoretArea || '');
+      /* Deduplicated against the title: a segment the title already states
+         (unit type, area, landmark) is not repeated below it. */
+      var title = String(l.title || '').toLowerCase();
+      var parts = [];
+      typeLabel(l).split(' · ').forEach(function (seg) {
+        if (seg && title.indexOf(seg.trim().toLowerCase()) < 0 && parts.indexOf(seg) < 0) parts.push(seg);
+      });
+      if (l.eldoretArea && title.indexOf(String(l.eldoretArea).toLowerCase()) < 0) parts.push(l.eldoretArea);
       var mark = l.landmark || nearFrom(l.title) || nearFrom(l.description);
-      if (!mark) return base;
-      var core = mark.replace(/^near\s+/i, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-      if (core && base.toLowerCase().replace(/[^a-z0-9]/g, '').indexOf(core) >= 0) return base;
-      return base + ' (' + mark + ')';
+      if (mark) {
+        var core = mark.replace(/^near\s+/i, '').trim().toLowerCase();
+        if (core && title.indexOf(core) < 0) parts.push(mark);
+      }
+      return parts.join(' · ');
     }
     /* Every public listing states that viewing fee charges apply; the exact
        amount is shown only when the agent published one. */
@@ -260,36 +276,52 @@
       var agentName = l.agent.agencyName || l.agent.name;
       var label = typeLabel(l);
       var waText = 'Hi ' + l.agent.name + ', I saw ' + l.listingCode + ' "' + l.title + '" (' + label + ', ' + l.eldoretArea + ', ' + kes(l.monthlyRentKes) + '/month) on Ambua Nest Realty. Is it still available? ' + shareUrl(l.listingCode);
-      var tiktokProfile = l.agent.tiktokProfileUrl || l.tiktokVideoUrl || '';
       var media;
       if (l.videoUrl) media = '<video data-code="' + esc(l.listingCode) + '" src="' + esc(l.videoUrl) + '"' + (l.thumbnailUrl ? ' poster="' + esc(l.thumbnailUrl) + '"' : '') + ' playsinline muted loop preload="metadata"></video>';
       else if (l.tiktokEmbedUrl) media = '<div class="embed"><iframe src="' + esc(l.tiktokEmbedUrl) + '" title="' + esc(l.title) + ' — TikTok video" loading="lazy" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe></div>';
       else media = l.thumbnailUrl ? '<img class="poster" src="' + esc(l.thumbnailUrl) + '" alt="' + esc(l.title) + '">' : '';
       var deepLinked = state.listingRef && (state.listingRef === l.listingCode || state.listingRef === l.id);
       var deepBanner = deepLinked && !av ? '<div class="deep-banner" role="status">This unit is ' + (rs ? 'reserved' : 'taken') + ' — ' + esc(l.listingCode) + ' is no longer available to book.<div class="row"><button type="button" class="similar" data-similar="' + esc(l.listingCode) + '">Show similar units</button><button type="button" class="req" data-request>Post a House Request</button></div></div>' : '';
+      /* The single timestamp inside the media frame. */
+      var confirmedRel = rel(l.lastConfirmedAt);
+      var timestampParts = [];
+      if (confirmedRel) timestampParts.push('Last confirmed ' + confirmedRel);
+      if (l.freshness && l.freshness.bucket === 'NEEDS_RECHECK') timestampParts.push('Needs re-check');
+      var timestampChip = timestampParts.length ? '<span class="timestamp">🕒 ' + esc(timestampParts.join(' · ')) + '</span>' : '';
+      var playToggle = l.videoUrl ? '<button type="button" class="play-toggle" data-play-toggle aria-label="Play walkthrough video"><span aria-hidden="true">▶</span></button>' : '';
+      /* One compact metadata strip below the media: status, verification,
+         hunter + listing ratings, anti-scam audit and management. */
+      var hunterCount = Number((l.agent || {}).reviewCount) || 0;
+      var hunterAvg = Number((l.agent || {}).ratingAvg) || 0;
+      var hunterChip = '<span class="meta-chip hunter">' + (hunterCount > 0 ? '★ ' + hunterAvg.toFixed(1) + ' (' + hunterCount + ')' : 'New hunter') + '</span>';
+      var auditChip = l.auditStatus === 'clean' ? '<span class="meta-chip">✓ Anti-Scam audited</span>' : l.auditStatus === 'flagged_review' ? '<span class="meta-chip">✓ Audit reviewed</span>' : '';
+      var managedChip = l.managedBy === 'LANDLORD' ? '<span class="meta-chip managed">Managed by Landlord</span>' : l.managedBy === 'AGENT' ? '<span class="meta-chip managed">Managed by Agent</span>' : '';
+      var loc = locationLabel(l);
       return '<article class="card" id="' + esc(l.listingCode) + '"' + (deepLinked ? ' data-deep-linked="true" style="box-shadow:inset 0 0 0 4px #34d399"' : '') + (l.tiktokEmbedUrl && !l.videoUrl ? ' data-tiktok data-code="' + esc(l.listingCode) + '"' : '') + '>' +
-        media +
-        '<div class="shade"></div>' +
-        '<div class="status"><span class="badge ' + (av ? 'available' : rs ? 'reserved' : 'taken') + '">' + (av ? 'Available' : rs ? 'Reserved' : 'Taken') + '</span><span class="confirmed">🕒 Last confirmed ' + esc(rel(l.lastConfirmedAt)) + '</span></div>' +
-        '<div class="side">' +
-          '<a href="tel:+' + esc(String(l.agent.phone).replace(/\D/g, '')) + '" aria-label="Call agent"><span class="ic">📞</span>Call</a>' +
-          '<a class="wa" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, waText)) + '" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp agent"><span class="ic">💬</span>WhatsApp</a>' +
-          (tiktokProfile ? '<a class="tt-btn" href="' + esc(tiktokProfile) + '" target="_blank" rel="noopener noreferrer" aria-label="' + (l.agent.tiktokHandle ? 'TikTok profile @' + esc(l.agent.tiktokHandle) : 'Open on TikTok') + '"><span class="ic">♪</span>TikTok</a>' : '') +
-          '<button data-share="' + esc(l.listingCode) + '" aria-label="Share"><span class="ic">↗</span>Share</button>' +
-        '</div>' +
-        '<div class="info">' +
+        '<div class="media">' + media + playToggle + timestampChip + '</div>' +
+        '<div class="panel">' +
           deepBanner +
-          '<div class="verified">✅ Verified Eldoret Agent</div>' +
-          (l.tiktokVideoUrl ? '<a class="tt-pill" href="' + esc(l.tiktokVideoUrl) + '" target="_blank" rel="noopener noreferrer">▶ Open on TikTok</a>' : '') +
-          '<span id="listing-rating-' + esc(l.listingCode) + '" style="margin-bottom:4px;display:inline-block"></span>' +
-          '<p class="agent">' + esc(agentName) + (l.agent.agencyName && l.agent.name !== l.agent.agencyName ? ' · ' + esc(l.agent.name) : '') + '</p>' +
+          '<div class="strip" aria-label="Listing status and verification">' +
+            '<span class="badge ' + (av ? 'available' : rs ? 'reserved' : 'taken') + '">' + (av ? 'Available' : rs ? 'Reserved' : 'Taken') + '</span>' +
+            '<span class="verified">✅ Verified Eldoret Agent</span>' +
+            hunterChip +
+            '<span id="listing-rating-' + esc(l.listingCode) + '"></span>' +
+            auditChip +
+            managedChip +
+          '</div>' +
+          '<div class="scout-row"><p class="agent">' + esc(agentName) + (l.agent.agencyName && l.agent.name !== l.agent.agencyName ? ' · ' + esc(l.agent.name) : '') + '</p>' +
+          (l.tiktokVideoUrl ? '<a class="tt-link" href="' + esc(l.tiktokVideoUrl) + '" target="_blank" rel="noopener noreferrer">TikTok ↗</a>' : '') + '</div>' +
           '<h2 class="title">' + esc(l.title) + '</h2>' +
-          '<p class="meta">' + esc(locationLabel(l)) + ' · <code>' + esc(l.listingCode) + '</code></p>' +
-          '<p class="fee" data-fee="' + esc(l.viewingFeeKes == null ? '' : l.viewingFeeKes) + '">💰 ' + esc(feeNotice(l)) + '</p>' +
-          '<p class="rent">' + kes(l.monthlyRentKes) + '<small>/month</small>' + (l.depositKes ? '<em>Deposit ' + kes(l.depositKes) + '</em>' : '') + '</p>' +
-          (l.amenities && l.amenities.length ? '<p class="amen">' + esc(l.amenities.slice(0, 5).join(' · ')) + '</p>' : '') +
-          '<button class="cta" data-inquire="' + esc(l.listingCode) + '">Is this still available?</button>' +
-          '<button class="link" data-rate-listing="' + esc(l.listingCode) + '" data-rate-label="' + esc(l.listingCode + ' · ' + l.title) + '" style="display:block;margin:6px auto 0;text-align:center;font-size:11px">★ Rate this listing</button>' +
+          '<p class="meta">' + (loc ? esc(loc) + ' · ' : '') + '<code>' + esc(l.listingCode) + '</code></p>' +
+          '<p class="rent">' + kes(l.monthlyRentKes) + '<small>/month</small>' + (l.depositKes ? '<span class="dep">Deposit ' + kes(l.depositKes) + '</span>' : '') + '</p>' +
+          '<div class="feerow">' + '<p class="fee" data-fee="' + esc(l.viewingFeeKes == null ? '' : l.viewingFeeKes) + '">💰 ' + esc(feeNotice(l)) + '</p>' +
+          (l.amenities && l.amenities.length ? '<p class="amen">' + esc(l.amenities.slice(0, 5).join(' · ')) + '</p>' : '') + '</div>' +
+          '<div class="actions">' +
+            '<a class="act wa" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, waText)) + '" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp agent" title="' + esc(feeNotice(l)) + '"><span>💬 WhatsApp</span></a>' +
+            '<button type="button" class="act" data-share="' + esc(l.listingCode) + '" aria-label="Share listing">↗ Share</button>' +
+            '<button type="button" class="act" data-copy-status="' + esc(l.listingCode) + '" aria-label="Copy for Status" title="Copy for Status">⧉</button>' +
+            '<button type="button" class="act details" data-inquire="' + esc(l.listingCode) + '" aria-label="Rate and details">★ Rate / Details</button>' +
+          '</div>' +
         '</div></article>';
     }
 
@@ -328,7 +360,19 @@
       }, { root: feed, threshold: [0, 0.6, 1] });
       vids.forEach(function (v) {
         observer.observe(v);
-        if (v.tagName === 'VIDEO') v.addEventListener('click', function () { if (v.paused) v.play().catch(function(){}); else v.pause(); });
+        if (v.tagName === 'VIDEO') {
+          v.addEventListener('click', function () { if (v.paused) v.play().catch(function(){}); else v.pause(); });
+          var syncToggle = function () {
+            var btn = v.closest('.card') && v.closest('.card').querySelector('[data-play-toggle]');
+            if (!btn) return;
+            var playingNow = !v.paused;
+            btn.querySelector('span').textContent = playingNow ? '⏸' : '▶';
+            btn.setAttribute('aria-label', playingNow ? 'Pause walkthrough video' : 'Play walkthrough video');
+            btn.classList.toggle('playing', playingNow);
+          };
+          v.addEventListener('play', syncToggle);
+          v.addEventListener('pause', syncToggle);
+        }
       });
     }
 
@@ -352,7 +396,7 @@
     }
 
     feed.addEventListener('click', function (e) {
-      var t = e.target.closest('[data-inquire],[data-share],[data-request],[data-more],[data-clear],[data-similar]');
+      var t = e.target.closest('[data-inquire],[data-share],[data-copy-status],[data-play-toggle],[data-request],[data-more],[data-clear],[data-similar]');
       if (!t) return;
       if (t.hasAttribute('data-more')) return load(state.items.length);
       if (t.hasAttribute('data-similar')) {
@@ -376,6 +420,17 @@
         } else if (navigator.clipboard) {
           navigator.clipboard.writeText(data.text + '\n' + data.url).then(function () { showToast('Copied! Paste it in WhatsApp: Updates > Status (My Status) to post it as your WhatsApp Status.'); }).catch(function () {});
         }
+        return;
+      }
+      if (t.hasAttribute('data-play-toggle')) {
+        var pv = t.closest('.card').querySelector('video');
+        if (pv) { if (pv.paused) pv.play().catch(function () {}); else pv.pause(); }
+        return;
+      }
+      if (t.hasAttribute('data-copy-status')) {
+        var copyCode = t.getAttribute('data-copy-status'); var cl = state.items.find(function (x) { return x.listingCode === copyCode; });
+        if (!cl || !navigator.clipboard) return;
+        navigator.clipboard.writeText(shareText(cl) + '\n' + shareUrl(copyCode)).then(function () { showToast('Copied! Paste it in WhatsApp: Updates > Status (My Status) to post it as your WhatsApp Status.'); }).catch(function () {});
         return;
       }
       if (t.hasAttribute('data-inquire')) { var c2 = t.getAttribute('data-inquire'); openInquiry(state.items.find(function (x) { return x.listingCode === c2; })); }
@@ -437,6 +492,7 @@
         '<p class="fee">💰 ' + esc(feeNotice(l)) + '<small>Meet at the landmark you were given (e.g. near Tamasha). Never pay for a plot you have not seen.</small></p>' +
         COMMITMENT_FEE_HTML +
         '<a class="wa-btn" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, pre)) + '" target="_blank" rel="noopener noreferrer">💬 Ask on WhatsApp now</a>' +
+        '<button type="button" class="sheet-rate" data-rate-listing="' + esc(l.listingCode) + '" data-rate-label="' + esc(l.listingCode + ' · ' + l.title) + '">★ Rate this listing</button>' +
         '<p style="text-align:center;font-size:11px;color:#64748b;margin:0 0 8px">or leave your number and the agent calls you back</p>' +
         '<form id="inq"><input name="clientName" placeholder="Your name (optional)" maxlength="120"><input name="clientPhone" placeholder="Your phone e.g. 0712 345 678" inputmode="tel" required maxlength="20"><input class="honey" name="website" tabindex="-1" autocomplete="off"><p class="err" id="inqErr"></p><button class="primary" type="submit">Request a call back</button></form>');
       document.getElementById('inq').addEventListener('submit', function (e) {
@@ -521,7 +577,7 @@
       if (!container) return;
       var html = '<h2>Move-In &amp; Setup</h2>';
       html += '<p class="subtitle">Vetted Eldoret providers to help you settle in — contact them directly. <strong>No commissions, no referral fees.</strong></p>';
-      html += '<p class="disclosure">Partner contacts are separate from the Ambua Nest desk line (0722 712 935) and M-Pesa Till 9597373 (Beavon Atambo).</p>';
+      html += '<p class="disclosure">Partner contacts are separate from the Ambua Nest desk line (0722 712 935).</p>';
       html += '<div class="movein-chips">';
       MOVEIN_CATEGORIES.forEach(function (c) {
         var active = moveinState.category === c[0] ? ' active' : '';

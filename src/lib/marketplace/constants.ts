@@ -1,5 +1,5 @@
 /**
- * Eldoret Video House-Hunting Marketplace — shared vocabulary.
+ * Eldoret Video House-Hunting Marketplace - shared vocabulary.
  *
  * Pure constants: safe to import from client components, API routes and the
  * `tsx --test` suites alike.
@@ -22,18 +22,61 @@ export const FEED_UNIT_TYPES: UnitType[] = ["bedsitter", "1br", "2br", "commerci
 
 /** Eldoret estates/neighbourhoods the marketplace covers. */
 export const ELDORET_AREAS = [
-  "Pioneer",
-  "Langas",
-  "Kapsoya",
-  "Racecourse",
-  "West Indies",
-  "Annex",
-  "Elgon View",
-  "Kisumu Road",
-  "Kimumu",
-  "Kahoya",
   "Action",
+  "Airport",
+  "Annex",
+  "Bahati",
+  "Block 10",
+  "Boma",
+  "Chepkanga",
+  "Chepkoilel",
+  "Cheptiret",
+  "Elgon View",
+  "Hospital Road",
+  "Huruma",
+  "Illula",
+  "Iten Road",
+  "Jamboni",
+  "Jerusalem",
+  "Kahoya",
+  "Kamukunji",
+  "Kapseret",
+  "Kapsoya",
+  "Kaptagat Road",
+  "Kimumu",
+  "King'ong'o",
+  "Kipkaren",
+  "Kipkenyo",
+  "Kipkorgot",
+  "Kiplombe",
+  "Kisumu Ndogo",
+  "Kisumu Road",
+  "Kona",
+  "Kuinet",
+  "Langas",
+  "Maili Nne",
+  "Marura",
+  "Munyaka",
+  "Mwanzo",
+  "Naiberi",
+  "Ndupawa",
+  "Ngurunga",
+  "Peris",
+  "Pioneer",
+  "Racecourse",
+  "Rehema",
+  "Royalton",
+  "Simat",
+  "Sinai",
+  "Soy",
+  "Stage Mpya",
+  "Subaru",
+  "Sugunanga",
+  "Tamasha",
+  "Teleview",
   "Town/CBD",
+  "West Indies",
+  "Ziwa Road",
 ] as const;
 export type EldoretArea = (typeof ELDORET_AREAS)[number];
 
@@ -68,18 +111,42 @@ export function isEldoretArea(value: unknown): value is EldoretArea {
   return typeof value === "string" && (ELDORET_AREAS as readonly string[]).includes(value);
 }
 
-/** Case/space-insensitive lookup → canonical area label, or "" when unknown. */
+const AREA_ALIASES: Record<string, EldoretArea> = {
+  cbd: "Town/CBD",
+  town: "Town/CBD",
+  towncbd: "Town/CBD",
+  eldoretcbd: "Town/CBD",
+  eldorettown: "Town/CBD",
+  westindies: "West Indies",
+  westindie: "West Indies",
+  elgonview: "Elgon View",
+  elgon: "Elgon View",
+  kisumurd: "Kisumu Road",
+  kisumuroad: "Kisumu Road",
+  kisumu: "Kisumu Road",
+  konajunction: "Kona",
+  konambaya: "Langas",
+  uoe: "Chepkoilel",
+  universityofeldoret: "Chepkoilel",
+  moiuniversitylaw: "Annex",
+  royaltonoasis: "Royalton",
+  oasis: "Royalton",
+  kaptagat: "Kaptagat Road",
+  ziwa: "Ziwa Road",
+  iten: "Iten Road",
+  eldoretairport: "Airport",
+  eldoretinternationalairport: "Airport",
+  mtrh: "Hospital Road",
+};
+
+/** Case/space-insensitive lookup -> canonical area label, or "" when unknown. */
 export function canonicalArea(raw: string | null | undefined): EldoretArea | "" {
   const key = normalizeAreaKey(raw ?? "");
   if (!key) return "";
   for (const area of ELDORET_AREAS) {
     if (normalizeAreaKey(area) === key) return area;
   }
-  if (key === "cbd" || key === "town" || key === "towncbd" || key === "eldorettown") return "Town/CBD";
-  if (key === "westindies" || key === "westindie") return "West Indies";
-  if (key === "elgonview" || key === "elgon") return "Elgon View";
-  if (key === "kisumurd" || key === "kisumuroad") return "Kisumu Road";
-  return "";
+  return AREA_ALIASES[key] ?? "";
 }
 
 export function normalizeAreaKey(value: string): string {

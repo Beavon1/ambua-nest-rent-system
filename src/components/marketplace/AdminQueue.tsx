@@ -8,7 +8,7 @@
  */
 import React, { useCallback, useEffect, useState } from "react";
 import { BadgeCheck, Ban, CheckCircle2, KeyRound, MessageSquareText, RotateCcw } from "lucide-react";
-import { api, card, errorText, Pill, primaryButton, quietButton } from "@/components/ui-kit";
+import { api, apiErrorDetail, card, errorText, Pill, primaryButton, quietButton, type ApiErrorDetail } from "@/components/ui-kit";
 import { UNIT_TYPE_LABELS, type UnitType } from "@/lib/marketplace/constants";
 import type { HouseRequestRow, ListingPhoneHistoryRow, PropertyListingRow, WhatsappInboundLogRow } from "@/db/schema";
 import type { AdminMarketplaceAgentDto } from "@/lib/marketplace/dto";
@@ -39,6 +39,7 @@ export function AdminQueue() {
   const [listings, setListings] = useState<ListingsResponse | null>(null);
   const [requests, setRequests] = useState<RequestsResponse | null>(null);
   const [error, setError] = useState("");
+  const [failure, setFailure] = useState<ApiErrorDetail | null>(null);
   const [busy, setBusy] = useState("");
 
   const refresh = useCallback(async () => {
@@ -52,8 +53,11 @@ export function AdminQueue() {
       setListings(l);
       setRequests(r);
       setError("");
+      setFailure(null);
     } catch (err) {
-      setError(errorText(err));
+      // Surface the API's HTTP status + structured message in the retry state.
+      setFailure(apiErrorDetail(err));
+      setError("");
     }
   }, []);
 
@@ -72,6 +76,7 @@ export function AdminQueue() {
       await refresh();
     } catch (err) {
       setError(errorText(err));
+      setFailure(null);
     } finally {
       setBusy("");
     }
@@ -85,6 +90,7 @@ export function AdminQueue() {
       await refresh();
     } catch (err) {
       setError(errorText(err));
+      setFailure(null);
     } finally {
       setBusy("");
     }
@@ -97,6 +103,7 @@ export function AdminQueue() {
       await refresh();
     } catch (err) {
       setError(errorText(err));
+      setFailure(null);
     } finally {
       setBusy("");
     }
@@ -115,6 +122,23 @@ export function AdminQueue() {
           <Stat label="Listings live" value={agents?.listingCounts.live ?? 0} tone="good" />
         </div>
       </header>
+
+      {failure ? (
+        <div className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">
+          <p className="font-bold">
+            {failure.status > 0 ? `Request failed · HTTP ${failure.status}` : "Request failed"}
+            {failure.code ? ` · ${failure.code}` : ""}
+          </p>
+          <p className="mt-0.5 break-words font-medium">{failure.message}</p>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            className="tap-target mt-2 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
 
       {error ? <p className="rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-700">{error}</p> : null}
 

@@ -62,6 +62,19 @@ export function MoneyRow({
   );
 }
 
+/** An API failure that keeps the HTTP status and structured code for the UI. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
 /** Reads a JSON API and turns any failure into a message worth showing. */
 export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
@@ -74,10 +87,24 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new Error("No connection. Check the network and try again.");
   }
-  const data = (await response.json().catch(() => ({}))) as T & { error?: string };
-  if (!response.ok) throw new Error(data.error || "The request failed. Try again.");
+  const data = (await response.json().catch(() => ({}))) as T & { error?: string; code?: string };
+  if (!response.ok) {
+    throw new ApiError(data.error || "The request failed. Try again.", response.status, data.code);
+  }
   return data;
 }
 
 export const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "Something went wrong. Try again.";
+
+/** Normalised failure detail for retry states: HTTP status + message + code. */
+export interface ApiErrorDetail {
+  status: number;
+  message: string;
+  code?: string;
+}
+
+export function apiErrorDetail(error: unknown): ApiErrorDetail {
+  if (error instanceof ApiError) return { status: error.status, message: error.message, code: error.code };
+  return { status: 0, message: errorText(error) };
+}

@@ -108,50 +108,63 @@ export function validateMoveInServiceInput(input: {
 }
 
 /**
- * Placeholder Eldoret entries seeded idempotently by bootstrap (migration
- * 0026). They are intentionally `verified: false` with no phone — Ambua Nest
- * admin fills in real details and verifies before they appear publicly.
+ * Seed Eldoret entries for the move-in directory. Most are placeholders
+ * (verified: false) that admin fills in and verifies before they appear
+ * publicly. The cleaning partner is the first verified invitee (ready for
+ * the invited cleaner to claim).
  */
 export const MOVE_IN_SERVICE_SEEDS: Array<{
   id: string;
   name: string;
   category: MoveInCategory;
+  phone: string;
   areaCoverage: string;
   pricingNote: string;
+  verified: boolean;
 }> = [
   {
     id: "movein-eld-movers-placeholder",
     name: "Eldoret Movers (Placeholder)",
     category: "MOVERS",
+    phone: "",
     areaCoverage: "Langas, Pioneer, Kapsoya, Elgon View, Town/CBD",
     pricingNote: "Placeholder — admin to confirm rates before verifying.",
+    verified: false,
   },
   {
-    id: "movein-eld-cleaning-placeholder",
-    name: "Eldoret Cleaning (Placeholder)",
+    id: "movein-eld-cleaning-verified",
+    name: "Eldoret Deep Clean Services",
     category: "CLEANING",
-    areaCoverage: "Langas, Pioneer, Kapsoya, Elgon View, Town/CBD",
-    pricingNote: "Placeholder — admin to confirm rates before verifying.",
+    phone: "0700000000",
+    areaCoverage: "Langas, Pioneer, Kapsoya, Elgon View, Town/CBD, Racecourse",
+    pricingNote: "Deep-clean package from KES 3,500 (bedsitter) · KES 5,000 (2-bedroom) · KES 8,000 (3-bedroom+)",
+    verified: true,
   },
   {
     id: "movein-eld-gaswater-placeholder",
     name: "Gas & Water Delivery (Placeholder)",
     category: "GAS_WATER",
+    phone: "",
     areaCoverage: "Langas, Pioneer, Kapsoya, Racecourse",
     pricingNote: "Placeholder — admin to confirm rates before verifying.",
+    verified: false,
   },
   {
     id: "movein-eld-pest-placeholder",
     name: "Pest Control (Placeholder)",
     category: "PEST_CONTROL",
+    phone: "",
     areaCoverage: "Eldoret town-wide",
     pricingNote: "Placeholder — admin to confirm rates before verifying.",
+    verified: false,
   },
   {
     id: "movein-eld-wificctv-placeholder",
     name: "WiFi & CCTV Installation (Placeholder)",
     category: "WIFI_CCTV",
+    phone: "",
     areaCoverage: "Eldoret town-wide",
     pricingNote: "Placeholder — admin to confirm rates before verifying.",
+    verified: false,
   },
 ];

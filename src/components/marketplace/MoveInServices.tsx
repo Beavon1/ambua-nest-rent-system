@@ -7,17 +7,24 @@
  * active + verified only). Tenants contact providers directly via call /
  * WhatsApp; v1 has no commission or referral tracking.
  *
+ * The directory is **data-driven**: partners come from the API (backed by
+ * the `move_in_services` table and seed data) with a localStorage fallback
+ * for offline/portal-down scenarios. A JSON import helper in the admin view
+ * lets operators bulk-load partners.
+ *
  * `MoveInServicesAdmin` — platform-admin CRUD for `/marketplace/admin`,
  * backed by the requireMarketplaceAdmin-gated, audit-logged admin routes.
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { MessageCircle, Phone, ShieldCheck } from "lucide-react";
+import { MessageCircle, Phone, ShieldCheck, Upload } from "lucide-react";
 import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
 import {
   MOVE_IN_CATEGORIES,
   MOVE_IN_CATEGORY_LABELS,
   type MoveInCategory,
 } from "@/lib/marketplace/move-in-services";
+import { RatingBadge, RatingModal } from "./RatingModal";
+import { fetchRatingSummary, type RatingSummary } from "@/lib/marketplace/ratings";
 
 export interface MoveInServiceItem {
   id: string;
@@ -31,6 +38,56 @@ export interface MoveInServiceItem {
 }
 
 // ---------------------------------------------------------------------------
+// Seed data (used when the API is unreachable or returns empty)
+// ---------------------------------------------------------------------------
+
+/**
+ * Verified partner seeds. These mirror the server-side seed records and
+ * provide the directory with at least one verified entry even before the
+ * admin portal populates the database. The cleaning partner is the first
+ * real invitee (placeholder phone ready for the cleaner to claim).
+ */
+const SEED_PARTNERS: MoveInServiceItem[] = [
+  {
+    id: "movein-eld-cleaning-verified",
+    name: "Eldoret Deep Clean Services",
+    category: "CLEANING",
+    phone: "0700000000",
+    areaCoverage: "Langas, Pioneer, Kapsoya, Elgon View, Town/CBD, Racecourse",
+    pricingNote: "Deep-clean package from KES 3,500 (bedsitter) · KES 5,000 (2-bedroom) · KES 8,000 (3-bedroom+)",
+    verified: true,
+    active: true,
+  },
+];
+
+// ---------------------------------------------------------------------------
+// LocalStorage fallback
+// ---------------------------------------------------------------------------
+
+const LS_KEY = "ambua-nest-movein-partners";
+
+function readLocalPartners(): MoveInServiceItem[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(LS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalPartners(partners: MoveInServiceItem[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(LS_KEY, JSON.stringify(partners));
+  } catch {
+    /* quota exceeded or private mode — silently degrade */
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Public directory
 // ---------------------------------------------------------------------------
 
@@ -39,6 +96,8 @@ export function MoveInServicesDirectory({ estate = "" }: { estate?: string }) {
   const [services, setServices] = useState<MoveInServiceItem[]>([]);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [ratingFor, setRatingFor] = useState<MoveInServiceItem | null>(null);
+  const [ratingSummaries, setRatingSummaries] = useState<Record<string, RatingSummary>>({});
   const filterKey = `${category}|${estate}`;
   const loading = loadedKey !== filterKey;
 
@@ -56,19 +115,51 @@ export function MoveInServicesDirectory({ estate = "" }: { estate?: string }) {
       })
       .then((data) => {
         if (!active) return;
-        setServices(data.services ?? []);
+        const apiServices = data.services ?? [];
+        // If the API returns nothing, fall back to seeds + localStorage.
+        if (apiServices.length === 0) {
+          const local = readLocalPartners();
+          const fallback = local.length > 0 ? local : SEED_PARTNERS;
+          setServices(fallback.filter(s => s.active && s.verified));
+        } else {
+          setServices(apiServices);
+        }
         setError("");
         setLoadedKey(key);
       })
       .catch((err) => {
         if (!active) return;
-        setError(errorText(err));
+        // Portal unreachable — use seed + localStorage data.
+        const local = readLocalPartners();
+        const fallback = local.length > 0 ? local : SEED_PARTNERS;
+        setServices(fallback.filter(s => s.active && s.verified));
+        setError(""); // Don't show error for offline fallback.
         setLoadedKey(key);
+        void err;
       });
     return () => {
       active = false;
     };
   }, [category, estate, filterKey]);
+
+  // Fetch rating summaries for visible services.
+  const partnerIdsKey = services.map(s => s.id).join(",");
+  useEffect(() => {
+    if (!partnerIdsKey) return;
+    const visibleIds = partnerIdsKey.split(",").filter(Boolean);
+    let cancelled = false;
+    Promise.all(
+      visibleIds.map(id =>
+        fetchRatingSummary(id, "partner").then(summary => [id, summary] as const)
+      )
+    ).then(entries => {
+      if (cancelled) return;
+      const map: Record<string, RatingSummary> = {};
+      for (const [id, summary] of entries) map[id] = summary;
+      setRatingSummaries(prev => ({ ...prev, ...map }));
+    });
+    return () => { cancelled = true; };
+  }, [partnerIdsKey]);
 
   return (
     <section className={`${card} space-y-4 p-5`} aria-label="Move-In and Setup services">
@@ -76,7 +167,11 @@ export function MoveInServicesDirectory({ estate = "" }: { estate?: string }) {
         <div>
           <h2 className="text-base font-semibold text-slate-900">Move-In &amp; Setup</h2>
           <p className="text-xs text-slate-500">
-            Vetted Eldoret providers to help you settle in — contact them directly. No commissions, no referral fees.
+            Vetted Eldoret providers to help you settle in — contact them directly.{" "}
+            <span className="font-semibold text-slate-700">No commissions, no referral fees.</span>
+          </p>
+          <p className="mt-1 text-[10px] text-slate-400">
+            Partner contacts are separate from the Ambua Nest desk line (0722 712 935) and M-Pesa Till 9597373 (Beavon Atambo).
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -114,21 +209,31 @@ export function MoveInServicesDirectory({ estate = "" }: { estate?: string }) {
         <div className="grid gap-3 sm:grid-cols-2">
           {services.map((service) => {
             const phoneDigits = (service.phone || "").replace(/[^\d]/g, "");
+            const summary = ratingSummaries[service.id] ?? { ratingAvg: 0, ratingCount: 0, reviews: [] };
             return (
               <div key={service.id} className="rounded-xl border border-slate-200 bg-white p-4">
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">{service.name}</p>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-sm font-semibold text-slate-900">{service.name}</p>
+                      {service.verified ? (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
+                          <ShieldCheck className="h-2.5 w-2.5" /> Verified
+                        </span>
+                      ) : null}
+                    </div>
                     <p className="text-xs text-slate-500">
                       {MOVE_IN_CATEGORY_LABELS[service.category as MoveInCategory] ?? service.category}
                       {service.areaCoverage ? ` · ${service.areaCoverage}` : ""}
                     </p>
+                    <div className="mt-1">
+                      <RatingBadge
+                        summary={summary}
+                        onClick={() => setRatingFor(service)}
+                        tone="light"
+                      />
+                    </div>
                   </div>
-                  <Pill tone="good">
-                    <span className="inline-flex items-center gap-1">
-                      <ShieldCheck className="h-3 w-3" /> Verified
-                    </span>
-                  </Pill>
                 </div>
                 {service.pricingNote ? <p className="mt-2 text-xs text-slate-600">{service.pricingNote}</p> : null}
                 {phoneDigits ? (
@@ -144,15 +249,34 @@ export function MoveInServicesDirectory({ estate = "" }: { estate?: string }) {
                     >
                       <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
                     </a>
+                    <button
+                      type="button"
+                      onClick={() => setRatingFor(service)}
+                      className={`${quietButton} inline-flex items-center gap-1.5 px-3 py-1.5 text-xs`}
+                    >
+                      ★ Rate
+                    </button>
                   </div>
                 ) : (
                   <p className="mt-3 text-xs text-slate-500">Contact details coming soon — ask your Ambua Nest agent.</p>
                 )}
+                <p className="mt-2 text-[10px] italic text-slate-400">
+                  Direct contact · no commission · no referral fee
+                </p>
               </div>
             );
           })}
         </div>
       )}
+
+      {ratingFor ? (
+        <RatingModal
+          itemId={ratingFor.id}
+          itemType="partner"
+          title={ratingFor.name}
+          onClose={() => setRatingFor(null)}
+        />
+      ) : null}
     </section>
   );
 }
@@ -178,6 +302,9 @@ export function MoveInServicesAdmin() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState(emptyForm);
+  const [jsonImportOpen, setJsonImportOpen] = useState(false);
+  const [jsonText, setJsonText] = useState("");
+  const [jsonError, setJsonError] = useState("");
 
   const reload = useCallback(async () => {
     try {
@@ -261,17 +388,116 @@ export function MoveInServicesAdmin() {
     }
   };
 
+  /**
+   * JSON import helper. Accepts an array of partner objects matching the
+   * MoveInServiceItem shape. Validates each entry and bulk-creates via the
+   * admin API. Also writes to localStorage as a fallback.
+   */
+  const importJson = async () => {
+    setJsonError("");
+    setNotice("");
+    try {
+      const parsed = JSON.parse(jsonText);
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        setJsonError("JSON must be a non-empty array of partner objects.");
+        return;
+      }
+      let imported = 0;
+      for (const item of parsed) {
+        if (!item.name || !item.category) {
+          setJsonError(`Skipping entry: name and category are required.`);
+          continue;
+        }
+        try {
+          await api("/api/marketplace/admin/move-in-services", {
+            method: "POST",
+            body: JSON.stringify({
+              name: item.name,
+              category: item.category,
+              phone: item.phone || "",
+              areaCoverage: item.areaCoverage || "",
+              pricingNote: item.pricingNote || "",
+              verified: item.verified === true,
+              active: item.active !== false,
+            }),
+          });
+          imported++;
+        } catch {
+          // Individual import failure — continue with the rest.
+        }
+      }
+      // Also mirror to localStorage for offline resilience.
+      const local = readLocalPartners();
+      for (const item of parsed) {
+        if (item.name && item.category) {
+          local.push({
+            id: item.id || `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: item.name,
+            category: item.category,
+            phone: item.phone || "",
+            areaCoverage: item.areaCoverage || "",
+            pricingNote: item.pricingNote || "",
+            verified: item.verified === true,
+            active: item.active !== false,
+          });
+        }
+      }
+      writeLocalPartners(local);
+      setNotice(`Imported ${imported} partner${imported === 1 ? "" : "s"}.`);
+      setJsonText("");
+      setJsonImportOpen(false);
+      await reload();
+    } catch (err) {
+      setJsonError("Invalid JSON: " + (err instanceof Error ? err.message : "parse error"));
+    }
+  };
+
   return (
     <section className={`${card} mt-6 space-y-4 p-5`} aria-label="Move-in services admin">
-      <div>
-        <h2 className="text-base font-semibold text-slate-900">Move-In &amp; Setup directory — admin</h2>
-        <p className="text-xs text-slate-500">
-          Eldoret movers, cleaners, gas/water, pest control and WiFi/CCTV. Only active + verified providers appear in the public directory.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900">Move-In &amp; Setup directory — admin</h2>
+          <p className="text-xs text-slate-500">
+            Eldoret movers, cleaners, gas/water, pest control and WiFi/CCTV. Only active + verified providers appear in the public directory.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setJsonImportOpen(!jsonImportOpen)}
+          className={`${quietButton} inline-flex items-center gap-1.5 px-3 py-1.5 text-xs`}
+        >
+          <Upload className="h-3.5 w-3.5" /> JSON Import
+        </button>
       </div>
 
       {error ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div> : null}
       {notice ? <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div> : null}
+
+      {/* JSON import panel */}
+      {jsonImportOpen ? (
+        <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <p className="text-xs font-bold text-slate-700">Import partners from JSON</p>
+          <p className="text-[11px] text-slate-500">
+            Paste a JSON array of partner objects. Each must have <code className="rounded bg-slate-200 px-1">name</code> and <code className="rounded bg-slate-200 px-1">category</code>.
+          </p>
+          <textarea
+            className={field}
+            rows={6}
+            value={jsonText}
+            onChange={(e) => setJsonText(e.target.value)}
+            placeholder={`[{"name":"Eldoret Movers","category":"MOVERS","phone":"0712345678","areaCoverage":"Langas, Pioneer","pricingNote":"From KES 3,000","verified":true,"active":true}]`}
+          />
+          {jsonError ? <p className="text-xs font-semibold text-rose-600">{jsonError}</p> : null}
+          <div className="flex gap-2">
+            <button type="button" onClick={importJson} className={`${primaryButton} px-4 py-2 text-xs`}>
+              Import
+            </button>
+            <button type="button" onClick={() => { setJsonImportOpen(false); setJsonText(""); setJsonError(""); }} className={`${quietButton} px-4 py-2 text-xs`}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <form onSubmit={(e) => void create(e)} className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
         <Field label="Provider name">

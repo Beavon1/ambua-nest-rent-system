@@ -37,6 +37,7 @@ ever accepted from a request header or body. See `SECURITY.md` for the model.
 | Landlord | `/portal/landlord` | Landlord portal code |
 | Caretaker | `/portal/caretaker` | Caretaker portal code |
 | Tenant | `/portal/tenant` | Tenant portal code |
+| Scout | `/scout` | Normalized call phone + scrypt-hashed password; first-time phone confirmation uses a one-time SMS + WhatsApp code |
 | Other agency | `/portal/workspace` (admin session) | — |
 
 Portal codes are created by an admin in **`/portal` → Access codes** (or with
@@ -75,6 +76,8 @@ auto-submit the code.
 | `WHATSAPP_API_VERSION` | optional | Graph API version, default `v21.0`. |
 | `WHATSAPP_TEMPLATE_BREACH_NOTICE` | optional | Utility template name for eviction notices, default `tenancy_breach_notice`. |
 | `WHATSAPP_TEMPLATE_TENANT_PORTAL` | for automatic tenant links | Approved utility template for the tenant welcome link, default `tenant_portal_welcome` (language `en`). Five body variables in this order: tenant name, plot, unit, monthly rent, portal link. Without it, links reach only tenants who wrote to you in the last 24 hours. |
+| `SCOUT_SMS_GATEWAY_URL` / `SCOUT_SMS_GATEWAY_TOKEN` | for Scout SMS | Outbound SMS webhook for one-time Scout registration/recovery codes. `SMS_GATEWAY_URL` and the billing SMS webhook are accepted as fallbacks. The destination host must pass the outbound URL allowlist (`MPESA_ALLOWED_OUTBOUND_HOSTS` can add it). Without a gateway, SMS delivery is recorded as failed; no code or auth bypass is exposed. |
+| `WHATSAPP_TEMPLATE_SCOUT_VERIFICATION` | recommended for new numbers | Approved Meta Utility template with one body parameter: the one-time code (language `en`). It avoids the 24-hour free-form-text window. Without it, Scout uses the platform Cloud API text sender; delivery status is audited in `registration_verifications`. |
 | `WHATSAPP_TEMPLATE_RENT_DUE` | optional | Utility template sent before the due date, default `rent_due_reminder` (language `en`). |
 | `WHATSAPP_TEMPLATE_RENT_ARREARS` | optional | Utility template sent after the due date, default `rent_arrears_notice` (language `en`). |
 | `CRON_SECRET` | recommended on Render | Lets an external scheduler run the rent reminders (`POST /api/cron/rent-ladder`) and the agency billing lifecycle (`POST /api/cron/platform-billing`) with `Authorization: Bearer <CRON_SECRET>`. Without it these endpoints answer 503. |
@@ -787,7 +790,11 @@ APIs: `GET/POST /api/signatures`, `GET/POST /api/esign`,
 Tenants watch verified walkthrough videos at `/houses` (www + portal, installable
 PWA), agents register and upload at `/marketplace`, scouts post from the
 least-privilege `/scout` portal, and Ambua Nest Realty approves agents /
-moderates listings at `/marketplace/admin`. Clients who WhatsApp the business
+moderates listings at `/marketplace/admin`. Scout registration and password
+recovery use one hashed, expiring code delivered once to both SMS and WhatsApp;
+the legacy Scout access-code sign-in is no longer exposed. Delivery and
+idempotency are audited in `registration_verifications` (migration `0024`).
+Clients who WhatsApp the business
 number get the top 3 matching houses automatically
 (`POST /api/webhooks/whatsapp`).
 

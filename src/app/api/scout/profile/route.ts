@@ -1,21 +1,29 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
-import { marketplaceAgents, propertyListings } from "@/db/schema";
+import { authSessions, marketplaceAgents, propertyListings, registrationVerifications } from "@/db/schema";
 import { requireRoles, resolveActorContext } from "@/lib/rbac";
 import { normalizeKenyanPhone } from "@/lib/phone";
 import { sanitizePlainLine } from "@/lib/sanitize";
 import { writeAuditLog } from "@/lib/audit";
 import { canonicalArea, ELDORET_AREAS } from "@/lib/marketplace/constants";
 import { normalizeTikTokHandle } from "@/lib/marketplace/tiktok";
-import { resolveScoutAgentForActor, rotateScoutAccessCode, scoutAgentDto } from "@/lib/marketplace/scout-server";
+import { resolveScoutAgentForActor, scoutAgentDto } from "@/lib/marketplace/scout-server";
+import {
+  issueScoutVerification,
+  publicScoutDelivery,
+  ScoutVerificationRateLimitError,
+} from "@/lib/marketplace/scout-auth";
+import { rateLimitResponse } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
 const patchSchema = z.object({
-  action: z.literal("rotate_access_code").optional(),
+  // The legacy action name is accepted by old clients, but it now sends a
+  // phone-confirmed password recovery code instead of revealing an access code.
+  action: z.enum(["rotate_access_code", "request_password_reset"]).optional(),
   fullName: z.string().trim().min(2).max(120).optional(),
   callPhone: z.string().trim().max(30).optional(),
   phone: z.string().trim().max(30).optional(),
@@ -61,8 +69,17 @@ export async function PATCH(request: NextRequest) {
     const actor = await resolveActorContext(request, body);
     const denied = requireRoles(actor, ["scout_only"], "edit the Scout profile");
     if (denied) return denied;
-    if (body && typeof body === "object" && ("trustedBypass" in body || "accountType" in body || "verificationStatus" in body)) {
-      return Response.json({ error: "Only Ambua Nest Realty admins can change verification or trusted bypass.", code: "SCOUT_PRIVILEGE_ESCALATION" }, { status: 403 });
+    if (body && typeof body === "object" && [
+      "trustedBypass",
+      "accountType",
+      "verificationStatus",
+      "passwordHash",
+      "phoneVerifiedAt",
+      "registrationCodeHash",
+      "registrationCodeExpiresAt",
+      "registrationCodeConsumedAt",
+    ].some((key) => key in body)) {
+      return Response.json({ error: "Only Ambua Nest Realty admins can change verification, trust or authentication fields.", code: "SCOUT_PRIVILEGE_ESCALATION" }, { status: 403 });
     }
     const agent = await resolveScoutAgentForActor(actor);
     if (!agent) return Response.json({ error: "Scout profile not found.", code: "SCOUT_NOT_FOUND" }, { status: 404 });
@@ -70,20 +87,44 @@ export async function PATCH(request: NextRequest) {
     if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid profile" }, { status: 422 });
     const data = parsed.data;
 
-    if (data.action === "rotate_access_code") {
-      const accessCode = await rotateScoutAccessCode(agent.id);
-      return Response.json({ ok: true, accessCode, message: "A new sign-in code was generated. Save it now; it will not be shown again." });
+    if (data.action) {
+      try {
+        const purpose = agent.verificationStatus === "verified" && !agent.passwordHash
+          ? "set_password"
+          : "password_reset";
+        const issued = await issueScoutVerification({ agent, purpose });
+        return Response.json({
+          ok: true,
+          delivery: publicScoutDelivery(issued.delivery),
+          message: issued.alreadyIssued
+            ? "A recovery code was already sent to your SMS and WhatsApp."
+            : "A one-time password recovery code was sent to your SMS and WhatsApp.",
+        });
+      } catch (error) {
+        if (error instanceof ScoutVerificationRateLimitError) return rateLimitResponse(error.retryAfterMs);
+        throw error;
+      }
     }
 
-    const values: Partial<typeof marketplaceAgents.$inferInsert> = { updatedAt: new Date() };
+    const now = new Date();
+    const values: Partial<typeof marketplaceAgents.$inferInsert> = { updatedAt: now };
     let reverify = false;
+    let phoneChanged = false;
     if (data.fullName !== undefined) values.fullName = sanitizePlainLine(data.fullName, 120);
     const rawPhone = data.callPhone || data.phone;
     if (rawPhone !== undefined) {
       const phone = normalizeKenyanPhone(rawPhone);
       if (!phone) return Response.json({ error: "Enter a valid Kenyan call phone number.", code: "PHONE_INVALID" }, { status: 422 });
       values.phone = phone;
-      reverify ||= agent.phone !== phone;
+      phoneChanged = agent.phone !== phone;
+      reverify ||= phoneChanged;
+      if (phoneChanged) {
+        // A new number must be confirmed before it can be used for sign-in.
+        values.phoneVerifiedAt = null;
+        values.registrationCodeHash = "";
+        values.registrationCodeExpiresAt = null;
+        values.registrationCodeConsumedAt = null;
+      }
     }
     if (data.whatsappPhone !== undefined) {
       const phone = normalizeKenyanPhone(data.whatsappPhone);
@@ -116,20 +157,92 @@ export async function PATCH(request: NextRequest) {
       values.verificationNote = "Identity or TikTok handle changed — re-verification required. Trusted bypass remains admin-controlled.";
     }
 
-    const [updatedAgent] = await db.update(marketplaceAgents).set(values).where(eq(marketplaceAgents.id, agent.id)).returning();
+    const updatedAgent = await db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(marketplaceAgents)
+        .set(values)
+        .where(eq(marketplaceAgents.id, agent.id))
+        .returning();
+      if (phoneChanged) {
+        // A code sent to the old number must never authenticate the new one.
+        // Invalidate every outstanding purpose in the same transaction as the
+        // phone change, then issue a fresh registration code below.
+        await tx
+          .update(registrationVerifications)
+          .set({ consumedAt: now, expiresAt: now, updatedAt: now })
+          .where(
+            and(
+              eq(registrationVerifications.agentId, agent.id),
+              isNull(registrationVerifications.consumedAt)
+            )
+          );
+        // Do not let a session issued for the old phone continue after the
+        // identity change. Other portal roles and other Scouts are untouched.
+        await tx
+          .update(authSessions)
+          .set({ revokedAt: sql`NOW()::text` })
+          .where(
+            and(
+              eq(authSessions.role, "scout_only"),
+              eq(authSessions.agencyId, agent.agencyId),
+              eq(authSessions.userId, agent.id),
+              eq(authSessions.revokedAt, "")
+            )
+          );
+      }
+      return updated;
+    });
+    if (!updatedAgent) {
+      return Response.json({ error: "Scout profile not found.", code: "SCOUT_NOT_FOUND" }, { status: 404 });
+    }
+
+    let delivery: ReturnType<typeof publicScoutDelivery> | undefined;
+    const shouldIssuePhoneCode =
+      updatedAgent.verificationStatus !== "suspended" &&
+      !updatedAgent.phoneVerifiedAt &&
+      (phoneChanged || updatedAgent.verificationStatus !== "verified");
+    if (shouldIssuePhoneCode) {
+      try {
+        const issued = await issueScoutVerification({
+          agent: updatedAgent,
+          purpose: "registration",
+          idempotencyKey: `registration:${updatedAgent.id}:${updatedAgent.phone}`,
+        });
+        delivery = publicScoutDelivery(issued.delivery);
+      } catch (error) {
+        if (error instanceof ScoutVerificationRateLimitError) return rateLimitResponse(error.retryAfterMs);
+        throw error;
+      }
+    }
+    const [finalAgent] = await db
+      .select()
+      .from(marketplaceAgents)
+      .where(eq(marketplaceAgents.id, agent.id))
+      .limit(1);
+    const safeAgent = finalAgent ?? updatedAgent;
     await writeAuditLog({
       agencyId: actor.agencyId,
       actor,
       action: "scout.profile.update",
       entityType: "marketplace_agent",
       entityId: agent.id,
-      summary: `Scout profile updated (${updatedAgent.verificationStatus})`,
+      summary: `Scout profile updated (${safeAgent.verificationStatus})`,
       before: { phone: agent.phone, whatsappPhone: agent.whatsappPhone, tiktokHandle: agent.tiktokHandle },
-      after: { phone: updatedAgent.phone, whatsappPhone: updatedAgent.whatsappPhone, tiktokHandle: updatedAgent.tiktokHandle, reverify },
+      after: { phone: safeAgent.phone, whatsappPhone: safeAgent.whatsappPhone, tiktokHandle: safeAgent.tiktokHandle, reverify, phoneVerificationRequired: !safeAgent.phoneVerifiedAt },
       ip: request.headers.get("x-forwarded-for") ?? "",
       userAgent: request.headers.get("user-agent") ?? "",
     });
-    return Response.json({ agent: scoutAgentDto(updatedAgent), reverify });
+    return Response.json({
+      agent: scoutAgentDto(safeAgent),
+      reverify,
+      phoneVerificationRequired: !safeAgent.phoneVerifiedAt,
+      delivery,
+      message: delivery
+        ? "Check SMS and WhatsApp for the new one-time phone verification code."
+        : !safeAgent.phoneVerifiedAt
+          ? "Confirm your phone with a recovery code before signing in again."
+          : "Profile saved.",
+    });
   });
 }
 

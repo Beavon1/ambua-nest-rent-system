@@ -58,10 +58,8 @@ export function AdminUnlockAuditTable({
         reason,
         incrementStrike: Boolean(options.incrementStrike),
       };
-      if (options.suspendDays && options.suspendDays > 0) {
-        body.unlocksSuspendedUntil = new Date(
-          Date.now() + options.suspendDays * 24 * 60 * 60 * 1000
-        ).toISOString();
+      if (options.suspendDays) {
+        body.suspendDays = options.suspendDays;
       }
       await api(`/api/admin/house-requests/${requestId}/penalties`, {
         method: "POST",

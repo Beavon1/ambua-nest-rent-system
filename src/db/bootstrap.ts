@@ -17,8 +17,9 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  *
  * 2026-12-19.2 — savepoint-guarded statements, idempotent constraints,
  *                one automatic replay, no statement can run in an aborted txn.
+ * 2026-12-26.1 — additive Scout password/phone-verification schema (0024).
  */
-export const BOOTSTRAP_VERSION = "2026-12-25.9";
+export const BOOTSTRAP_VERSION = "2026-12-26.1";
 
 export interface BootstrapStatus {
   version: string;
@@ -4011,6 +4012,46 @@ $$ LANGUAGE plpgsql`,
       END $$`,
     ];
     for (const statement of viewingFeeDdl) await client.query(statement);
+
+    // Migration 0024 — Scout password auth + one-time phone verification.
+    // Mirrors drizzle/0024_scout_password_auth.sql. The legacy access-code
+    // column remains for old rows, but no plaintext code or password is stored.
+    const scoutPasswordAuthDdl: string[] = [
+      `ALTER TABLE marketplace_agents ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE marketplace_agents ADD COLUMN IF NOT EXISTS phone_verified_at TIMESTAMPTZ NULL`,
+      `ALTER TABLE marketplace_agents ADD COLUMN IF NOT EXISTS registration_code_hash TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE marketplace_agents ADD COLUMN IF NOT EXISTS registration_code_expires_at TIMESTAMPTZ NULL`,
+      `ALTER TABLE marketplace_agents ADD COLUMN IF NOT EXISTS registration_code_consumed_at TIMESTAMPTZ NULL`,
+      `CREATE TABLE IF NOT EXISTS registration_verifications (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL REFERENCES marketplace_agents(id) ON DELETE CASCADE,
+        phone TEXT NOT NULL,
+        whatsapp_phone TEXT NOT NULL DEFAULT '',
+        purpose TEXT NOT NULL DEFAULT 'registration',
+        code_hash TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        consumed_at TIMESTAMPTZ NULL,
+        idempotency_key TEXT NOT NULL,
+        sms_status TEXT NOT NULL DEFAULT 'pending',
+        whatsapp_status TEXT NOT NULL DEFAULT 'pending',
+        sms_provider_id TEXT NOT NULL DEFAULT '',
+        whatsapp_provider_id TEXT NOT NULL DEFAULT '',
+        sms_sent_at TIMESTAMPTZ NULL,
+        whatsapp_sent_at TIMESTAMPTZ NULL,
+        sms_error TEXT NOT NULL DEFAULT '',
+        whatsapp_error TEXT NOT NULL DEFAULT '',
+        sms_attempts INTEGER NOT NULL DEFAULT 0,
+        whatsapp_attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `ALTER TABLE registration_verifications ADD COLUMN IF NOT EXISTS sms_sent_at TIMESTAMPTZ NULL`,
+      `ALTER TABLE registration_verifications ADD COLUMN IF NOT EXISTS whatsapp_sent_at TIMESTAMPTZ NULL`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_registration_verifications_idempotency ON registration_verifications(idempotency_key)`,
+      `CREATE INDEX IF NOT EXISTS idx_registration_verifications_agent_purpose ON registration_verifications(agent_id, purpose, created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_registration_verifications_phone_purpose ON registration_verifications(phone, purpose, created_at)`,
+    ];
+    for (const statement of scoutPasswordAuthDdl) await client.query(statement);
 
     // Beavon Atambo / Ambua Nest Realty (+254 722 712 935) is the verified
     // primary agency profile on the marketplace. Optional: a stale schema must

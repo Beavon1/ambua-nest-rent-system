@@ -56,12 +56,27 @@ export async function POST(
   const incrementStrike = Boolean(body.incrementStrike);
   const reason =
     typeof body.reason === "string" ? body.reason.trim().slice(0, 300) : "";
+  const now = new Date();
+  const suspendDays =
+    typeof body.suspendDays === "number"
+      ? Math.trunc(body.suspendDays)
+      : 0;
+  if (suspendDays !== 0 && (suspendDays < 1 || suspendDays > 365)) {
+    return Response.json(
+      { error: "suspendDays must be between 1 and 365." },
+      { status: 400, headers: NO_STORE }
+    );
+  }
   const suspendedUntilRaw =
     typeof body.unlocksSuspendedUntil === "string"
       ? body.unlocksSuspendedUntil.trim()
       : "";
   let suspendedUntil: Date | null | undefined = undefined;
-  if (body.unlocksSuspendedUntil === null) {
+  if (suspendDays > 0) {
+    suspendedUntil = new Date(
+      now.getTime() + suspendDays * 24 * 60 * 60 * 1000
+    );
+  } else if (body.unlocksSuspendedUntil === null) {
     suspendedUntil = null;
   } else if (suspendedUntilRaw) {
     const parsed = new Date(suspendedUntilRaw);
@@ -73,8 +88,6 @@ export async function POST(
     }
     suspendedUntil = parsed;
   }
-
-  const now = new Date();
   const [existing] = await db
     .select()
     .from(scoutLeadPenalties)

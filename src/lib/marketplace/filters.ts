@@ -11,6 +11,14 @@ import {
   type UnitType,
 } from "./constants";
 import { isManagedBy, type ManagedBy } from "../property-management";
+import {
+  categoryFromStorageUnitType,
+  normalizeUnitCategory,
+  toStorageUnitType,
+  type UnitCategory,
+} from "./unit-categories";
+import { isFreshListing } from "./freshness";
+import { isVisibilityScope, type VisibilityScope } from "./visibility";
 
 export interface ListingFilters {
   unitType: UnitType | "";
@@ -26,6 +34,14 @@ export interface ListingFilters {
   availability: "available" | "all";
   /** `AGENT` | `LANDLORD` (`?managedBy=`); "" = any. Unknown values are ignored. */
   managedBy: ManagedBy | "";
+  /** Canonical uppercase category (`?category=STUDIO`); "" = any. */
+  unitCategory: UnitCategory | "";
+  /** `?freshOnly=1` — only listings verified within the last 14 days. */
+  freshOnly: boolean;
+  /** `?sort=freshness` orders by most-recently verified first. */
+  sort: "freshness" | "default";
+  /** `?visibilityScope=`; "" = the endpoint's default scope set. */
+  visibilityScope: VisibilityScope | "";
   limit: number;
   offset: number;
 }
@@ -63,7 +79,10 @@ export function normalizeUnitTypeInput(raw: string | null | undefined): UnitType
   if (compact === "shop" || compact === "commercialshop" || compact === "commercial" || compact === "stall") {
     return "commercial_shop";
   }
-  return "";
+  // Expanded categories collapse onto their legacy storage bucket here;
+  // exact category filtering uses `unitCategory` (see parseListingFilters).
+  const category = normalizeUnitCategory(raw ?? "");
+  return category ? toStorageUnitType(category) : "";
 }
 
 /**
@@ -93,10 +112,16 @@ export function parseListingFilters(params: SearchParamsLike): ListingFilters {
   const availability = (params.get("availability") ?? "").toLowerCase() === "all" ? "all" : "available";
   const managedByRaw = (params.get("managedBy") ?? "").trim().toUpperCase();
   const managedBy: ManagedBy | "" = isManagedBy(managedByRaw) ? managedByRaw : "";
+  const unitCategory = normalizeUnitCategory(params.get("category") ?? params.get("unit_category") ?? params.get("unitCategory") ?? "");
+  const freshRaw = (params.get("freshOnly") ?? params.get("fresh_only") ?? "").trim().toLowerCase();
+  const freshOnly = freshRaw === "1" || freshRaw === "true" || freshRaw === "yes";
+  const sort = (params.get("sort") ?? "").trim().toLowerCase() === "freshness" ? "freshness" : "default";
+  const visibilityRaw = (params.get("visibilityScope") ?? params.get("visibility_scope") ?? "").trim().toUpperCase();
+  const visibilityScope: VisibilityScope | "" = isVisibilityScope(visibilityRaw) ? visibilityRaw : "";
   const limit = Math.max(1, Math.min(MAX_FEED_PAGE, parseIntSafe(params.get("limit"), DEFAULT_FEED_PAGE)));
   const offset = Math.max(0, Math.min(10_000, parseIntSafe(params.get("offset"), 0)));
 
-  return { unitType, areas, maxRentKes, code, agent, availability, managedBy, limit, offset };
+  return { unitType, areas, maxRentKes, code, agent, availability, managedBy, unitCategory, freshOnly, sort, visibilityScope, limit, offset };
 }
 
 /**
@@ -119,6 +144,9 @@ export interface FilterableListing {
   moderationStatus?: string;
   agentVerificationStatus?: string;
   managedBy?: string;
+  unitCategory?: string;
+  lastVerifiedAt?: string | Date | null;
+  visibilityScope?: string;
 }
 
 /**
@@ -133,6 +161,12 @@ export function matchesListingFilters(listing: FilterableListing, filters: Parti
     return false;
   }
   if (filters.unitType && listing.unitType !== filters.unitType) return false;
+  if (filters.unitCategory) {
+    const category = normalizeUnitCategory(listing.unitCategory ?? "") || categoryFromStorageUnitType(listing.unitType);
+    if (category !== filters.unitCategory) return false;
+  }
+  if (filters.freshOnly && !isFreshListing(listing.lastVerifiedAt ?? null)) return false;
+  if (filters.visibilityScope && listing.visibilityScope && listing.visibilityScope.trim().toUpperCase() !== filters.visibilityScope) return false;
   if (filters.managedBy && listing.managedBy && listing.managedBy !== filters.managedBy) return false;
   if (filters.areas && filters.areas.length > 0) {
     const area = canonicalArea(listing.eldoretArea);
@@ -149,12 +183,15 @@ export function filterListings<T extends FilterableListing>(listings: T[], filte
 /** `https://www.ambuanestrealty.co.ke/houses?type=1br&area=Langas&max_rent=10000` */
 export function buildHousesUrl(
   base: string,
-  filters: Partial<Pick<ListingFilters, "unitType" | "areas" | "maxRentKes" | "code">>
+  filters: Partial<Pick<ListingFilters, "unitType" | "areas" | "maxRentKes" | "code" | "unitCategory" | "freshOnly" | "sort">>
 ): string {
   const url = new URL("/houses", base.endsWith("/") ? base : `${base}/`);
   if (filters.code) url.searchParams.set("code", filters.code);
-  if (filters.unitType) url.searchParams.set("type", filters.unitType);
+  if (filters.unitCategory) url.searchParams.set("category", filters.unitCategory);
+  else if (filters.unitType) url.searchParams.set("type", filters.unitType);
   if (filters.areas && filters.areas.length) url.searchParams.set("area", filters.areas.join(","));
   if (filters.maxRentKes && filters.maxRentKes > 0) url.searchParams.set("max_rent", String(filters.maxRentKes));
+  if (filters.freshOnly) url.searchParams.set("freshOnly", "1");
+  if (filters.sort === "freshness") url.searchParams.set("sort", "freshness");
   return url.toString();
 }

@@ -2,7 +2,8 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { requireRoles, resolveActorContext } from "@/lib/rbac";
-import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
+import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/rate-limit";
+import { validateVideoDurationSeconds } from "@/lib/marketplace/video-first";
 import { buildObjectKey, getR2Config, presignR2Upload, validateUpload, MAX_UPLOAD_BYTES, ALLOWED_UPLOAD_TYPES } from "@/lib/marketplace/r2";
 import { resolveMarketplaceActor } from "@/lib/marketplace/server";
 
@@ -12,6 +13,8 @@ const schema = z.object({
   kind: z.enum(["video", "image"]),
   contentType: z.string().trim().min(3).max(80),
   sizeBytes: z.coerce.number().int().positive(),
+  /** Declared walkthrough duration (seconds); capped at 300 when provided. */
+  durationSeconds: z.coerce.number().optional(),
   fileName: z.string().trim().max(200).optional().default(""),
 });
 
@@ -45,9 +48,18 @@ export async function POST(request: NextRequest) {
 
     const limit = checkRateLimit({ key: "r2-presign", limit: 60, windowMs: 60 * 60_000, identity: resolved.agent.id });
     if (!limit.ok) return rateLimitResponse(limit.retryAfterMs);
+    const ipLimit = checkRateLimit({ key: "r2-presign-ip", limit: 120, windowMs: 60 * 60_000, identity: clientIpFromRequest(request) });
+    if (!ipLimit.ok) return rateLimitResponse(ipLimit.retryAfterMs);
 
     const parsed = schema.safeParse(body);
     if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid upload request" }, { status: 400 });
+
+    if (parsed.data.durationSeconds !== undefined && parsed.data.kind === "video") {
+      const duration = validateVideoDurationSeconds(parsed.data.durationSeconds);
+      if (!duration.ok) {
+        return Response.json({ error: duration.error, code: "VIDEO_DURATION_INVALID" }, { status: 400 });
+      }
+    }
 
     const validation = validateUpload(parsed.data);
     if (!validation.ok || !validation.kind || !validation.extension) {

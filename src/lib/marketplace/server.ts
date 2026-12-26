@@ -5,7 +5,7 @@
  * the API routes stay thin and the pure modules stay testable.
  */
 import crypto from "crypto";
-import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   agencies,
@@ -25,6 +25,12 @@ import type { InboundTextMessage, MatchOutcome, MatchedListing, MatcherStore } f
 import type { MarketplaceActor } from "./policy";
 import { tiktokEmbedUrl, tiktokProfileUrl } from "./tiktok";
 import { DEFAULT_MANAGED_BY, isManagedBy, type ManagedBy } from "../property-management";
+import { computeFreshness, freshnessCutoff, type Freshness } from "./freshness";
+import { categoryFromStorageUnitType, toStorageUnitType } from "./unit-categories";
+import { normalizeVisibilityScope, type VisibilityScope } from "./visibility";
+import { deriveMediaKind } from "./video-first";
+import { redactDiscoverContacts } from "./dto";
+import { serverPhoneHmac } from "./phone-hmac";
 
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(10).toString("hex")}`;
@@ -117,8 +123,18 @@ export interface PublicListing {
   /** Approximate landmark parsed from the public caption ("near Tamasha"), or "". */
   landmark: string;
   videoUrl: string;
+  /** `VIDEO` when a walkthrough exists, else `IMAGE` (migration 0026). */
+  mediaKind: "VIDEO" | "IMAGE";
   /** Canonical TikTok video URL when the walkthrough is a TikTok post (else null). */
   tiktokVideoUrl: string | null;
+  /** Mirror of `tiktokVideoUrl` under the spec name `tiktok_url`. */
+  tiktokUrl: string | null;
+  /** Canonical uppercase category (BEDSITTER, STUDIO, 1BR, …). */
+  unitCategory: string;
+  /** Only PUBLIC listings ever appear in the public feed. */
+  visibilityScope: VisibilityScope;
+  lastVerifiedAt: string;
+  freshness: Freshness;
   /** Numeric TikTok post id; the feed renders TikTok's embed player for it. */
   tiktokVideoId: string | null;
   /** Ready-to-use embed iframe src, or null. */
@@ -181,7 +197,15 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
     viewingFeeKes: typeof listing.viewingFeeKes === "number" && listing.viewingFeeKes > 0 ? listing.viewingFeeKes : null,
     landmark: extractApproximateLandmark(listing.title, listing.description),
     videoUrl: listing.videoUrl,
+    mediaKind: listing.mediaKind === "VIDEO" || listing.mediaKind === "IMAGE"
+      ? listing.mediaKind
+      : deriveMediaKind({ videoUrl: listing.videoUrl, tiktokVideoId, tiktokVideoUrl: listing.tiktokVideoUrl }),
     tiktokVideoUrl: listing.tiktokVideoUrl || null,
+    tiktokUrl: listing.tiktokUrl || listing.tiktokVideoUrl || null,
+    unitCategory: listing.unitCategory || categoryFromStorageUnitType(listing.unitType),
+    visibilityScope: normalizeVisibilityScope(listing.visibilityScope),
+    lastVerifiedAt: (listing.lastVerifiedAt ?? listing.lastConfirmedAt).toISOString(),
+    freshness: computeFreshness(listing.lastVerifiedAt ?? listing.lastConfirmedAt),
     tiktokVideoId,
     tiktokEmbedUrl: tiktokVideoId ? tiktokEmbedUrl(tiktokVideoId) : null,
     thumbnailUrl: listing.thumbnailUrl,
@@ -233,12 +257,17 @@ function agentKeyMatches(key: string) {
   return sql`(${squash(marketplaceAgents.agencyName)} = ${key} OR ${squash(marketplaceAgents.tiktokHandle)} = ${key} OR ${squash(marketplaceAgents.id)} = ${key})`;
 }
 
-function publicWhere(filters: Partial<ListingFilters>) {
+function listingWhere(filters: Partial<ListingFilters>, opts: { scoutDiscover?: boolean } = {}) {
   const conditions = [
     eq(propertyListings.moderationStatus, "live"),
     eq(marketplaceAgents.verificationStatus, "verified"),
     sql`${propertyListings.auditStatus} <> 'blocked'`,
   ];
+  if (opts.scoutDiscover) {
+    conditions.push(sql`COALESCE(NULLIF(${propertyListings.visibilityScope}, ''), 'PUBLIC') IN ('PUBLIC', 'VERIFIED_SCOUTS')`);
+  } else {
+    conditions.push(sql`COALESCE(NULLIF(${propertyListings.visibilityScope}, ''), 'PUBLIC') = 'PUBLIC'`);
+  }
   if (filters.code) conditions.push(eq(propertyListings.listingCode, filters.code));
   const agentKey = normalizeAgentKey(filters.agent ?? "");
   if (agentKey) conditions.push(agentKeyMatches(agentKey));
@@ -246,15 +275,34 @@ function publicWhere(filters: Partial<ListingFilters>) {
     conditions.push(eq(propertyListings.availabilityStatus, "available"));
   }
   if (filters.unitType) conditions.push(eq(propertyListings.unitType, filters.unitType));
+  if (filters.unitCategory) {
+    conditions.push(
+      or(
+        eq(propertyListings.unitCategory, filters.unitCategory),
+        and(
+          eq(propertyListings.unitCategory, ""),
+          eq(propertyListings.unitType, toStorageUnitType(filters.unitCategory))
+        )
+      )!
+    );
+  }
+  if (filters.freshOnly) {
+    conditions.push(gte(propertyListings.lastVerifiedAt, freshnessCutoff()));
+  }
   if (filters.managedBy) conditions.push(eq(propertyListings.managedBy, filters.managedBy));
   if (filters.areas && filters.areas.length) conditions.push(inArray(propertyListings.eldoretArea, filters.areas as string[]));
   if (filters.maxRentKes && filters.maxRentKes > 0) conditions.push(lte(propertyListings.monthlyRentKes, filters.maxRentKes));
   return and(...conditions);
 }
 
+function publicWhere(filters: Partial<ListingFilters>) {
+  return listingWhere(filters);
+}
+
 /** Public feed: live listings from verified agents, newest confirmation first. */
 export async function listPublicListings(filters: ListingFilters): Promise<{ items: PublicListing[]; total: number }> {
   const where = publicWhere(filters);
+  const freshnessFirst = filters.sort === "freshness";
   const rows = await db
     .select({ listing: propertyListings, agent: agentPublicColumns })
     .from(propertyListings)
@@ -262,7 +310,9 @@ export async function listPublicListings(filters: ListingFilters): Promise<{ ite
     .where(where)
     .orderBy(
       sql`CASE WHEN ${propertyListings.availabilityStatus} = 'available' THEN 0 ELSE 1 END`,
-      desc(propertyListings.lastConfirmedAt),
+      ...(freshnessFirst
+        ? [desc(propertyListings.lastVerifiedAt), desc(propertyListings.lastConfirmedAt)]
+        : [desc(propertyListings.lastConfirmedAt)]),
       desc(propertyListings.createdAt)
     )
     .limit(filters.limit)
@@ -283,6 +333,56 @@ export async function getPublicListingByCode(code: string): Promise<PublicListin
     .where(publicWhere({ code, availability: "all" }))
     .limit(1);
   return row ? toPublicListing(row) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Verified-scout discover feed (VERIFIED_SCOUTS + PUBLIC, contacts redacted)
+// ---------------------------------------------------------------------------
+
+export type ScoutDiscoverListing = Omit<PublicListing, "agent"> & {
+  agent: Omit<PublicListing["agent"], "phone" | "whatsappPhone">;
+};
+
+/** Public DTO with every raw phone stripped — owner/landlord contacts stay private. */
+export function toDiscoverListing(row: ListingWithAgent): ScoutDiscoverListing {
+  return redactDiscoverContacts(toPublicListing(row)) as ScoutDiscoverListing;
+}
+
+export async function listScoutDiscoverListings(
+  filters: ListingFilters
+): Promise<{ items: ScoutDiscoverListing[]; total: number }> {
+  const where = listingWhere(filters, { scoutDiscover: true });
+  const freshnessFirst = filters.sort === "freshness";
+  const rows = await db
+    .select({ listing: propertyListings, agent: agentPublicColumns })
+    .from(propertyListings)
+    .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
+    .where(where)
+    .orderBy(
+      sql`CASE WHEN ${propertyListings.availabilityStatus} = 'available' THEN 0 ELSE 1 END`,
+      ...(freshnessFirst
+        ? [desc(propertyListings.lastVerifiedAt), desc(propertyListings.lastConfirmedAt)]
+        : [desc(propertyListings.lastConfirmedAt)]),
+      desc(propertyListings.createdAt)
+    )
+    .limit(filters.limit)
+    .offset(filters.offset);
+  const [count] = await db
+    .select({ total: sql<number>`COUNT(*)::int` })
+    .from(propertyListings)
+    .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
+    .where(where);
+  return { items: rows.map(toDiscoverListing), total: Number(count?.total ?? 0) };
+}
+
+export async function getScoutDiscoverListingByCode(code: string): Promise<ScoutDiscoverListing | null> {
+  const [row] = await db
+    .select({ listing: propertyListings, agent: agentPublicColumns })
+    .from(propertyListings)
+    .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
+    .where(listingWhere({ code, availability: "all" }, { scoutDiscover: true }))
+    .limit(1);
+  return row ? toDiscoverListing(row) : null;
 }
 
 /**
@@ -408,7 +508,12 @@ export const pgMatcherStore: MatcherStore = {
       id: newId("hreq"),
       clientName: input.clientName.slice(0, 120),
       clientPhone: input.clientPhone,
+      phoneHmac: serverPhoneHmac(input.clientPhone),
       unitType: input.intent.unitType,
+      unitCategory: categoryFromStorageUnitType(input.intent.unitType),
+      estate: input.intent.areas[0] ?? "",
+      budgetKes: input.intent.maxBudgetKes,
+      expiresAt: new Date(Date.now() + 30 * 86_400_000),
       preferredAreas: input.intent.areas as EldoretArea[],
       maxBudgetKes: input.intent.maxBudgetKes,
       notes: input.rawText.slice(0, 1000),

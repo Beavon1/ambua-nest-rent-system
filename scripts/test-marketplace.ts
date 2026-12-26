@@ -113,7 +113,14 @@ test("single-room listings are rejected explicitly", () => {
     const result = validateUnitType(unit);
     assert.equal(result.ok, true, unit);
   }
-  assert.equal(validateUnitType("studio").ok, false);
+  // Expanded categories (0026): studio is now a valid category mapping to
+  // the legacy bedsitter storage bucket; single rooms above stay rejected.
+  const studio = validateUnitType("studio");
+  assert.equal(studio.ok, true);
+  if (studio.ok) {
+    assert.equal(studio.unitCategory, "STUDIO");
+    assert.equal(studio.unitType, "bedsitter");
+  }
 });
 
 // ---------------------------------------------------------------------------

@@ -158,6 +158,60 @@ export async function resolveTikTokShortLink(
  * Full server-side resolution: parse, follow share links, and return the
  * canonical `{ videoId, handle, videoUrl }` that gets stored.
  */
+/** Hosts allowed for strict https-only TikTok URLs (growth spec §0/§2). */
+export const STRICT_TIKTOK_HOSTS = new Set([
+  "tiktok.com",
+  "www.tiktok.com",
+  "m.tiktok.com",
+  "vm.tiktok.com",
+  "vt.tiktok.com",
+]);
+
+export type StrictTikTokUrlResult = { ok: true; url: string } | { ok: false; error: string };
+
+/**
+ * Strict validator for user-supplied TikTok URLs stored/displayed as links:
+ * https-only, exact allowlisted hosts, no credentials, no port, no
+ * whitespace/backslash tricks, and the path must look like a TikTok video
+ * or short share link. Rejects `javascript:`, `data:`, look-alike hosts
+ * (`tiktok.com.evil.com`, `evil-tiktok.com`) and userinfo host spoofs
+ * (`https://www.tiktok.com@evil.com/…`). Resolution to a canonical video
+ * still goes through `resolveTikTokVideo` server-side.
+ */
+export function validateTikTokUrlStrict(raw: unknown): StrictTikTokUrlResult {
+  if (typeof raw !== "string" || !raw.trim()) return { ok: false, error: "Paste a TikTok video link." };
+  const value = raw.trim();
+  if (value.length > MAX_LINK_LENGTH) return { ok: false, error: "That link is too long." };
+  if (/[\s\\]/.test(value) || /[\u0000-\u001f\u007f]/.test(value)) {
+    return { ok: false, error: "That is not a valid TikTok link." };
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return { ok: false, error: "That is not a valid TikTok link." };
+  }
+  if (url.protocol !== "https:") return { ok: false, error: "TikTok links must use https://." };
+  if (url.username || url.password || url.port) return { ok: false, error: "That is not a plain TikTok link." };
+  const host = url.hostname.toLowerCase();
+  if (!STRICT_TIKTOK_HOSTS.has(host)) {
+    return { ok: false, error: "Only TikTok links (tiktok.com or vm.tiktok.com) over https are accepted." };
+  }
+  const path = url.pathname;
+  const isShortHost = SHORT_HOSTS.has(host);
+  const looksLikeVideo =
+    /^\/(?:@([A-Za-z0-9._]{2,24})\/)?(?:video|v)\/([0-9]{10,25})(?:\.html)?\/?$/.test(path) ||
+    /^\/t\/[A-Za-z0-9]+\/?$/.test(path) ||
+    (isShortHost && /^\/[A-Za-z0-9]+\/?$/.test(path));
+  if (!looksLikeVideo) return { ok: false, error: NOT_A_VIDEO };
+  return { ok: true, url: `https://${host}${path}` };
+}
+
+/** Boolean form of `validateTikTokUrlStrict` for quick guards. */
+export function isStrictTikTokUrl(raw: unknown): boolean {
+  return validateTikTokUrlStrict(raw).ok;
+}
+
 export async function resolveTikTokVideo(raw: unknown, fetchImpl: typeof fetch = fetch): Promise<TikTokVideoResolution> {
   const parsed = parseTikTokVideoLink(raw);
   const resolved = parsed.kind === "short" ? await resolveTikTokShortLink(parsed.url, fetchImpl) : parsed;

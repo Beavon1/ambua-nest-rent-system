@@ -1,8 +1,9 @@
 import crypto from "crypto";
-import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, ne, or, sql } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { db } from "@/db";
 import {
+  clientBlacklist,
   houseRequestClaims,
   houseRequestPhoneUnlocks,
   houseRequests,
@@ -21,6 +22,13 @@ import {
 import { MAX_ACTIVE_CLAIMS_PER_REQUEST } from "@/lib/marketplace/request-unlock";
 import { isPlatformOwnerActor, resolveMarketplaceActor } from "@/lib/marketplace/server";
 import { resolveActorContext } from "@/lib/rbac";
+import { checkRateLimit, clientIpFromRequest } from "@/lib/rate-limit";
+import { writeAuditLog } from "@/lib/audit";
+import { serverPhoneHmac } from "@/lib/marketplace/phone-hmac";
+import { isAllowedMutationOrigin, originDeniedResponse } from "@/lib/marketplace/security";
+import { phoneHashFor } from "@/lib/marketplace/trust-server";
+import { decidePitchBlacklist } from "@/lib/marketplace/trust";
+import { normalizeUnitCategory, toStorageUnitType } from "@/lib/marketplace/unit-categories";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -29,6 +37,13 @@ const NO_STORE = { "Cache-Control": "no-store" };
  * Validates with normalizeHouseRequestInput(), normalizes phone via src/lib/phone.ts,
  * assigns REQ-ELD- code, and inserts with status = "open".
  */
+function rateLimited(retryAfterMs: number) {
+  return Response.json(
+    { error: "Too many requests. Please wait and try again.", code: "RATE_LIMITED" },
+    { status: 429, headers: { ...NO_STORE, "Retry-After": String(Math.max(1, Math.ceil(retryAfterMs / 1000))) } }
+  );
+}
+
 export async function POST(request: NextRequest) {
   let body: Record<string, unknown> = {};
   try {
@@ -39,6 +54,16 @@ export async function POST(request: NextRequest) {
       { status: 400, headers: NO_STORE }
     );
   }
+
+  // Honeypot: bots fill `website`; humans never see it. Pretend success.
+  if (typeof body.website === "string" && body.website.trim()) {
+    return Response.json({ ok: true }, { status: 201, headers: NO_STORE });
+  }
+  if (!isAllowedMutationOrigin(request)) return originDeniedResponse();
+
+  const ip = clientIpFromRequest(request);
+  const ipLimit = checkRateLimit({ key: "house-request-create", limit: 10, windowMs: 10 * 60_000, identity: ip });
+  if (!ipLimit.ok) return rateLimited(ipLimit.retryAfterMs);
 
   const parsed = normalizeHouseRequestInput(body);
   if (!parsed.ok) {
@@ -52,6 +77,7 @@ export async function POST(request: NextRequest) {
     clientName,
     requesterPhone,
     unitType,
+    unitCategory,
     area,
     preferredAreas,
     budgetMaxKes,
@@ -60,6 +86,47 @@ export async function POST(request: NextRequest) {
     listingCode,
   } = parsed.data;
 
+  // Per-account (per-phone-HMAC) limit on top of the per-IP limit.
+  const phoneHmac = serverPhoneHmac(requesterPhone);
+  if (phoneHmac) {
+    const phoneLimit = checkRateLimit({ key: "house-request-phone", limit: 5, windowMs: 10 * 60_000, identity: phoneHmac });
+    if (!phoneLimit.ok) return rateLimited(phoneLimit.retryAfterMs);
+  }
+
+  // Idempotency: a retried submission (double-tap, network retry) returns the
+  // original request instead of creating a duplicate.
+  const rawIdempotencyKey =
+    request.headers.get("idempotency-key") ??
+    (typeof body.idempotencyKey === "string" ? body.idempotencyKey : "");
+  const idempotencyKey = rawIdempotencyKey.trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80);
+  if (idempotencyKey) {
+    const [existing] = await db
+      .select()
+      .from(houseRequests)
+      .where(eq(houseRequests.idempotencyKey, idempotencyKey))
+      .limit(1);
+    if (existing) {
+      return Response.json(
+        {
+          id: existing.id,
+          requestCode: existing.requestCode,
+          status: existing.status,
+          statusUpper: existing.status.toUpperCase(),
+          area: existing.area,
+          estate: existing.estate || existing.area,
+          unitType: existing.unitType,
+          unitCategory: existing.unitCategory,
+          budgetMaxKes: existing.budgetMaxKes,
+          budgetKes: existing.budgetKes || existing.budgetMaxKes,
+          expiresAt: existing.expiresAt,
+          maskedPhone: maskPhoneForFeed(existing.requesterPhone || existing.clientPhone),
+          idempotentReplay: true,
+        },
+        { status: 200, headers: NO_STORE }
+      );
+    }
+  }
+
   const id = `req_${crypto.randomUUID()}`;
   const [countRow] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -67,34 +134,88 @@ export async function POST(request: NextRequest) {
   const nextSeq = (countRow?.count ?? 0) + 1;
   const requestCode = formatRequestCode(nextSeq);
 
-  const [created] = await db
-    .insert(houseRequests)
-    .values({
-      id,
-      requestCode,
-      clientName,
-      clientPhone: requesterPhone,
-      requesterPhone,
-      unitType,
-      area,
-      preferredAreas,
-      maxBudgetKes: budgetMaxKes,
-      budgetMaxKes,
-      notes,
-      source,
-      listingCode,
-      status: "open",
-    })
-    .returning();
+  const expiresAt = new Date(Date.now() + 30 * 86_400_000);
+  let created;
+  try {
+    [created] = await db
+      .insert(houseRequests)
+      .values({
+        id,
+        requestCode,
+        clientName,
+        clientPhone: requesterPhone,
+        requesterPhone,
+        phoneHmac,
+        unitType,
+        unitCategory,
+        estate: area,
+        budgetKes: budgetMaxKes,
+        expiresAt,
+        idempotencyKey,
+        area,
+        preferredAreas,
+        maxBudgetKes: budgetMaxKes,
+        budgetMaxKes,
+        notes,
+        source,
+        listingCode,
+        status: "open",
+      })
+      .returning();
+  } catch (error) {
+    // Lost an idempotency race: return the winning row.
+    if (idempotencyKey && (error as { code?: string })?.code === "23505") {
+      const [existing] = await db
+        .select()
+        .from(houseRequests)
+        .where(eq(houseRequests.idempotencyKey, idempotencyKey))
+        .limit(1);
+      if (existing) {
+        return Response.json(
+          { id: existing.id, requestCode: existing.requestCode, status: existing.status, idempotentReplay: true },
+          { status: 200, headers: NO_STORE }
+        );
+      }
+    }
+    throw error;
+  }
+
+  // Append-only audit (never the raw phone — masked + HMAC prefix only).
+  await writeAuditLog({
+    agencyId: "",
+    actorRole: "public",
+    actorName: "House request (web)",
+    actorPortal: "public",
+    action: "house_request.create",
+    entityType: "house_request",
+    entityId: created.id,
+    summary: `${created.requestCode} ${unitCategory} in ${area} — budget KES ${budgetMaxKes}`,
+    after: {
+      requestCode: created.requestCode,
+      estate: area,
+      unitCategory,
+      budgetKes: budgetMaxKes,
+      expiresAt: expiresAt.toISOString(),
+      maskedPhone: maskPhoneForFeed(created.requesterPhone || created.clientPhone),
+      phoneHmacRef: phoneHmac.slice(0, 10),
+    },
+    ip,
+    userAgent: request.headers.get("user-agent") ?? "",
+  });
 
   return Response.json(
     {
       id: created.id,
       requestCode: created.requestCode,
       status: created.status,
+      statusUpper: created.status.toUpperCase(),
       area: created.area,
+      estate: created.estate || created.area,
       unitType: created.unitType,
+      unitCategory: created.unitCategory,
       budgetMaxKes: created.budgetMaxKes,
+      budgetKes: created.budgetKes || created.budgetMaxKes,
+      expiresAt: created.expiresAt,
       maskedPhone: maskPhoneForFeed(created.requesterPhone || created.clientPhone),
     },
     { status: 201, headers: NO_STORE }
@@ -137,7 +258,7 @@ export async function GET(request: NextRequest) {
 
   const url = new URL(request.url);
   const statusParam = (url.searchParams.get("status") ?? "open").trim().toLowerCase();
-  const areaParam = (url.searchParams.get("area") ?? "").trim();
+  const areaParam = (url.searchParams.get("area") ?? url.searchParams.get("estate") ?? "").trim();
   const unitTypeParam = (url.searchParams.get("unitType") ?? "").trim().toLowerCase();
 
   const conditions = [];
@@ -165,7 +286,15 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  if (unitTypeParam) {
+  const categoryParam = normalizeUnitCategory(url.searchParams.get("category") ?? unitTypeParam);
+  if (categoryParam) {
+    conditions.push(
+      or(
+        eq(houseRequests.unitCategory, categoryParam),
+        eq(houseRequests.unitType, toStorageUnitType(categoryParam))
+      )!
+    );
+  } else if (unitTypeParam) {
     conditions.push(eq(houseRequests.unitType, unitTypeParam));
   }
 
@@ -223,6 +352,30 @@ export async function GET(request: NextRequest) {
     for (const u of unlocks) unlockedSet.add(u.requestId);
   }
 
+  // Blacklist warnings per request: batch-lookup statuses for both HMAC
+  // flavours (new phone_hmac + legacy blacklist hash). Statuses only —
+  // reasons, notes and reporters never leave the server.
+  const hashToStatuses = new Map<string, string[]>();
+  const allHashes = new Set<string>();
+  const hashesByRequest = new Map<string, string[]>();
+  for (const row of rows) {
+    const rawPhone = row.requesterPhone || row.clientPhone;
+    const hashes = [...new Set([row.phoneHmac, serverPhoneHmac(rawPhone), phoneHashFor(rawPhone)].filter(Boolean) as string[])];
+    hashesByRequest.set(row.id, hashes);
+    for (const h of hashes) allHashes.add(h);
+  }
+  if (allHashes.size) {
+    const flagRows = await db
+      .select({ phoneHash: clientBlacklist.phoneHash, status: clientBlacklist.status })
+      .from(clientBlacklist)
+      .where(and(inArray(clientBlacklist.phoneHash, [...allHashes]), ne(clientBlacklist.status, "CLEARED")));
+    for (const flag of flagRows) {
+      const list = hashToStatuses.get(flag.phoneHash) ?? [];
+      list.push(flag.status);
+      hashToStatuses.set(flag.phoneHash, list);
+    }
+  }
+
   const canSeeAllPhones = isAdmin || isPrimaryAgent;
 
   const payload = rows.map((row) => {
@@ -232,14 +385,23 @@ export async function GET(request: NextRequest) {
     const isUnlocked = canSeeAllPhones || hasActiveClaim || hasPriorUnlock;
     const activeClaimsCount = activeCountByReq.get(row.id) ?? 0;
 
+    const clientCheck = decidePitchBlacklist(
+      (hashesByRequest.get(row.id) ?? []).flatMap((h) => hashToStatuses.get(h) ?? [])
+    );
     return {
       id: row.id,
       requestCode: row.requestCode || "",
       clientName: row.clientName || "Tenant",
       unitType: row.unitType,
+      unitCategory: row.unitCategory,
       area: row.area || row.preferredAreas[0] || "",
+      estate: row.estate || row.area || row.preferredAreas[0] || "",
       preferredAreas: row.preferredAreas,
       budgetMaxKes: row.budgetMaxKes || row.maxBudgetKes || 0,
+      budgetKes: row.budgetKes || row.budgetMaxKes || row.maxBudgetKes || 0,
+      expiresAt: row.expiresAt,
+      statusUpper: row.status.toUpperCase(),
+      clientCheck: { level: clientCheck.level, blocking: clientCheck.blocking, message: clientCheck.message },
       notes: row.notes,
       source: row.source,
       listingCode: row.listingCode,

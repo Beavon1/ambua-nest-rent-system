@@ -16,6 +16,8 @@ import { parseViewingFeeKes, VIEWING_FEE_FIELD } from "@/lib/marketplace/listing
 import { planListingMedia, SCOUT_R2_UPLOADS_DISABLED_MESSAGE } from "@/lib/marketplace/listing-media";
 import { auditPatch, getListingPhoneHistory, recordListingPhoneChanges, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
 import { evaluateListingAudit, type ListingAuditResult } from "@/lib/marketplace/tiktok-audit";
+import { deriveMediaKind } from "@/lib/marketplace/video-first";
+import { normalizeUnitCategory } from "@/lib/marketplace/unit-categories";
 
 export const dynamic = "force-dynamic";
 
@@ -97,17 +99,21 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       case "mark_taken":
         patch.availabilityStatus = "taken";
         patch.lastConfirmedAt = new Date();
+        patch.lastVerifiedAt = new Date();
         break;
       case "mark_reserved":
         patch.availabilityStatus = "reserved";
         patch.lastConfirmedAt = new Date();
+        patch.lastVerifiedAt = new Date();
         break;
       case "mark_available":
         patch.availabilityStatus = "available";
         patch.lastConfirmedAt = new Date();
+        patch.lastVerifiedAt = new Date();
         break;
       case "confirm":
         patch.lastConfirmedAt = new Date();
+        patch.lastVerifiedAt = new Date();
         break;
       case "archive":
         patch.moderationStatus = "archived";
@@ -119,7 +125,14 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
           const unit = validateUnitType(data.unitType);
           if (!unit.ok) return Response.json({ error: unit.error, code: "UNIT_TYPE_NOT_ALLOWED" }, { status: 400 });
           patch.unitType = unit.unitType;
+          patch.unitCategory = unit.unitCategory;
         }
+        if (data.unitCategory !== undefined) {
+          const category = normalizeUnitCategory(data.unitCategory);
+          if (!category) return Response.json({ error: "unitCategory must be a supported unit category.", code: "UNIT_TYPE_NOT_ALLOWED" }, { status: 400 });
+          patch.unitCategory = category;
+        }
+        if (data.visibilityScope !== undefined) patch.visibilityScope = data.visibilityScope;
         if (data.eldoretArea !== undefined) {
           const area = canonicalArea(data.eldoretArea);
           if (!area) return Response.json({ error: "Pick a supported Eldoret estate." }, { status: 400 });
@@ -145,26 +158,33 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
           return Response.json({ error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE, code: "SCOUT_R2_UPLOADS_DISABLED" }, { status: 400 });
         }
         const mediaChecks: Array<Promise<string | null>> = [];
-        if (data.videoUrl !== undefined || data.tiktokVideoUrl !== undefined) {
+        const tiktokInput = data.tiktokVideoUrl ?? data.tiktokUrl;
+        if (data.videoUrl !== undefined || tiktokInput !== undefined || data.draft !== undefined) {
           const media = await planListingMedia(
             { videoUrl: listing.videoUrl, tiktokVideoId: listing.tiktokVideoId, tiktokVideoUrl: listing.tiktokVideoUrl },
-            { videoUrl: data.videoUrl, tiktokVideoUrl: data.tiktokVideoUrl },
+            { videoUrl: data.videoUrl, tiktokVideoUrl: tiktokInput },
             fetch,
-            { tiktokOnly: isScout }
+            {
+              tiktokOnly: isScout,
+              requireUploadedVideo: !isScout && data.draft !== true && data.publish !== false,
+              allowDraft: data.draft === true || data.publish === false,
+            }
           );
           if (!media.ok) return Response.json({ error: media.error, code: media.code }, { status: 400 });
           patch.videoUrl = media.patch.videoUrl;
+          patch.mediaKind = deriveMediaKind(media.patch);
           patch.tiktokVideoId = media.patch.tiktokVideoId;
           patch.tiktokVideoUrl = media.patch.tiktokVideoUrl;
-          if (!isScout) mediaChecks.push(verifyMediaUrl(media.patch.videoUrl, "video"));
+          patch.tiktokUrl = media.patch.tiktokVideoUrl;
+          if (!isScout) mediaChecks.push(verifyMediaUrl(media.patch.videoUrl, "video", listing.agentId));
         }
         if (data.thumbnailUrl !== undefined) {
           patch.thumbnailUrl = isScout ? "" : data.thumbnailUrl;
-          if (!isScout) mediaChecks.push(verifyMediaUrl(data.thumbnailUrl, "image"));
+          if (!isScout) mediaChecks.push(verifyMediaUrl(data.thumbnailUrl, "image", listing.agentId));
         }
         if (data.photoUrls !== undefined) {
           patch.photoUrls = isScout ? [] : data.photoUrls;
-          if (!isScout) mediaChecks.push(...data.photoUrls.map((url) => verifyMediaUrl(url, "image")));
+          if (!isScout) mediaChecks.push(...data.photoUrls.map((url) => verifyMediaUrl(url, "image", listing.agentId)));
         }
         const mediaError = (await Promise.all(mediaChecks)).find(Boolean);
         if (mediaError) return Response.json({ error: mediaError, code: "MEDIA_REJECTED" }, { status: 400 });
@@ -264,6 +284,8 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
         moderationStatus: updated.moderationStatus,
         auditStatus: updated.auditStatus,
         riskScore: updated.riskScore,
+        visibilityScope: updated.visibilityScope,
+        mediaKind: updated.mediaKind,
         viewingFeeKes: updated.viewingFeeKes,
         phoneChanges: phoneChanges.map((change) => ({ phoneType: change.phoneType, oldPhone: change.oldPhone, newPhone: change.newPhone })),
       },

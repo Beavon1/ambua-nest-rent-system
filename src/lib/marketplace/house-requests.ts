@@ -5,8 +5,14 @@
  * and `tsx --test` suites.
  */
 
-import { canonicalArea, isUnitType, type EldoretArea, type UnitType } from "@/lib/marketplace/constants";
+import { canonicalArea, type EldoretArea, type UnitType } from "@/lib/marketplace/constants";
 import { normalizeKenyanPhone } from "@/lib/phone";
+import { parseBudgetKes } from "@/lib/marketplace/intent-parser";
+import {
+  normalizeUnitCategory,
+  toStorageUnitType,
+  type UnitCategory,
+} from "@/lib/marketplace/unit-categories";
 
 export const REQUEST_CODE_PREFIX = "REQ-ELD-";
 
@@ -43,10 +49,14 @@ export interface RawHouseRequestInput {
   requesterPhone?: unknown;
   phone?: unknown;
   unitType?: unknown;
+  unitCategory?: unknown;
+  category?: unknown;
   area?: unknown;
   preferredAreas?: unknown;
   maxBudgetKes?: unknown;
   budgetMaxKes?: unknown;
+  budgetKes?: unknown;
+  budget?: unknown;
   notes?: unknown;
   source?: unknown;
   listingCode?: unknown;
@@ -55,7 +65,10 @@ export interface RawHouseRequestInput {
 export interface NormalizedHouseRequestInput {
   clientName: string;
   requesterPhone: string;
+  /** Legacy storage value (see unit-categories.toStorageUnitType). */
   unitType: UnitType;
+  /** Canonical uppercase category (BEDSITTER, STUDIO, 1BR, …). */
+  unitCategory: UnitCategory;
   area: EldoretArea;
   preferredAreas: EldoretArea[];
   budgetMaxKes: number;
@@ -72,14 +85,26 @@ function asTrimmedString(value: unknown, maxLen: number): string {
   return typeof value === "string" ? value.trim().slice(0, maxLen) : "";
 }
 
-function asBudgetKes(value: unknown): number {
+/**
+ * Parses a budget in any form tenants actually type: `8k`, `15K`, `12.5k`,
+ * `KES 12,000`, `ksh 12000`, `under 20000`, plain numbers. Returns 0 when no
+ * usable amount is present.
+ */
+export function parseShorthandBudgetKes(value: unknown): number {
   if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.round(value));
-  if (typeof value === "string") {
-    const cleaned = value.replace(/[^\d]/g, "");
-    const n = Number(cleaned);
-    if (Number.isFinite(n)) return Math.max(0, Math.round(n));
+  if (typeof value !== "string" || !value.trim()) return 0;
+  const shorthand = parseBudgetKes(value);
+  if (shorthand > 0) return shorthand;
+  const cleaned = value.replace(/[^\d]/g, "");
+  const n = Number(cleaned);
+  if (Number.isFinite(n) && n > 0) {
+    return /k\b/i.test(value) && n < 1000 ? n * 1000 : Math.round(n);
   }
   return 0;
+}
+
+function asBudgetKes(value: unknown): number {
+  return parseShorthandBudgetKes(value);
 }
 
 /**
@@ -105,14 +130,19 @@ export function normalizeHouseRequestInput(
     };
   }
 
-  const rawUnitType = asTrimmedString(input.unitType, 40).toLowerCase();
-  if (!isUnitType(rawUnitType)) {
+  const rawUnitTypeInput =
+    asTrimmedString(input.unitCategory, 40) ||
+    asTrimmedString(input.category, 40) ||
+    asTrimmedString(input.unitType, 40);
+  const unitCategory = normalizeUnitCategory(rawUnitTypeInput);
+  if (!unitCategory) {
     return {
       ok: false,
       error:
-        "Please select a valid unit type (bedsitter, 1-bedroom, 2-bedroom, 3-bedroom+, or commercial shop). Single rooms are not supported.",
+        "Please select a valid unit type (bedsitter, studio, 1-bedroom, 2-bedroom, 3-bedroom, 4-bedroom, own compound, shop, or other). Single rooms are not supported.",
     };
   }
+  const unitType = toStorageUnitType(unitCategory);
 
   const preferredRaw: string[] = [];
   if (typeof input.area === "string" && input.area.trim()) {
@@ -139,7 +169,10 @@ export function normalizeHouseRequestInput(
   }
 
   const budgetMaxKes =
-    asBudgetKes(input.budgetMaxKes) || asBudgetKes(input.maxBudgetKes);
+    asBudgetKes(input.budgetMaxKes) ||
+    asBudgetKes(input.maxBudgetKes) ||
+    asBudgetKes(input.budgetKes) ||
+    asBudgetKes(input.budget);
   if (budgetMaxKes <= 0) {
     return {
       ok: false,
@@ -157,7 +190,8 @@ export function normalizeHouseRequestInput(
     data: {
       clientName,
       requesterPhone,
-      unitType: rawUnitType,
+      unitType,
+      unitCategory,
       area: canonicalAreas[0],
       preferredAreas: canonicalAreas,
       budgetMaxKes,

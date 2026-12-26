@@ -3676,6 +3676,16 @@ export const propertyListings = pgTable(
     auditedAt: timestamp("audited_at", { withTimezone: true }),
     /** Uploaded walkthrough on R2. Mutually exclusive with `tiktokVideoId`. */
     videoUrl: text("video_url").notNull().default(""),
+    /** `VIDEO` | `IMAGE` — derived server-side on every write (migration 0026). */
+    mediaKind: text("media_kind").notNull().default("IMAGE"),
+    /** Canonical TikTok URL mirror of `tiktokVideoUrl` (migration 0026). */
+    tiktokUrl: text("tiktok_url"),
+    /** Canonical uppercase category (BEDSITTER, STUDIO, 1BR…; migration 0026). */
+    unitCategory: text("unit_category").notNull().default(""),
+    /** `VERIFIED_SCOUTS` | `PUBLIC` | `PRIVATE` (migration 0026). */
+    visibilityScope: text("visibility_scope").notNull().default("PUBLIC"),
+    /** Last scout re-verification; backfilled from `last_confirmed_at` (0026). */
+    lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true }),
     /** Canonical TikTok video URL (NULL unless the walkthrough is a TikTok post). */
     tiktokVideoUrl: text("tiktok_video_url"),
     /** Numeric TikTok post id parsed from the link on the server (NULL = no TikTok video). */
@@ -3771,8 +3781,20 @@ export const houseRequests = pgTable(
     /** `web` | `whatsapp` | `availability_check` */
     source: text("source").notNull().default("web"),
     listingCode: text("listing_code").notNull().default(""),
-    /** `open` | `matched` | `closed` */
+    /** `open` | `matched` | `closed` (exposed as OPEN/MATCHED/CLOSED in DTOs) */
     status: text("status").notNull().default("open"),
+    /** Keyed HMAC-SHA256 of the canonical phone (migration 0026); never the raw number. */
+    phoneHmac: text("phone_hmac").notNull().default(""),
+    /** Canonical estate mirror of `area` (migration 0026). */
+    estate: text("estate").notNull().default(""),
+    /** Budget mirror of `budget_max_kes`/`max_budget_kes` (migration 0026). */
+    budgetKes: integer("budget_kes").notNull().default(0),
+    /** Canonical uppercase unit category (migration 0026). */
+    unitCategory: text("unit_category").notNull().default(""),
+    /** Requests expire 30 days after posting (migration 0026). */
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    /** Client-supplied idempotency key; partial-unique when set (0026). */
+    idempotencyKey: text("idempotency_key").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -3984,6 +4006,64 @@ export const clientBlacklist = pgTable(
   ]
 );
 
+/**
+ * Scout pitches on open house requests (growth spec \u00a71). This is the pitch
+ * board's write model; `house_request_responses` remains the legacy respond
+ * trail. `listing_id` stores the `property_listings.id` ("" when the pitch
+ * names only a listing code), `idempotency_key` dedupes client retries.
+ */
+export const houseRequestPitches = pgTable(
+  "house_request_pitches",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id")
+      .notNull()
+      .references(() => houseRequests.id, { onDelete: "cascade" }),
+    scoutId: text("scout_id")
+      .notNull()
+      .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+    listingId: text("listing_id").notNull().default(""),
+    listingCode: text("listing_code").notNull().default(""),
+    message: text("message").notNull().default(""),
+    idempotencyKey: text("idempotency_key").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_house_request_pitches_request").on(table.requestId, table.createdAt),
+    index("idx_house_request_pitches_scout").on(table.scoutId, table.createdAt),
+    uniqueIndex("uq_house_request_pitches_idempotency")
+      .on(table.idempotencyKey)
+      .where(sql`idempotency_key <> ''`),
+  ]
+);
+
+/**
+ * Eldoret move-in add-ons directory (growth spec \u00a74). v1 is a plain verified
+ * directory \u2014 no commission or referral tracking. Public reads only return
+ * `active && verified` rows; admins curate from `/marketplace/admin`.
+ */
+export const moveInServices = pgTable(
+  "move_in_services",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    /** `MOVERS` | `CLEANING` | `GAS_WATER` | `PEST_CONTROL` | `WIFI_CCTV` */
+    category: text("category").notNull(),
+    /** Canonical `254\u2026` business contact; "" until an admin fills it in. */
+    phone: text("phone").notNull().default(""),
+    areaCoverage: text("area_coverage").notNull().default(""),
+    pricingNote: text("pricing_note").notNull().default(""),
+    verified: boolean("verified").notNull().default(false),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_move_in_services_category").on(table.category, table.active, table.verified),
+    index("idx_move_in_services_name").on(table.name),
+  ]
+);
+
 export type MarketplaceAgentRow = typeof marketplaceAgents.$inferSelect;
 export type RegistrationVerificationRow = typeof registrationVerifications.$inferSelect;
 export type PropertyListingRow = typeof propertyListings.$inferSelect;
@@ -3999,3 +4079,5 @@ export type ListingTiktokPublishRow = typeof listingTiktokPublishes.$inferSelect
 export type WhatsappInboundLogRow = typeof whatsappInboundLog.$inferSelect;
 export type ScoutReviewRow = typeof scoutReviews.$inferSelect;
 export type ClientBlacklistRow = typeof clientBlacklist.$inferSelect;
+export type HouseRequestPitchRow = typeof houseRequestPitches.$inferSelect;
+export type MoveInServiceRow = typeof moveInServices.$inferSelect;

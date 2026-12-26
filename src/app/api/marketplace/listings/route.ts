@@ -16,6 +16,10 @@ import { isUniqueViolation, newId, nextListingCode, resolveMarketplaceActor } fr
 import { auditPatch, recordListingPhoneChanges, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
 import { marketplaceAgentDto } from "@/lib/marketplace/dto";
 import { isManagedBy } from "@/lib/property-management";
+import { deriveMediaKind, validateVideoDurationSeconds } from "@/lib/marketplace/video-first";
+import { normalizeVisibilityScope } from "@/lib/marketplace/visibility";
+import { normalizeUnitCategory } from "@/lib/marketplace/unit-categories";
+import { validateTikTokUrlStrict } from "@/lib/marketplace/tiktok";
 
 export const dynamic = "force-dynamic";
 
@@ -37,8 +41,8 @@ export async function GET(request: NextRequest) {
       .from(propertyListings)
       .where(
         managedByParam
-          ? and(eq(propertyListings.agentId, resolved.agent.id), eq(propertyListings.managedBy, managedByParam))
-          : eq(propertyListings.agentId, resolved.agent.id)
+          ? and(eq(propertyListings.agentId, resolved.agent?.id ?? ""), eq(propertyListings.managedBy, managedByParam))
+          : eq(propertyListings.agentId, resolved.agent?.id ?? "")
       )
       .orderBy(desc(propertyListings.createdAt));
     return Response.json({ listings, agent: resolved.agent ? marketplaceAgentDto(resolved.agent) : null });
@@ -90,26 +94,42 @@ export async function POST(request: NextRequest) {
     const area = canonicalArea(data.eldoretArea);
     if (!area) return Response.json({ error: "Pick a supported Eldoret estate." }, { status: 400 });
 
+    if (data.videoDurationSeconds !== undefined) {
+      const duration = validateVideoDurationSeconds(data.videoDurationSeconds);
+      if (!duration.ok) {
+        return Response.json({ error: duration.error, field: "videoDurationSeconds", code: "VIDEO_DURATION_INVALID" }, { status: 422 });
+      }
+    }
+
     if (isScout && (data.videoUrl || data.thumbnailUrl || data.photoUrls.length)) {
       return Response.json({ error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE, code: "SCOUT_R2_UPLOADS_DISABLED" }, { status: 400 });
     }
 
     // One walkthrough per listing: an R2 upload OR a TikTok link. The planner
     // receives tiktokOnly for scouts, preserving the 0021 mutual-exclusivity rule.
+    // Video-first gate (0026): R2-capable manager/admin accounts must publish
+    // with a verified uploaded video; TikTok-only saves are drafts. scout_only
+    // accounts keep the TikTok-only pathway (R2 is disabled for them).
+    const tiktokInput = data.tiktokVideoUrl || data.tiktokUrl || "";
+    if (tiktokInput && data.tiktokUrl && !data.tiktokVideoUrl) {
+      const strict = validateTikTokUrlStrict(tiktokInput);
+      if (!strict.ok) return Response.json({ error: strict.error, code: "TIKTOK_LINK_INVALID" }, { status: 400 });
+    }
+    const isDraft = data.draft === true || data.publish === false;
     const media = await planListingMedia(
       { videoUrl: "", tiktokVideoId: null, tiktokVideoUrl: null },
-      { videoUrl: data.videoUrl ?? "", tiktokVideoUrl: data.tiktokVideoUrl ?? "" },
+      { videoUrl: data.videoUrl ?? "", tiktokVideoUrl: tiktokInput },
       fetch,
-      { tiktokOnly: isScout }
+      { tiktokOnly: isScout, requireUploadedVideo: !isScout && !isDraft, allowDraft: isDraft }
     );
     if (!media.ok) return Response.json({ error: media.error, code: media.code }, { status: 400 });
 
     const mediaErrors = isScout
       ? []
       : await Promise.all([
-          verifyMediaUrl(media.patch.videoUrl, "video"),
-          verifyMediaUrl(data.thumbnailUrl, "image"),
-          ...data.photoUrls.map((url) => verifyMediaUrl(url, "image")),
+          verifyMediaUrl(media.patch.videoUrl, "video", resolved.agent?.id ?? ""),
+          verifyMediaUrl(data.thumbnailUrl, "image", resolved.agent?.id ?? ""),
+          ...data.photoUrls.map((url) => verifyMediaUrl(url, "image", resolved.agent?.id ?? "")),
         ]);
     const mediaError = mediaErrors.find(Boolean);
     if (mediaError) return Response.json({ error: mediaError, code: "MEDIA_REJECTED" }, { status: 400 });
@@ -147,10 +167,16 @@ export async function POST(request: NextRequest) {
       rawUrl: data.tiktokVideoUrl || media.patch.tiktokVideoUrl || undefined,
     });
     const publish = decideAuditedPublish(resolved.agent, audit.auditStatus, audit.reasons.join("; "));
-    const moderationStatus = audit.auditStatus === "blocked" ? "rejected" : publish.moderationStatus;
+    const moderationStatus = audit.auditStatus === "blocked"
+      ? "rejected"
+      : isDraft
+        ? "pending"
+        : publish.moderationStatus;
     const moderationNote = audit.auditStatus === "blocked"
       ? audit.reasons.join("; ") || "Blocked by the Anti-Scam Audit Gate."
-      : publish.allowed ? "" : publish.reason;
+      : isDraft
+        ? "Draft saved — add a verified uploaded walkthrough video to publish."
+        : publish.allowed ? "" : publish.reason;
 
     const values = {
       agentId: resolved.agent.id,
@@ -166,8 +192,12 @@ export async function POST(request: NextRequest) {
       callPhone,
       whatsappPhone,
       videoUrl: media.patch.videoUrl,
+      mediaKind: deriveMediaKind(media.patch),
       tiktokVideoId: media.patch.tiktokVideoId,
       tiktokVideoUrl: media.patch.tiktokVideoUrl,
+      tiktokUrl: media.patch.tiktokVideoUrl,
+      unitCategory: normalizeUnitCategory(data.unitCategory ?? "") || unit.unitCategory,
+      visibilityScope: normalizeVisibilityScope(data.visibilityScope),
       thumbnailUrl: isScout ? "" : data.thumbnailUrl,
       photoUrls: isScout ? [] : data.photoUrls,
       amenities,
@@ -177,6 +207,7 @@ export async function POST(request: NextRequest) {
       moderationNote,
       ...auditPatch(audit),
       lastConfirmedAt: new Date(),
+      lastVerifiedAt: new Date(),
       updatedAt: new Date(),
     };
 
@@ -204,7 +235,7 @@ export async function POST(request: NextRequest) {
     if (initialPhoneChanges.length) {
       await recordListingPhoneChanges(created.id, resolved.agent.id, initialPhoneChanges, resolved.agent.id, phoneSource);
     }
-    await syncApprovedListingsCount(resolved.agent.id);
+    await syncApprovedListingsCount(resolved.agent?.id ?? "");
 
     await writeAuditLog({
       agencyId: actor.agencyId,
@@ -221,6 +252,10 @@ export async function POST(request: NextRequest) {
         rent: created.monthlyRentKes,
         viewingFeeKes: created.viewingFeeKes,
         moderationStatus: created.moderationStatus,
+        visibilityScope: created.visibilityScope,
+        mediaKind: created.mediaKind,
+        unitCategory: created.unitCategory,
+        draft: created.moderationStatus === "pending" && Boolean(moderationNote.startsWith("Draft")),
         auditStatus: created.auditStatus,
         riskScore: created.riskScore,
         auditFlags: created.auditFlags,
@@ -229,7 +264,9 @@ export async function POST(request: NextRequest) {
       userAgent: request.headers.get("user-agent") ?? "",
     });
 
-    const message = created.moderationStatus === "live"
+    const message = isDraft
+      ? `${created.listingCode} saved as a draft. Add a verified uploaded walkthrough video to publish.`
+      : created.moderationStatus === "live"
       ? `${created.listingCode} is live on www.ambuanestrealty.co.ke/houses.`
       : created.auditStatus === "blocked"
         ? `${created.listingCode} was blocked by the Anti-Scam Audit Gate and is not public.`

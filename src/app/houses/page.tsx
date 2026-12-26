@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { HouseFeed } from "@/components/marketplace/HouseFeed";
+import { MoveInServicesDirectory } from "@/components/marketplace/MoveInServices";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { isListingCode, PORTAL_SITE_URL, PUBLIC_SITE_URL, UNIT_TYPE_LABELS, type UnitType } from "@/lib/marketplace/constants";
 import { normalizeAgentKey } from "@/lib/marketplace/filters";
@@ -117,6 +118,7 @@ export default async function HousesPage({ searchParams }: { searchParams: Promi
     return Array.isArray(value) ? value[0] : value;
   };
   return (
+    <>
     <HouseFeed
       initialFilters={{
         type: pick("type"),
@@ -126,5 +128,9 @@ export default async function HousesPage({ searchParams }: { searchParams: Promi
         agent: pick("agent"),
       }}
     />
+    <div className="mx-auto w-full max-w-3xl px-3 py-8">
+      <MoveInServicesDirectory />
+    </div>
+    </>
   );
 }

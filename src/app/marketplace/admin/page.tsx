@@ -5,6 +5,7 @@ import { getServerSession } from "@/lib/session";
 import { actorFromSession } from "@/lib/rbac";
 import { findAgentForActor, isPlatformOwnerActor } from "@/lib/marketplace/server";
 import { AdminQueue } from "@/components/marketplace/AdminQueue";
+import { MoveInServicesAdmin } from "@/components/marketplace/MoveInServices";
 import { PoweredByCredit } from "@/components/ComplianceFooter";
 
 export const dynamic = "force-dynamic";
@@ -45,6 +46,7 @@ export default async function MarketplaceAdminPage() {
           </div>
         </div>
         <AdminQueue />
+        <MoveInServicesAdmin />
         <footer className="mt-6 text-center">
           <PoweredByCredit className="text-[9.5px]" />
         </footer>

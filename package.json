@@ -19,7 +19,8 @@
     "simulate:mpesa-billing": "node scripts/simulate-platform-mpesa.mjs",
     "test:marketplace": "tsx --test scripts/test-marketplace.ts scripts/test-scout-portal.ts",
     "test:scout": "tsx --test scripts/test-scout-portal.ts",
-    "test:trust": "tsx --test scripts/test-marketplace-trust.ts"
+    "test:trust": "tsx --test scripts/test-marketplace-trust.ts",
+    "test:growth": "tsx --test scripts/test-growth-features.ts"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.1",

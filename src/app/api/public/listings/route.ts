@@ -5,6 +5,7 @@ import { corsHeaders, preflight, publicJson } from "@/lib/marketplace/cors";
 import { parseListingFilters } from "@/lib/marketplace/filters";
 import { listPublicListings } from "@/lib/marketplace/server";
 import { ELDORET_AREAS, FEED_UNIT_TYPES, UNIT_TYPE_LABELS } from "@/lib/marketplace/constants";
+import { UNIT_CATEGORIES, UNIT_CATEGORY_LABELS } from "@/lib/marketplace/unit-categories";
 
 export const dynamic = "force-dynamic";
 
@@ -37,11 +38,12 @@ export async function GET(request: NextRequest) {
       {
         items,
         total,
-        filters: { unitType: filters.unitType, areas: filters.areas, maxRentKes: filters.maxRentKes, code: filters.code, agent: filters.agent, availability: filters.availability, managedBy: filters.managedBy },
+        filters: { unitType: filters.unitType, unitCategory: filters.unitCategory, areas: filters.areas, maxRentKes: filters.maxRentKes, code: filters.code, agent: filters.agent, availability: filters.availability, managedBy: filters.managedBy, freshOnly: filters.freshOnly, sort: filters.sort },
         page: { limit: filters.limit, offset: filters.offset, hasMore: filters.offset + items.length < total },
         meta: {
           areas: ELDORET_AREAS,
           unitTypes: FEED_UNIT_TYPES.map((value) => ({ value, label: UNIT_TYPE_LABELS[value] })),
+          unitCategories: UNIT_CATEGORIES.map((value) => ({ value, label: UNIT_CATEGORY_LABELS[value] })),
         },
       },
       { methods: METHODS, cacheSeconds: 30 }

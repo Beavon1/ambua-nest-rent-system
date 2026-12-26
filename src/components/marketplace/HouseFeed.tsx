@@ -17,6 +17,8 @@ import { normalizeAgentKey } from "@/lib/marketplace/filters";
 import type { PublicListing } from "@/lib/marketplace/server";
 import { PwaInstallButton } from "@/components/PwaInstallButton";
 import { HunterReviewsPanel, ManagedByBadge, StarRating } from "@/components/marketplace/trust-ui";
+import { computeFreshness } from "@/lib/marketplace/freshness";
+import { Copy } from "lucide-react";
 
 interface FeedResponse {
   items: PublicListing[];
@@ -359,6 +361,8 @@ function LightChip({ active, onClick, children }: { active: boolean; onClick: ()
 }
 
 function ListingCard({ listing, onInquire, onReviews }: { listing: PublicListing; onInquire: () => void; onReviews: () => void }) {
+  const [videoFit, setVideoFit] = useState<"cover" | "contain">("contain");
+  const freshness = listing.freshness ?? computeFreshness(listing.lastVerifiedAt ?? listing.lastConfirmedAt);
   const available = listing.availabilityStatus === "available";
   const reserved = listing.availabilityStatus === "reserved";
   const agentPhone = listing.agent.phone.replace(/[^\d]/g, "");
@@ -385,7 +389,7 @@ function ListingCard({ listing, onInquire, onReviews }: { listing: PublicListing
         <video
           data-feed-video
           data-code={listing.listingCode}
-          className="absolute inset-0 h-full w-full object-cover"
+          className={`absolute inset-0 h-full w-full bg-black ${videoFit === "contain" ? "object-contain" : "object-cover"}`}
           src={listing.videoUrl}
           poster={listing.thumbnailUrl || undefined}
           playsInline
@@ -418,6 +422,17 @@ function ListingCard({ listing, onInquire, onReviews }: { listing: PublicListing
       ) : null}
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/30" />
 
+      {listing.videoUrl ? (
+        <button
+          type="button"
+          onClick={() => setVideoFit((fit) => (fit === "contain" ? "cover" : "contain"))}
+          className="absolute left-3 top-[calc(7.5rem+env(safe-area-inset-top))] z-10 rounded-full bg-black/50 px-2.5 py-1 text-[11px] font-semibold text-white/90 backdrop-blur"
+          aria-label="Toggle video framing (fit whole video or fill screen)"
+        >
+          {videoFit === "contain" ? "Fit video" : "Fill screen"}
+        </button>
+      ) : null}
+
       {/* Status badge */}
       <div className="absolute right-3 top-[calc(7.5rem+env(safe-area-inset-top))] z-10 flex flex-col items-end gap-2">
         <span className={`rounded-full px-3 py-1 text-xs font-extrabold uppercase tracking-wide ${available ? "bg-emerald-400 text-black" : reserved ? "bg-amber-400 text-black" : "bg-rose-500 text-white"}`}>
@@ -425,6 +440,12 @@ function ListingCard({ listing, onInquire, onReviews }: { listing: PublicListing
         </span>
         <span className="inline-flex items-center gap-1 rounded-full bg-black/50 px-2.5 py-1 text-[11px] font-semibold text-white/90 backdrop-blur">
           <Clock3 className="h-3 w-3" /> Last confirmed {relativeTime(listing.lastConfirmedAt)}
+        </span>
+        <span
+          className={`rounded-full px-2.5 py-1 text-[11px] font-bold backdrop-blur ${freshness.bucket === "NEEDS_RECHECK" ? "bg-amber-400 text-black" : "bg-emerald-500/20 text-emerald-100 ring-1 ring-emerald-300/40"}`}
+          title="Scout re-verification date"
+        >
+          {freshness.label}
         </span>
         <ManagedByBadge value={listing.managedBy} tone="dark" />
       </div>
@@ -489,9 +510,27 @@ function ListingCard({ listing, onInquire, onReviews }: { listing: PublicListing
           ) : null}
         </div>
         {listing.tiktokVideoUrl ? (
-          <a href={listing.tiktokVideoUrl} target="_blank" rel="noopener noreferrer" className="mb-2 ml-2 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white ring-1 ring-white/30 backdrop-blur">
-            <Play className="h-3 w-3 fill-current" /> Open on TikTok
-          </a>
+          <span className="mb-2 ml-2 inline-flex flex-wrap items-center gap-1.5">
+            <a href={listing.tiktokVideoUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white ring-1 ring-white/30 backdrop-blur">
+              <Play className="h-3 w-3 fill-current" /> Open on TikTok
+            </a>
+            <button
+              type="button"
+              onClick={async () => {
+                const url = listing.tiktokUrl || listing.tiktokVideoUrl || "";
+                try {
+                  await navigator.clipboard.writeText(url);
+                } catch {
+                  /* clipboard unavailable — the link above still works */
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white ring-1 ring-white/30 backdrop-blur"
+              aria-label="Copy TikTok link"
+              title="Copy TikTok link"
+            >
+              <Copy className="h-3 w-3" /> Copy link
+            </button>
+          </span>
         ) : null}
         <p className="text-sm font-semibold text-white/90">{listing.agent.agencyName || listing.agent.name}{listing.agent.agencyName && listing.agent.name !== listing.agent.agencyName ? ` · ${listing.agent.name}` : ""}</p>
         <h2 className="mt-1 text-xl font-extrabold leading-tight">{listing.title}</h2>

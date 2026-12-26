@@ -46,6 +46,9 @@ export const PATCH = withStructuredErrors(async (request: NextRequest, context: 
         if (agent.verificationStatus !== "verified") {
           return Response.json({ error: "Verify the agent first — only verified agents can have live listings.", code: "AGENT_NOT_VERIFIED" }, { status: 409 });
         }
+        if (!listing.videoUrl && agent.accountType !== "scout_only") {
+          return Response.json({ error: "Video-first: upload and verify a walkthrough video before this listing can go live.", code: "VIDEO_FIRST_REQUIRED" }, { status: 409 });
+        }
         if (listing.auditStatus === "blocked") {
           return Response.json({ error: "This listing is blocked by the Anti-Scam Audit Gate. Re-audit or reject it; it cannot be published.", code: "AUDIT_BLOCKED" }, { status: 409 });
         }
@@ -63,13 +66,16 @@ export const PATCH = withStructuredErrors(async (request: NextRequest, context: 
       case "mark_taken":
         patch.availabilityStatus = "taken";
         patch.lastConfirmedAt = now;
+        patch.lastVerifiedAt = now;
         break;
       case "mark_available":
         patch.availabilityStatus = "available";
         patch.lastConfirmedAt = now;
+        patch.lastVerifiedAt = now;
         break;
       case "confirm":
         patch.lastConfirmedAt = now;
+        patch.lastVerifiedAt = now;
         break;
       case "re_audit": {
         audit = await runListingAudit({ agent, listing, currentListingId: id });

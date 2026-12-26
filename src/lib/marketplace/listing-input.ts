@@ -2,7 +2,9 @@
 import { z } from "zod";
 import { MAX_VIEWING_FEE_KES } from "./listing-copy";
 import { MANAGED_BY_VALUES } from "../property-management";
-import { getR2Config, headR2Object, isOurMediaUrl, keyFromPublicUrl, MAX_UPLOAD_BYTES } from "./r2";
+import { ALLOWED_UPLOAD_TYPES, getR2Config, headR2Object, isOurMediaUrl, keyFromPublicUrl, MAX_UPLOAD_BYTES } from "./r2";
+import { detectVideoMagic, isOwnedMediaKey } from "./video-first";
+import { VISIBILITY_SCOPES } from "./visibility";
 
 const httpsUrl = z.string().trim().url().max(600).refine((value) => value.startsWith("https://"), "Media links must be https");
 
@@ -36,6 +38,20 @@ export const listingInputSchema = z.object({
   availabilityStatus: z.enum(["available", "reserved", "taken"]).optional().default("available"),
   /** Who manages the property: `AGENT` (default) or `LANDLORD`. */
   managedBy: z.enum(MANAGED_BY_VALUES).optional().default("AGENT"),
+  /** Canonical uppercase category; routes fall back to the unit_type mapping. */
+  unitCategory: z.string().trim().max(40).optional(),
+  /** Alias of `tiktokVideoUrl` (spec `tiktok_url`); resolved + canonicalised server-side. */
+  tiktokUrl: z.string().trim().max(600).optional(),
+  /** Server-derived on write (`VIDEO` when a walkthrough exists). */
+  mediaKind: z.enum(["VIDEO", "IMAGE"]).optional(),
+  /** `VERIFIED_SCOUTS` | `PUBLIC` (default) | `PRIVATE`. */
+  visibilityScope: z.enum(VISIBILITY_SCOPES).optional(),
+  /** Explicit publish intent; `false` saves a draft. */
+  publish: z.boolean().optional(),
+  /** Save an incomplete draft (may lack a verified uploaded video). */
+  draft: z.boolean().optional(),
+  /** Declared walkthrough duration in seconds; validated against the 300 s cap. */
+  videoDurationSeconds: z.coerce.number().optional(),
 });
 
 export type ListingInput = z.infer<typeof listingInputSchema>;
@@ -57,12 +73,31 @@ export const listingPatchSchema = listingInputSchema.partial().extend({
   managedBy: listingInputSchema.shape.managedBy.removeDefault().optional(),
 });
 
+function imageMagicOk(bytes: Uint8Array): boolean {
+  // JPEG starts FF D8 FF; WebP is RIFF....WEBP.
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true;
+  if (bytes.length >= 12) {
+    const riff = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+    const webp = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+    return riff === "RIFF" && webp === "WEBP";
+  }
+  return false;
+}
+
 /**
  * Media must live in our R2 bucket (no hot-linking) and, when the bucket is
- * reachable, must really exist with a size inside the limits.
- * Returns an error message, or null when the URL is acceptable.
+ * reachable, must really exist with a size inside the limits, a content type
+ * on the allowlist, magic bytes matching the declared kind, and — when the
+ * owning scout is known — an object key inside that scout's namespace.
+ * Fail-closed when storage is configured. Returns an error message, or null
+ * when the URL is acceptable.
  */
-export async function verifyMediaUrl(url: string, kind: "video" | "image"): Promise<string | null> {
+export async function verifyMediaUrl(
+  url: string,
+  kind: "video" | "image",
+  agentId?: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<string | null> {
   if (!url) return null;
   const config = getR2Config();
   if (!config.configured) {
@@ -71,8 +106,39 @@ export async function verifyMediaUrl(url: string, kind: "video" | "image"): Prom
   }
   if (!isOurMediaUrl(url, config)) return `Media must be uploaded through the portal (${config.publicUrl}).`;
   const key = keyFromPublicUrl(url, config);
-  const head = await headR2Object(config, key).catch(() => ({ exists: false, contentLength: 0, contentType: "" }));
+  if (agentId && !isOwnedMediaKey(key, agentId)) {
+    return "That file belongs to another scout account. Upload your own walkthrough through the portal.";
+  }
+  const head = await headR2Object(config, key, fetchImpl).catch(() => ({ exists: false, contentLength: 0, contentType: "" }));
   if (!head.exists) return "The uploaded file could not be found. Upload it again.";
   if (head.contentLength > MAX_UPLOAD_BYTES[kind]) return `${kind === "video" ? "Video" : "Photo"} is larger than allowed.`;
+  const declaredType = (head.contentType ?? "").toLowerCase().split(";")[0].trim();
+  const allowedTypes = Object.keys(ALLOWED_UPLOAD_TYPES[kind]);
+  if (
+    declaredType &&
+    !allowedTypes.includes(declaredType) &&
+    declaredType !== "application/octet-stream" &&
+    declaredType !== "binary/octet-stream"
+  ) {
+    return `That ${kind} type (${declaredType}) is not allowed. Allowed: ${allowedTypes.join(", ")}.`;
+  }
+  // Magic-byte sniff of the first bytes via a Range request (fail closed).
+  try {
+    const response = await fetchImpl(url, {
+      headers: { Range: "bytes=0-15" },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok && response.status !== 206) {
+      return "The uploaded file could not be verified. Upload it again.";
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (kind === "video") {
+      if (!detectVideoMagic(bytes)) return "That file does not look like a valid video (MP4, WebM or MOV). Upload the walkthrough again.";
+    } else if (!imageMagicOk(bytes)) {
+      return "That file does not look like a valid photo (JPG or WebP). Upload it again.";
+    }
+  } catch {
+    return "The uploaded file could not be verified. Upload it again.";
+  }
   return null;
 }

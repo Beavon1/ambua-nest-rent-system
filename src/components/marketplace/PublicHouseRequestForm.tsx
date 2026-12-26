@@ -3,26 +3,24 @@
 import React, { useState } from "react";
 import { CheckCircle2, Send } from "lucide-react";
 import { api, card, errorText, field, Field, primaryButton } from "@/components/ui-kit";
-import {
-  ELDORET_AREAS,
-  UNIT_TYPE_LABELS,
-  UNIT_TYPES,
-  type EldoretArea,
-  type UnitType,
-} from "@/lib/marketplace/constants";
+import { ELDORET_AREAS, type EldoretArea } from "@/lib/marketplace/constants";
+import { UNIT_CATEGORIES, UNIT_CATEGORY_LABELS } from "@/lib/marketplace/unit-categories";
 
 interface SubmitResponse {
   id: string;
   requestCode: string;
   maskedPhone: string;
+  estate?: string;
+  budgetKes?: number;
+  expiresAt?: string;
 }
 
 export function PublicHouseRequestForm() {
   const [clientName, setClientName] = useState("");
   const [requesterPhone, setRequesterPhone] = useState("");
   const [area, setArea] = useState<EldoretArea>(ELDORET_AREAS[0]);
-  const [unitType, setUnitType] = useState<UnitType>("bedsitter");
-  const [budgetMaxKes, setBudgetMaxKes] = useState("10000");
+  const [unitType, setUnitType] = useState<string>("BEDSITTER");
+  const [budgetMaxKes, setBudgetMaxKes] = useState("10k");
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -40,7 +38,8 @@ export function PublicHouseRequestForm() {
           requesterPhone,
           area,
           unitType,
-          budgetMaxKes: Number(budgetMaxKes),
+          unitCategory: unitType,
+          budgetMaxKes: budgetMaxKes.trim(),
           notes,
           source: "web",
         }),
@@ -128,24 +127,24 @@ export function PublicHouseRequestForm() {
         <Field label="Unit Type">
           <select
             value={unitType}
-            onChange={(e) => setUnitType(e.target.value as UnitType)}
+            onChange={(e) => setUnitType(e.target.value)}
             className={field}
           >
-            {UNIT_TYPES.map((t) => (
+            {UNIT_CATEGORIES.map((t) => (
               <option key={t} value={t}>
-                {UNIT_TYPE_LABELS[t]}
+                {UNIT_CATEGORY_LABELS[t]}
               </option>
             ))}
           </select>
         </Field>
         <Field label="Max Monthly Budget (KES)">
           <input
-            type="number"
-            min={1000}
-            step={500}
+            type="text"
+            inputMode="text"
             required
             value={budgetMaxKes}
             onChange={(e) => setBudgetMaxKes(e.target.value)}
+            placeholder="e.g. 8k, 15k or 12000"
             className={field}
           />
         </Field>

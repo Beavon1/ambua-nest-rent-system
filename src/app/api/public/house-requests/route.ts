@@ -9,7 +9,7 @@ import { checkRateLimit, clientIpFromRequest } from "@/lib/rate-limit";
 import { normalizeKenyanPhone } from "@/lib/phone";
 import { sanitizeMultilineText, sanitizePlainLine } from "@/lib/sanitize";
 import { preflight, publicJson } from "@/lib/marketplace/cors";
-import { canonicalArea, isListingCode } from "@/lib/marketplace/constants";
+import { ALL_AREAS_SELECTION, canonicalArea, isAllAreasSelection, isListingCode } from "@/lib/marketplace/constants";
 import { normalizeUnitTypeInput } from "@/lib/marketplace/filters";
 import { maskPhoneForFeed, parseShorthandBudgetKes } from "@/lib/marketplace/house-requests";
 import { serverPhoneHmac } from "@/lib/marketplace/phone-hmac";
@@ -38,6 +38,11 @@ const schema = z.object({
   unitType: z.string().trim().max(40).optional().default(""),
   unitCategory: z.string().trim().max(40).optional().default(""),
   category: z.string().trim().max(40).optional().default(""),
+  /**
+   * The request form's chip state: canonical area labels, or `["all"]` for
+   * All Eldoret Areas. `preferredAreas` stays accepted as the legacy alias.
+   */
+  selectedAreas: z.array(z.string().trim().max(40)).max(HOUSE_ALERT_MAX_AREAS).optional(),
   preferredAreas: z.array(z.string().trim().max(40)).max(HOUSE_ALERT_MAX_AREAS).optional().default([]),
   estate: z.string().trim().max(40).optional().default(""),
   area: z.string().trim().max(40).optional().default(""),
@@ -117,18 +122,32 @@ export async function POST(request: NextRequest) {
   }
 
   const estateArea = canonicalArea(data.estate) || canonicalArea(data.area) || "";
-  const areaInput = normalizeHouseAlertAreas(body, [estateArea, ...data.preferredAreas]);
+  // `area`/`estate` may themselves carry the All-Areas spelling for older
+  // clients; it is a selection, not an unknown estate.
+  const areaSentinel = [data.estate, data.area].some((value) => isAllAreasSelection(value));
+  const hasSelection = Boolean(data.selectedAreas?.length) || areaSentinel;
+  const areaInput = normalizeHouseAlertAreas(body, [
+    ...(data.selectedAreas ?? []),
+    ...(areaSentinel ? [ALL_AREAS_SELECTION] : []),
+    ...(hasSelection ? [] : [estateArea, ...data.preferredAreas]),
+  ]);
   const areas = areaInput.areas;
+  /** Exactly what gets stored: `["all"]` or the canonical area labels. */
+  const selectedAreas = areaInput.all ? [ALL_AREAS_SELECTION] : areas;
   const opted = houseAlertOptInRequested(body);
-  const unknownEstate = [data.estate, data.area].find((value) => value && !canonicalArea(value));
+  const unknownEstate = [data.estate, data.area].find(
+    (value) => value && !canonicalArea(value) && !isAllAreasSelection(value),
+  );
   if (opted && (areaInput.invalid.length || unknownEstate)) return publicJson(request, { error: `Unknown Eldoret area/corridor: ${areaInput.invalid[0] || unknownEstate}.` }, { status: 400, methods: METHODS });
-  const alerts = normalizeHouseAlertPreferences(body, { unitCategory, unitType, preferredAreas: areas, budget: budgetKes });
+  const alerts = normalizeHouseAlertPreferences(body, {
+    unitCategory, unitType, preferredAreas: areas, allAreas: areaInput.all, budget: budgetKes,
+  });
   if (!alerts.ok) return publicJson(request, { error: alerts.error, code: "ALERT_PREFERENCES_INVALID" }, { status: 400, methods: METHODS });
   const listingCode = data.listingCode.toUpperCase();
   if (data.listingCode && !isListingCode(listingCode)) {
     return publicJson(request, { error: "Invalid listing code." }, { status: 400, methods: METHODS });
   }
-  if (!listingCode && !storageUnitType && !areas.length && !budgetKes && !data.notes) {
+  if (!listingCode && !storageUnitType && !areas.length && !areaInput.all && !budgetKes && !data.notes) {
     return publicJson(request, { error: "Tell us what you are looking for (unit type, area or budget)." }, { status: 400, methods: METHODS });
   }
 
@@ -165,7 +184,7 @@ export async function POST(request: NextRequest) {
         await tx.insert(houseRequests).values({
           id, clientName: sanitizePlainLine(data.clientName, 120), clientPhone: phone, requesterPhone: phone,
           phoneHmac, unitType: storageUnitType, unitCategory, estate: areas[0] ?? "", area: areas[0] ?? "",
-          budgetKes, expiresAt, idempotencyKey, preferredAreas: areas, maxBudgetKes: budgetKes, budgetMaxKes: budgetKes,
+          budgetKes, expiresAt, idempotencyKey, preferredAreas: selectedAreas, maxBudgetKes: budgetKes, budgetMaxKes: budgetKes,
           notes: sanitizeMultilineText(data.notes, 1000), source: listingCode ? "availability_check" : "web",
           listingCode, status: "open", ...alerts.data,
         });
@@ -215,6 +234,7 @@ export async function POST(request: NextRequest) {
         id,
         maskedPhone: maskPhoneForFeed(phone),
         estate: areas[0] ?? "",
+        selectedAreas,
         unitCategory,
         budgetKes,
         expiresAt: expiresAt.toISOString(),

@@ -66,9 +66,18 @@ check(
 );
 check("no single-room chip or SINGLE_ROOM filter", !/['"]SINGLE_ROOM['"]|\bSingle Room\b/.test(html));
 check(
-  "multi-select location chips include the requested areas and All Areas toggle",
+  "additive multi-select area chips with a mutually exclusive All Areas toggle",
   html.includes("var AREAS = ['Kapsoya','Marura','Ndupawa','Teleview','Kisumu Road','Iten Road','Pioneer','Elgon View','Langas','Racecourse'") &&
-    html.includes("['__all__','All Areas']") && html.includes("sel.areas.length === REQUEST_AREAS.length") && html.includes("REQUEST_AREAS.map(function (a) { return [a, a]; })") && html.includes("aria-pressed"),
+    html.includes("['__all__','All Areas']") &&
+    // Specific chips stay additive, "All Areas" clears them, and a specific
+    // pick auto-clears "All Areas".
+    html.includes("else { sel.all = false; sel.areas.push(v); }") &&
+    html.includes("if (sel.all) sel.areas = []") &&
+    html.includes("REQUEST_AREAS.map(function (a) { return [a, a]; })") && html.includes("aria-pressed"),
+);
+check(
+  "house requests post selectedAreas (['all'] sentinel or canonical labels)",
+  html.includes("selectedAreas: sel.all ? ['all'] : sel.areas.slice()"),
 );
 check(
   "house-match alerts expose opt-in, Web Push, WhatsApp, SMS and pause/unsubscribe controls",
@@ -109,7 +118,13 @@ check("portal SW never caches a tokenized alert-management page", portalSw.inclu
 const scoutPortal = read("src/components/scout/ScoutPortal.tsx");
 const requestBoard = read("src/components/marketplace/ClientRequestsTab.tsx");
 const scoutRegistration = read("src/components/scout/ScoutRegistrationForm.tsx");
-check("Scout Portal exposes multi-area pills and a live Client Requests count", scoutPortal.includes("Client Requests ({openRequestCount})") && scoutPortal.includes("countOnly=1") && requestBoard.includes("HOUSE_REQUEST_AREA_OPTIONS.map") && requestBoard.includes("Preferred areas") && scoutPortal.includes("HOUSE_REQUEST_AREA_OPTIONS.map") && scoutRegistration.includes("HOUSE_REQUEST_AREA_OPTIONS.map"));
+check(
+  "Scout Portal exposes multi-area pills, the All Eldoret Areas badge and a live Client Requests count",
+  scoutPortal.includes("Client Requests ({openRequestCount})") && scoutPortal.includes("countOnly=1") &&
+    requestBoard.includes("HOUSE_REQUEST_AREA_OPTIONS.map") && requestBoard.includes("Selected areas") &&
+    requestBoard.includes("selectedAreaLabels(") && requestBoard.includes("ALL_AREAS_LABEL") &&
+    scoutPortal.includes("HOUSE_REQUEST_AREA_OPTIONS.map") && scoutRegistration.includes("HOUSE_REQUEST_AREA_OPTIONS.map"),
+);
 
 // ---------------------------------------------------------------------------
 if (failures.length) {

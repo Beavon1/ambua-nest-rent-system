@@ -16,7 +16,7 @@ import "dotenv/config";
 import { asc, eq } from "drizzle-orm";
 import { db } from "../src/db";
 import { houseRequests } from "../src/db/schema";
-import { canonicalArea } from "../src/lib/marketplace/constants";
+import { ALL_AREAS_SELECTION, canonicalArea, isAllAreasSelection } from "../src/lib/marketplace/constants";
 import { formatRequestCode } from "../src/lib/marketplace/house-requests";
 import { normalizeKenyanPhone } from "../src/lib/phone";
 
@@ -44,23 +44,23 @@ async function main() {
     const rawPhone = row.requesterPhone || row.clientPhone || "";
     const normalizedPhone = normalizeKenyanPhone(rawPhone) || rawPhone;
 
+    // `selectedAreas: ["all"]` rows must never leak the sentinel into the
+    // `area` column (scouts filter on canonical labels).
+    const storedAreas = Array.isArray(row.preferredAreas) ? row.preferredAreas : [];
+    const selectedAll = storedAreas.some((a) => isAllAreasSelection(a));
+    const explicitAreas = storedAreas
+      .filter((a) => !isAllAreasSelection(a))
+      .map((a) => canonicalArea(a) || a.trim())
+      .filter(Boolean);
     const rawAreaCandidate =
-      row.area ||
-      (Array.isArray(row.preferredAreas) ? row.preferredAreas[0] : "") ||
+      (row.area && !isAllAreasSelection(row.area) ? row.area : "") ||
+      explicitAreas[0] ||
       "";
     const resolvedArea = canonicalArea(rawAreaCandidate) || rawAreaCandidate;
 
-    const normalizedPreferredAreas = Array.isArray(row.preferredAreas)
-      ? Array.from(
-          new Set(
-            row.preferredAreas
-              .map((a) => canonicalArea(a) || a.trim())
-              .filter(Boolean)
-          )
-        )
-      : resolvedArea
-        ? [resolvedArea]
-        : [];
+    const normalizedPreferredAreas = selectedAll
+      ? [ALL_AREAS_SELECTION]
+      : Array.from(new Set(explicitAreas.length ? explicitAreas : resolvedArea ? [resolvedArea] : []));
 
     const budgetMaxKes = row.budgetMaxKes || row.maxBudgetKes || 0;
     const status = row.status || "open";

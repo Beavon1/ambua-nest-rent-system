@@ -10,7 +10,11 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, Check, Clock3, MessageCircle, Pause, Play, Share2, SlidersHorizontal, Star, Video, Wallet, X } from "lucide-react";
-import { ELDORET_AREAS, FEED_UNIT_TYPES, HOUSE_REQUEST_AREA_OPTIONS, UNIT_TYPE_LABELS, isUnitType, type UnitType } from "@/lib/marketplace/constants";
+import {
+  ALL_AREAS_LABEL, ALL_AREAS_SELECTION, FEED_UNIT_TYPES, HOUSE_REQUEST_AREA_OPTIONS,
+  UNIT_TYPE_LABELS, isAllAreasActive, isUnitType, selectedAreaLabels, storedSelectedAreas, toggleAreaSelection,
+  type UnitType,
+} from "@/lib/marketplace/constants";
 import { FEED_FILTER_CATEGORIES, UNIT_CATEGORY_LABELS, normalizeUnitCategory, type UnitCategory } from "@/lib/marketplace/unit-categories";
 import { buildListingShareUrl, buildStatusCopyText, shareListingNative } from "@/lib/marketplace/share";
 import { formatViewingFeeNotice, sanitizePublicListingText } from "@/lib/marketplace/listing-copy";
@@ -72,7 +76,7 @@ const WHATSAPP_FALLBACK_PHONE = "254722712935";
 function requestWhatsAppText(unitCategory: string, areas: string[], budget: number, notes: string): string {
   const parts = ["Hi Ambua Nest Realty, I would like to post a house request."];
   if (unitCategory) parts.push(`Looking for: ${UNIT_CATEGORY_LABELS[unitCategory as UnitCategory] ?? UNIT_TYPE_LABELS[unitCategory as UnitType] ?? unitCategory}.`);
-  if (areas.length) parts.push(`Areas: ${areas.join(", ")}.`);
+  if (areas.length) parts.push(`Areas: ${selectedAreaLabels(areas).join(", ")}.`);
   if (budget > 0) parts.push(`Budget: KES ${budget.toLocaleString("en-KE")}/month.`);
   if (notes.trim()) parts.push(notes.trim());
   return parts.join(" ");
@@ -387,9 +391,13 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
           </div>
           <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Eldoret neighbourhood (choose one or more)</p>
           <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filter by Eldoret area">
-            <LightChip active={!selectedFilterAreas.length} onClick={() => setArea("")}>All Areas</LightChip>
+            <LightChip active={!selectedFilterAreas.length || isAllAreasActive(selectedFilterAreas)} onClick={() => setArea("")}>All Areas</LightChip>
             {HOUSE_REQUEST_AREA_OPTIONS.map((name) => (
-              <LightChip key={name} active={selectedFilterAreas.includes(name)} onClick={() => setArea(selectedFilterAreas.includes(name) ? selectedFilterAreas.filter((value) => value !== name).join(",") : [...selectedFilterAreas, name].join(","))}>
+              <LightChip
+                key={name}
+                active={!isAllAreasActive(selectedFilterAreas) && selectedFilterAreas.includes(name)}
+                onClick={() => setArea(toggleAreaSelection(selectedFilterAreas.filter((value) => !isAllAreasActive([value])), name).join(","))}
+              >
                 {name}
               </LightChip>
             ))}
@@ -847,7 +855,11 @@ function HouseRequestSheet({ apiBase, defaults, onClose, onManage }: { apiBase: 
   const [phone, setPhone] = useState("");
   const [requestTags, setRequestTags] = useState<string[]>(() => { const tag = normalizeUnitCategory(defaults.unitType); return tag && FEED_FILTER_CATEGORIES.includes(tag) ? [tag] : []; });
   const unitCategory = requestTags[0] || "";
-  const [areas, setAreas] = useState<string[]>(defaults.area.split(",").map((value) => value.trim()).filter(Boolean));
+  const [areas, setAreas] = useState<string[]>(() => {
+    const initial = defaults.area.split(",").map((value) => value.trim()).filter(Boolean);
+    return initial.length ? storedSelectedAreas(initial) : [];
+  });
+  const allAreas = isAllAreasActive(areas);
   const [budget, setBudget] = useState(defaults.maxRent || 0);
   const [notes, setNotes] = useState("");
   const [alertOptIn, setAlertOptIn] = useState(false);
@@ -867,7 +879,7 @@ function HouseRequestSheet({ apiBase, defaults, onClose, onManage }: { apiBase: 
       const response = await fetch(`${apiBase}/api/public/house-requests`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clientName: name, clientPhone: phone, unitType: unitCategory, unitCategory, unitTags: requestTags, preferredAreas: areas, maxBudgetKes: budget, notes, alertOptIn, alertChannels: alertOptIn ? alertChannels : [], idempotencyKey: submissionKey.current.key }),
+        body: JSON.stringify({ clientName: name, clientPhone: phone, unitType: unitCategory, unitCategory, unitTags: requestTags, area: allAreas ? "" : areas[0] || "", selectedAreas: areas, maxBudgetKes: budget, notes, alertOptIn, alertChannels: alertOptIn ? alertChannels : [], idempotencyKey: submissionKey.current.key }),
       });
       const data = (await response.json().catch(() => ({}))) as { error?: string; message?: string; alertToken?: string };
       if (!response.ok) throw new Error(data.error || "Could not send");
@@ -894,15 +906,27 @@ function HouseRequestSheet({ apiBase, defaults, onClose, onManage }: { apiBase: 
               </LightChip>
             ))}
           </div>
-          <p className="text-xs font-bold text-slate-600">Preferred Eldoret areas / corridors (choose one or more)</p>
-          <div className="flex flex-wrap gap-2" role="group" aria-label="Preferred Eldoret areas">
-            <LightChip active={areas.length === ELDORET_AREAS.length} onClick={() => setAreas((current) => current.length === ELDORET_AREAS.length ? [] : [...ELDORET_AREAS])}>All Areas</LightChip>
-            {HOUSE_REQUEST_AREA_OPTIONS.map((area) => (
-              <LightChip key={area} active={areas.includes(area)} onClick={() => setAreas((prev) => (prev.includes(area) ? prev.filter((a) => a !== area) : [...prev, area]))}>
-                {area}
+          <p className="text-xs font-bold text-slate-600">Eldoret areas / corridors (choose one or more)</p>
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Eldoret areas and corridors">
+            <LightChip
+              active={allAreas}
+              onClick={() => setAreas((current) => toggleAreaSelection(current, ALL_AREAS_SELECTION))}
+            >
+              All Areas
+            </LightChip>
+            {HOUSE_REQUEST_AREA_OPTIONS.map((option) => (
+              <LightChip
+                key={option}
+                active={!allAreas && areas.includes(option)}
+                onClick={() => setAreas((prev) => toggleAreaSelection(prev, option))}
+              >
+                {option}
               </LightChip>
             ))}
           </div>
+          <p className="text-[11px] text-slate-500">
+            {allAreas ? `${ALL_AREAS_LABEL} selected` : areas.length ? `${areas.length} selected` : "Pick at least one area"}
+          </p>
           <input type="number" inputMode="numeric" min={0} step={500} value={budget || ""} onChange={(event) => setBudget(Math.max(0, Number(event.target.value) || 0))} placeholder="Max budget KES / month" className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" />
           <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Your name" className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={120} />
           <input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Your WhatsApp number e.g. 0712 345 678" inputMode="tel" required className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={20} />

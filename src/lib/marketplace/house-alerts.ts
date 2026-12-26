@@ -1,5 +1,7 @@
 /** Client house-match alerts: shared, browser-safe vocabulary and matching rules. */
-import { canonicalArea, formatKesShort, type EldoretArea } from "./constants";
+import {
+  canonicalArea, formatKesShort, parseSelectedAreas, selectedAreasInclude, type EldoretArea,
+} from "./constants";
 import { buildListingShareUrl } from "./share";
 import { deriveListingTags, isSingleRoomUnitInput, normalizeUnitCategory, type UnitCategory } from "./unit-categories";
 import { eatDateISO } from "../time-eat";
@@ -90,6 +92,8 @@ export function houseAlertInputFields(input: unknown): Record<string, unknown> {
     nestedTags: field(nested, ["unitTags", "listingTags", "tags"]),
     corridors: field(outer, ["preferredCorridors", "corridors"]),
     nestedCorridors: field(nested, ["preferredCorridors", "corridors", "preferredAreas"]),
+    selectedAreas: field(outer, ["selectedAreas", "preferredAreas"]),
+    nestedSelectedAreas: field(nested, ["selectedAreas", "preferredAreas"]),
   };
 }
 
@@ -121,6 +125,8 @@ export function normalizeHouseAlertPreferences(input: unknown, fallback: {
   unitCategory?: unknown;
   unitType?: unknown;
   preferredAreas?: readonly unknown[];
+  /** `true` when the client picked "All Eldoret Areas" (`selectedAreas: ["all"]`). */
+  allAreas?: boolean;
   budget?: number;
 } = {}): { ok: true; data: HouseAlertPreferences } | { ok: false; error: string } {
   const fields = houseAlertInputFields(input);
@@ -150,7 +156,7 @@ export function normalizeHouseAlertPreferences(input: unknown, fallback: {
     return tag ? [tag] : [];
   })();
   if (alertOptIn && !alertUnitTags.length) return { ok: false, error: "Choose at least one allowed unit tag for alerts: Bedsitter, 1–5 Bedroom, Own Compound or Commercial Shop." };
-  if (alertOptIn && !(fallback.preferredAreas ?? []).some((area) => typeof area === "string" && canonicalArea(area))) {
+  if (alertOptIn && !fallback.allAreas && !(fallback.preferredAreas ?? []).some((area) => typeof area === "string" && canonicalArea(area))) {
     return { ok: false, error: "Choose at least one preferred Eldoret area or corridor for alerts." };
   }
   if (alertOptIn && (!Number.isInteger(fallback.budget) || (fallback.budget ?? 0) <= 0 || (fallback.budget ?? 0) > 2_000_000)) {
@@ -159,29 +165,52 @@ export function normalizeHouseAlertPreferences(input: unknown, fallback: {
   return { ok: true, data: { alertOptIn, alertChannels: alertOptIn ? alertChannels : [], alertUnitTags } };
 }
 
-/** Combines preferredAreas/estate and the optional preferredCorridors alias without losing canonical labels. */
-export function normalizeHouseAlertAreas(input: unknown, existing: readonly unknown[] = []): { areas: EldoretArea[]; invalid: string[] } {
+/**
+ * Combines preferredAreas/estate, the optional preferredCorridors alias and the
+ * `selectedAreas` contract (canonical labels or the `["all"]` sentinel) without
+ * losing canonical labels.
+ *
+ * `all` is `true` when the client picked "All Eldoret Areas"; `areas` then
+ * carries only explicit picks and the caller stores `["all"]`.
+ */
+export function normalizeHouseAlertAreas(
+  input: unknown,
+  existing: readonly unknown[] = []
+): { areas: EldoretArea[]; all: boolean; invalid: string[] } {
   const fields = houseAlertInputFields(input);
   const extra = fields.corridors !== undefined ? fields.corridors : fields.nestedCorridors;
-  const candidates = [...existing];
+  const selection = fields.selectedAreas !== undefined
+    ? fields.selectedAreas
+    : fields.nestedSelectedAreas !== undefined ? fields.nestedSelectedAreas : undefined;
+  const selectionIsAuthoritative = Array.isArray(selection)
+    ? selection.some((value) => typeof value === "string" && value.trim())
+    : typeof selection === "string" && Boolean(selection.trim());
+  // The chip group's exact state wins over any stale legacy `area`/`estate`
+  // value that rode along in the same payload.
+  const candidates = selectionIsAuthoritative ? [] : [...existing];
   let invalidExtra = false;
   if (extra !== undefined) {
     if (Array.isArray(extra)) {
       if (extra.length > HOUSE_ALERT_MAX_AREAS) invalidExtra = true;
       candidates.push(...extra.slice(0, HOUSE_ALERT_MAX_AREAS));
-    }
-    else if (typeof extra === "string") candidates.push(extra);
+    } else if (typeof extra === "string") candidates.push(extra);
     else invalidExtra = true;
   }
-  const areas = new Set<EldoretArea>();
-  const invalid: string[] = invalidExtra ? ["invalid corridor list"] : [];
-  for (const candidate of candidates) {
-    if (typeof candidate !== "string" || !candidate.trim()) continue;
-    const canonical = canonicalArea(candidate);
-    if (canonical) areas.add(canonical);
-    else invalid.push(candidate.trim());
+  if (selection !== undefined) {
+    if (Array.isArray(selection)) {
+      if (selection.length > HOUSE_ALERT_MAX_AREAS) invalidExtra = true;
+      else candidates.push(...selection);
+    } else if (typeof selection === "string") candidates.push(selection);
+    else invalidExtra = true;
   }
-  return { areas: [...areas], invalid };
+  const parsed = parseSelectedAreas(candidates);
+  const invalid = invalidExtra ? ["invalid corridor list", ...parsed.invalid] : parsed.invalid;
+  return { areas: parsed.areas, all: parsed.all, invalid };
+}
+
+/** `true` when the request's area selection covers the listing's canonical area. */
+export function houseAlertAreaMatches(selection: readonly unknown[], listingArea: string | null | undefined): boolean {
+  return selectedAreasInclude(selection, listingArea);
 }
 
 export interface HouseAlertListing {
@@ -206,6 +235,8 @@ export interface HouseAlertRequest {
   status?: string;
   expiresAt?: Date | string | null;
   createdAt?: Date | string | null;
+  /** Canonical labels or `["all"]` — the request form's chip state. */
+  selectedAreas?: readonly string[] | null;
   preferredAreas?: readonly string[] | null;
   area?: string | null;
   estate?: string | null;
@@ -242,8 +273,12 @@ export function matchesHouseAlertRequest(listing: HouseAlertListing, request: Ho
   if (request.expiresAt && Number.isNaN(new Date(request.expiresAt).getTime())) return false;
   if (!publicHouseAlertListing(listing)) return false;
   const area = canonicalArea(listing.eldoretArea);
-  const areas = (request.preferredAreas?.length ? request.preferredAreas : [request.area, request.estate]).map((value) => canonicalArea(value));
-  if (!area || !areas.includes(area)) return false;
+  // `selectedAreas` (canonical labels or the `["all"]` sentinel) wins; legacy
+  // rows fall back to preferredAreas, then area/estate.
+  const selection = request.selectedAreas?.length
+    ? request.selectedAreas
+    : request.preferredAreas?.length ? request.preferredAreas : [request.area, request.estate];
+  if (!area || !houseAlertAreaMatches(selection, area)) return false;
   const rent = Number(listing.monthlyRentKes);
   const budget = Math.max(0, Number(request.maxBudgetKes) || 0, Number(request.budgetMaxKes) || 0, Number(request.budgetKes) || 0);
   if (!Number.isFinite(rent) || rent <= 0 || !Number.isFinite(budget) || budget <= 0 || rent > budget) return false;

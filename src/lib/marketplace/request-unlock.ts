@@ -4,7 +4,7 @@
  * Pure functions safe to import from API routes, UI, and tests.
  */
 
-import { canonicalArea } from "@/lib/marketplace/constants";
+import { canonicalArea, selectedAreasInclude } from "@/lib/marketplace/constants";
 
 export const MAX_ACTIVE_CLAIMS_PER_REQUEST = 2;
 export const CLAIM_TTL_HOURS = 24;
@@ -20,6 +20,12 @@ export interface MatchListingCandidate {
 
 export interface MatchRequestTarget {
   area: string;
+  /**
+   * The request's full `selectedAreas` chip state (canonical labels or the
+   * `["all"]` sentinel). When present it supersedes `area`, so a multi-corridor
+   * or All-Eldoret client can still unlock from any qualifying listing.
+   */
+  areas?: readonly string[];
   unitType: string;
   budgetMaxKes: number;
 }
@@ -46,8 +52,10 @@ export function isMatchingLiveUnit(
   if (listing.unitType !== request.unitType) return false;
 
   const listingArea = canonicalArea(listing.area);
-  const requestArea = canonicalArea(request.area);
-  if (!listingArea || !requestArea || listingArea !== requestArea) return false;
+  const selection = request.areas?.length ? request.areas : [request.area];
+  // `["all"]` and explicit multi-area picks both qualify; an empty/unknown
+  // selection never unlocks implicitly.
+  if (!listingArea || !selectedAreasInclude(selection, listingArea)) return false;
 
   if (request.budgetMaxKes <= 0) return false;
   return listing.monthlyRentKes <= request.budgetMaxKes * 1.1;

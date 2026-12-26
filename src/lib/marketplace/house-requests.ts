@@ -5,7 +5,13 @@
  * and `tsx --test` suites.
  */
 
-import { canonicalArea, type EldoretArea, type UnitType } from "@/lib/marketplace/constants";
+import {
+  ALL_AREAS_SELECTION,
+  canonicalArea,
+  isAllAreasSelection,
+  type EldoretArea,
+  type UnitType,
+} from "@/lib/marketplace/constants";
 import { normalizeKenyanPhone } from "@/lib/phone";
 import { parseBudgetKes } from "@/lib/marketplace/intent-parser";
 import {
@@ -26,14 +32,18 @@ import {
 
 export const REQUEST_CODE_PREFIX = "REQ-ELD-";
 
-/** Repeated or comma-separated Scout filters; unknown-only input is an empty result, not all requests. */
+/**
+ * Repeated or comma-separated Scout filters; unknown-only input is an empty
+ * result, not all requests. The `all` sentinel means "no area constraint", so
+ * it is ignored rather than treated as an unknown area.
+ */
 export function parseHouseRequestAreaFilter(values: readonly string[]): { areas: EldoretArea[]; invalid: boolean } {
   const areas = new Set<EldoretArea>();
   let invalid = false;
   for (const value of values) {
     for (const part of value.split(",")) {
       const trimmed = part.trim();
-      if (!trimmed) continue;
+      if (!trimmed || isAllAreasSelection(trimmed)) continue;
       const area = canonicalArea(trimmed);
       if (area) areas.add(area);
       else invalid = true;
@@ -79,6 +89,7 @@ export interface RawHouseRequestInput {
   category?: unknown;
   area?: unknown;
   preferredAreas?: unknown;
+  selectedAreas?: unknown;
   maxBudgetKes?: unknown;
   budgetMaxKes?: unknown;
   budgetKes?: unknown;
@@ -104,7 +115,14 @@ export interface NormalizedHouseRequestInput extends HouseAlertPreferences {
   unitType: UnitType;
   /** Canonical uppercase category (BEDSITTER, STUDIO, 1BR, …). */
   unitCategory: UnitCategory;
-  area: EldoretArea;
+  /** Canonical first pick, or "" when the client chose All Eldoret Areas. */
+  area: EldoretArea | "";
+  /**
+   * The chip selection exactly as stored on the request record:
+   * `["all"]` for All Eldoret Areas, otherwise canonical labels.
+   */
+  selectedAreas: string[];
+  /** Canonical labels only (never contains the `all` sentinel). */
   preferredAreas: EldoretArea[];
   budgetMaxKes: number;
   notes: string;
@@ -187,19 +205,33 @@ export function normalizeHouseRequestInput(
   }
   const unitType = toStorageUnitType(unitCategory);
 
-  const preferredRaw: string[] = [];
-  if (typeof input.area === "string" && input.area.trim()) preferredRaw.push(input.area.trim());
-  if (Array.isArray(input.preferredAreas)) {
-    if (input.preferredAreas.length > HOUSE_ALERT_MAX_AREAS) return { ok: false, error: `Choose up to ${HOUSE_ALERT_MAX_AREAS} preferred areas.` };
-    for (const item of input.preferredAreas) if (typeof item === "string" && item.trim()) preferredRaw.push(item.trim());
+  // `selectedAreas` is the chip group's state (canonical labels or `["all"]`).
+  const selectedRaw: string[] = [];
+  let selectedAll = false;
+  const rawSelection = input.selectedAreas ?? input.preferredAreas;
+  if (rawSelection !== undefined && rawSelection !== null) {
+    const list = Array.isArray(rawSelection) ? rawSelection : [rawSelection];
+    if (list.length > HOUSE_ALERT_MAX_AREAS) return { ok: false, error: `Choose up to ${HOUSE_ALERT_MAX_AREAS} preferred areas.` };
+    for (const item of list) {
+      if (typeof item !== "string" || !item.trim()) continue;
+      if (isAllAreasSelection(item.trim())) selectedAll = true;
+      else selectedRaw.push(item.trim());
+    }
+  }
+  const preferredRaw: string[] = [...selectedRaw];
+  if (!selectedRaw.length && !selectedAll && typeof input.area === "string" && input.area.trim()) {
+    preferredRaw.push(input.area.trim());
   }
   const normalizedAreas = normalizeHouseAlertAreas(input, preferredRaw);
-  const canonicalAreas = normalizedAreas.areas;
+  const canonicalAreas = normalizedAreas.all ? [] : normalizedAreas.areas;
   const explicitlyOpted = houseAlertOptInRequested(input);
   if (explicitlyOpted && normalizedAreas.invalid.length) {
     return { ok: false, error: `Unknown Eldoret area/corridor: ${normalizedAreas.invalid[0]}.` };
   }
-  if (canonicalAreas.length === 0) return { ok: false, error: "Please select a valid Eldoret estate/area." };
+  if (!normalizedAreas.all && canonicalAreas.length === 0) {
+    return { ok: false, error: "Please select a valid Eldoret estate/area." };
+  }
+  const selectedAreas = normalizedAreas.all ? [ALL_AREAS_SELECTION] : canonicalAreas;
 
   const budgetMaxKes = asBudgetKes(input.budgetMaxKes) || asBudgetKes(input.maxBudgetKes) || asBudgetKes(input.budgetKes) || asBudgetKes(input.budget);
   if (budgetMaxKes <= 0) return { ok: false, error: "Please provide a valid maximum monthly budget in KES." };
@@ -208,14 +240,16 @@ export function normalizeHouseRequestInput(
   const rawSource = asTrimmedString(input.source, 40).toLowerCase();
   const source = rawSource || "web";
   const listingCode = asTrimmedString(input.listingCode, 30);
-  const alerts = normalizeHouseAlertPreferences(input, { unitCategory, unitType, preferredAreas: canonicalAreas, budget: budgetMaxKes });
+  const alerts = normalizeHouseAlertPreferences(input, {
+    unitCategory, unitType, preferredAreas: canonicalAreas, allAreas: normalizedAreas.all, budget: budgetMaxKes,
+  });
   if (!alerts.ok) return alerts;
 
   return {
     ok: true,
     data: {
       clientName, requesterPhone, unitType, unitCategory,
-      area: canonicalAreas[0], preferredAreas: canonicalAreas, budgetMaxKes,
+      area: canonicalAreas[0] ?? "", selectedAreas, preferredAreas: canonicalAreas, budgetMaxKes,
       notes, source, listingCode, ...alerts.data,
     },
   };

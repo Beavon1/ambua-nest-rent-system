@@ -547,10 +547,13 @@
     }
 
     function openRequest() {
-      var sel = { type: state.type, types: state.type ? [state.type] : [], areas: areaSelection(state.area) };
+      /* selectedAreas contract: either canonical labels or the single ['all']
+         sentinel. Individual chips are strictly additive and clear 'all'; the
+         All Areas chip clears every individual pick. */
+      var sel = { type: state.type, types: state.type ? [state.type] : [], areas: areaSelection(state.area), all: false };
       var key = ''; var signature = '';
       var bg = sheet('Post a House Request',
-        '<form id="req"><label class="sec">Unit types (choose one or more)</label>' + lchips('rtype', TYPES, sel.types, true) + '<label class="sec">Preferred Eldoret areas / corridors (choose one or more)</label>' + lchips('rarea', [['__all__','All Areas']].concat(REQUEST_AREAS.map(function (a) { return [a, a]; })), sel.areas.length === REQUEST_AREAS.length ? ['__all__'].concat(sel.areas) : sel.areas, true) +
+        '<form id="req"><label class="sec">Unit types (choose one or more)</label>' + lchips('rtype', TYPES, sel.types, true) + '<label class="sec">Eldoret areas / corridors (choose one or more)</label>' + lchips('rarea', [['__all__','All Areas']].concat(REQUEST_AREAS.map(function (a) { return [a, a]; })), sel.all ? ['__all__'] : sel.areas, true) +
         '<input name="maxBudgetKes" type="number" inputmode="numeric" min="0" step="500" placeholder="Max budget KES / month" value="' + (state.maxRent || '') + '">' +
         '<input name="clientName" placeholder="Your name" maxlength="120"><input name="clientPhone" placeholder="Your WhatsApp number e.g. 0712 345 678" inputmode="tel" required maxlength="20">' +
         '<textarea name="notes" rows="3" maxlength="1000" placeholder="Anything else? Move-in date, parking, water, near a school…"></textarea>' +
@@ -561,9 +564,12 @@
         var g = b.parentElement.getAttribute('data-group'), v = b.getAttribute('data-v');
         if (g === 'rtype') { var ti = sel.types.indexOf(v); if (ti >= 0) sel.types.splice(ti, 1); else sel.types.push(v); sel.type = sel.types[0] || ''; b.classList.toggle('active'); b.setAttribute('aria-pressed', ti < 0 ? 'true' : 'false'); }
         if (g === 'rarea') {
-          if (v === '__all__') sel.areas = sel.areas.length === REQUEST_AREAS.length ? [] : REQUEST_AREAS.slice();
-          else { var i = sel.areas.indexOf(v); if (i >= 0) sel.areas.splice(i, 1); else sel.areas.push(v); }
-          b.parentElement.querySelectorAll('.lchip').forEach(function (x) { var value = x.getAttribute('data-v'); var active = value === '__all__' ? sel.areas.length === REQUEST_AREAS.length : sel.areas.indexOf(value) >= 0; x.classList.toggle('active', active); x.setAttribute('aria-pressed', active ? 'true' : 'false'); });
+          if (v === '__all__') { sel.all = !sel.all; if (sel.all) sel.areas = []; }
+          else {
+            var i = sel.areas.indexOf(v);
+            if (i >= 0) sel.areas.splice(i, 1); else { sel.all = false; sel.areas.push(v); }
+          }
+          b.parentElement.querySelectorAll('.lchip').forEach(function (x) { var value = x.getAttribute('data-v'); var active = value === '__all__' ? sel.all : (!sel.all && sel.areas.indexOf(value) >= 0); x.classList.toggle('active', active); x.setAttribute('aria-pressed', active ? 'true' : 'false'); });
         }
       });
       document.getElementById('req').elements.namedItem('alertOptIn').addEventListener('change', function (e) { document.getElementById('alertChannels').classList.toggle('hidden', !e.target.checked); });
@@ -572,12 +578,13 @@
         var opted = f.elements.namedItem('alertOptIn').checked;
         var channels = Array.prototype.map.call(f.querySelectorAll('[name=alertChannels]:checked'), function (el) { return el.value; });
         if (opted && !channels.length) { document.getElementById('reqErr').textContent = 'Choose at least one alert channel: Web Push, WhatsApp or SMS.'; return; }
+        if (!sel.all && !sel.areas.length) { document.getElementById('reqErr').textContent = 'Choose at least one Eldoret area, or tap All Areas.'; return; }
         btn.disabled = true; btn.textContent = 'Sending…';
-        var payload = { clientName: f.elements.namedItem('clientName').value, clientPhone: f.elements.namedItem('clientPhone').value, unitType: sel.type, unitCategory: sel.type, unitTags: sel.types.slice(), preferredAreas: sel.areas.slice(), maxBudgetKes: parseInt(f.elements.namedItem('maxBudgetKes').value, 10) || 0, notes: f.elements.namedItem('notes').value, website: f.elements.namedItem('website').value, alertOptIn: opted, alertChannels: opted ? channels : [] };
+        var payload = { clientName: f.elements.namedItem('clientName').value, clientPhone: f.elements.namedItem('clientPhone').value, unitType: sel.type, unitCategory: sel.type, unitTags: sel.types.slice(), area: sel.all ? '' : (sel.areas[0] || ''), selectedAreas: sel.all ? ['all'] : sel.areas.slice(), maxBudgetKes: parseInt(f.elements.namedItem('maxBudgetKes').value, 10) || 0, notes: f.elements.namedItem('notes').value, website: f.elements.namedItem('website').value, alertOptIn: opted, alertChannels: opted ? channels : [] };
         var current = JSON.stringify(payload);
         if (current !== signature || !key) { key = window.crypto && typeof window.crypto.randomUUID === 'function' ? window.crypto.randomUUID() : 'hreq_' + Date.now() + '_' + Math.random().toString(36).slice(2); signature = current; }
         payload.idempotencyKey = key;
-        var waText = 'Hi Ambua Nest Realty, I would like to post a house request.' + (sel.type ? ' Looking for: ' + (ALL_TYPES[sel.type] || sel.type) + '.' : '') + (sel.areas.length ? ' Areas: ' + sel.areas.join(', ') + '.' : '') + (payload.maxBudgetKes ? ' Budget: KES ' + payload.maxBudgetKes.toLocaleString('en-KE') + '/month.' : '') + (payload.notes ? ' ' + payload.notes : '');
+        var waText = 'Hi Ambua Nest Realty, I would like to post a house request.' + (sel.type ? ' Looking for: ' + (ALL_TYPES[sel.type] || sel.type) + '.' : '') + (sel.all ? ' Areas: All Eldoret areas.' : sel.areas.length ? ' Areas: ' + sel.areas.join(', ') + '.' : '') + (payload.maxBudgetKes ? ' Budget: KES ' + payload.maxBudgetKes.toLocaleString('en-KE') + '/month.' : '') + (payload.notes ? ' ' + payload.notes : '');
         var waHref = 'https://wa.me/254722712935?text=' + encodeURIComponent(waText);
         function send() {
           btn.disabled = true; btn.textContent = 'Sending…';

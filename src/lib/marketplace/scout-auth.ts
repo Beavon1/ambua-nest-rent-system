@@ -39,6 +39,35 @@ export const SCOUT_VERIFICATION_RATE_WINDOW_MS = 15 * 60 * 1000;
 /** Allow an in-flight dual-channel dispatch to finish before recovering it. */
 export const SCOUT_DELIVERY_RECOVERY_AFTER_MS = 60_000;
 
+/**
+ * TEMPORARY SUPPORT BYPASS — `SKIP_SCOUT_LOGIN_OTP`.
+ *
+ * `SKIP_SCOUT_LOGIN_OTP=true` (set on Render) is a temporary, fail-closed
+ * support switch. It exists ONLY until live SMS OTP delivery is verified
+ * end-to-end. Once delivery is confirmed we will revoke every trusted-bypass
+ * grant, remove this env flag and delete every branch that reads it. It never
+ * overrides suspension, invalid credentials, rate limits or anti-scam hard
+ * blocks — it only skips the phone-confirmation OTP challenge.
+ */
+export function scoutLoginOtpBypassEnabled(): boolean {
+  return process.env.SKIP_SCOUT_LOGIN_OTP === "true";
+}
+
+/**
+ * TEMPORARY: the no-OTP reset path is active only while
+ * `SKIP_SCOUT_LOGIN_OTP=true` AND the target scout carries an explicit
+ * `trustedBypass` grant made from the admin console. Non-bypassed scouts keep
+ * the normal 6-digit SMS/WhatsApp OTP enforcement.
+ */
+export function scoutTrustedResetBypassActive(agent: Pick<MarketplaceAgentRow, "trustedBypass">): boolean {
+  return scoutLoginOtpBypassEnabled() && agent.trustedBypass === true;
+}
+
+/** Lifetime of an admin-issued one-time reset link (short-lived by design). */
+export const SCOUT_ADMIN_RESET_TTL_MS = 30 * 60 * 1000;
+/** Admin support re-issues links more often than a scout would request codes. */
+export const SCOUT_ADMIN_RESET_RATE_LIMIT = 5;
+
 export type ScoutVerificationPurpose = "registration" | "password_reset" | "set_password";
 export type ScoutRecoveryPurpose = Exclude<ScoutVerificationPurpose, "registration">;
 export type ScoutDeliveryStatus = "pending" | "sending" | "sent" | "failed" | "skipped_duplicate";
@@ -528,6 +557,147 @@ export async function issueScoutVerification(input: {
     alreadyIssued: false,
     delivery,
   };
+}
+
+/** Absolute, one-time reset link handed to the scout (support flow). */
+export function scoutAdminResetUrl(input: {
+  baseUrl: string;
+  purpose: ScoutRecoveryPurpose;
+  phone: string;
+  token: string;
+}): string {
+  const base = input.baseUrl.replace(/\/+$/, "");
+  const path = input.purpose === "set_password" ? "/scout/set-password" : "/scout/reset-password";
+  const params = new URLSearchParams({ phone: `+${input.phone}`, token: input.token });
+  return `${base}${path}?${params.toString()}`;
+}
+
+export interface ScoutAdminResetIssueResult {
+  /** Plaintext one-time token. Returned exactly once, never persisted. */
+  token: string;
+  /** Absolute reset link embedding the token (safe to paste to the scout). */
+  resetUrl: string;
+  expiresAt: Date;
+  delivery: ScoutDeliverySummary;
+}
+
+/**
+ * Issue a fresh, high-entropy one-time reset TOKEN for a scout (support flow).
+ *
+ * Unlike {@link issueScoutVerification} (a 6-digit OTP to SMS/WhatsApp), this
+ * creates a long random token stored hashed in the same one-time-code column
+ * and dispatches the full reset LINK to both channels. Provider failures are
+ * recorded per channel and NEVER thrown: support copies the link out of the
+ * admin response and hands it to the scout manually when SMS is not wired or
+ * WhatsApp Auth templates are blocked. Consuming it requires
+ * `SKIP_SCOUT_LOGIN_OTP=true` plus a `trustedBypass` grant (temporary bypass —
+ * see {@link scoutLoginOtpBypassEnabled}).
+ *
+ * The plaintext token is returned only to the authenticated platform-admin API
+ * that issued it; it is never written in plaintext to the database, delivery
+ * logs or audit rows.
+ */
+export async function issueScoutAdminResetToken(input: {
+  agent: MarketplaceAgentRow;
+  purpose: ScoutRecoveryPurpose;
+  baseUrl: string;
+  now?: Date;
+}): Promise<ScoutAdminResetIssueResult> {
+  const now = input.now ?? new Date();
+  const agent = input.agent;
+  if (!agent || agent.accountType !== "scout_only") {
+    throw new Error("A scout_only agent is required for verification issuance");
+  }
+
+  const rate = checkRateLimit({
+    key: `scout-admin-reset-${input.purpose}`,
+    identity: agent.id,
+    limit: SCOUT_ADMIN_RESET_RATE_LIMIT,
+    windowMs: SCOUT_VERIFICATION_RATE_WINDOW_MS,
+  });
+  if (!rate.ok) throw new ScoutVerificationRateLimitError(rate.retryAfterMs);
+
+  // Retire every active row for this purpose first so exactly one live secret
+  // exists per scout + purpose at any moment (same recovery rule as above).
+  await db
+    .update(registrationVerifications)
+    .set({ consumedAt: now, expiresAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(registrationVerifications.agentId, agent.id),
+        eq(registrationVerifications.purpose, input.purpose),
+        isNull(registrationVerifications.consumedAt)
+      )
+    );
+
+  // 32+ URL-safe characters: unusable as a guessed code, unlike the 6-digit OTP.
+  const token = crypto.randomBytes(24).toString("base64url");
+  const codeHash = hashScoutVerificationCode(token);
+  const expiresAt = new Date(now.getTime() + SCOUT_ADMIN_RESET_TTL_MS);
+  const id = `rv_${crypto.randomBytes(12).toString("hex")}`;
+  const whatsappPhone = normalizeKenyanPhone(agent.whatsappPhone || agent.phone) || agent.phone;
+  const [verification] = await db
+    .insert(registrationVerifications)
+    .values({
+      id,
+      agentId: agent.id,
+      phone: agent.phone,
+      whatsappPhone,
+      purpose: input.purpose,
+      codeHash,
+      expiresAt,
+      consumedAt: null,
+      // Admin support re-issues are explicitly fresh; the random suffix keeps
+      // the unique idempotency key collision-free across attempts.
+      idempotencyKey: `${input.purpose}:${agent.id}:admin:${crypto.randomBytes(8).toString("hex")}`,
+      smsStatus: "pending",
+      whatsappStatus: "pending",
+      smsProviderId: "",
+      whatsappProviderId: "",
+      smsError: "",
+      whatsappError: "",
+      smsAttempts: 0,
+      whatsappAttempts: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning();
+
+  const resetUrl = scoutAdminResetUrl({
+    baseUrl: input.baseUrl,
+    purpose: input.purpose,
+    phone: agent.phone,
+    token,
+  });
+  const message = `Ambua Nest Realty password reset: open ${resetUrl} to choose your new password. The link is one-time and expires in 30 minutes. Do not share it.`;
+
+  // Best-effort dual-channel dispatch, identical claim/finish protocol to
+  // dispatchScoutVerification: a blocked WhatsApp template or an unconfigured
+  // SMS gateway is recorded on the row and can never fail the admin action.
+  if (await claimSms(verification, now)) {
+    const result = await sendScoutSms({
+      to: verification.phone,
+      message,
+      purpose: input.purpose,
+      verificationId: verification.id,
+    });
+    await finishSms(verification, result, token, new Date());
+  }
+  if (await claimWhatsApp(verification, now)) {
+    const result = await sendScoutWhatsApp(verification, message, resetUrl).catch((error: unknown) => ({
+      ok: false,
+      providerId: "",
+      error: error instanceof Error ? error.message : String(error),
+    }));
+    await finishWhatsApp(verification, result, resetUrl, new Date());
+  }
+
+  const [current] = await db
+    .select()
+    .from(registrationVerifications)
+    .where(eq(registrationVerifications.id, verification.id))
+    .limit(1);
+  return { token, resetUrl, expiresAt, delivery: deliveryFromRow(current ?? verification) };
 }
 
 export type ScoutConsumeResult =

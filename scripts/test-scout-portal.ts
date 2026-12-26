@@ -400,6 +400,48 @@ test("route integration keeps audit, phone history and admin-only trust controls
   assert.match(moderation, /AUDIT_BLOCKED/);
 });
 
+test("temporary SKIP_SCOUT_LOGIN_OTP bypass stays gated on flag + trustedBypass", () => {
+  const login = readFileSync(path.join(ROOT, "src/app/api/scout/login/route.ts"), "utf8");
+  const reset = readFileSync(path.join(ROOT, "src/app/api/scout/reset-password/route.ts"), "utf8");
+  const admin = readFileSync(path.join(ROOT, "src/app/api/marketplace/admin/agents/[id]/route.ts"), "utf8");
+  const auth = readFileSync(path.join(ROOT, "src/lib/marketplace/scout-auth.ts"), "utf8");
+  const queue = readFileSync(path.join(ROOT, "src/components/marketplace/AdminQueue.tsx"), "utf8");
+  const pages = [
+    readFileSync(path.join(ROOT, "src/app/scout/set-password/page.tsx"), "utf8"),
+    readFileSync(path.join(ROOT, "src/app/scout/reset-password/page.tsx"), "utf8"),
+  ].join("\n");
+
+  // Login bypass: flag OR explicit trustedBypass grant, applied only after the
+  // password check, and only to skip the unconfirmed-phone OTP block.
+  assert.match(login, /scoutLoginOtpBypassEnabled\(\) \|\| agent\.trustedBypass === true/);
+  assert.match(login, /!loginBypassActive/);
+  assert.match(login, /TEMPORARY BYPASS/);
+
+  // Reset/set-password: the admin link token path requires flag AND
+  // trustedBypass and fails closed for everyone else; the 6-digit OTP path
+  // remains available.
+  assert.match(reset, /scoutLoginOtpBypassEnabled\(\) && agent\.trustedBypass === true/);
+  assert.match(reset, /parsed\.data\.token && !trustedResetBypassActive/);
+  assert.match(reset, /TEMPORARY BYPASS/);
+
+  // Admin issuance stays behind the platform-owner session gate, returns a
+  // copyable one-time link, and documents the temporary bypass.
+  assert.match(admin, /requireMarketplaceAdmin/);
+  assert.match(admin, /issueScoutAdminResetToken/);
+  assert.match(admin, /scoutLoginOtpBypassEnabled\(\) && agent\.trustedBypass === true/);
+  assert.match(admin, /TEMPORARY BYPASS/);
+
+  // The primitives carry the removal plan comment and a long, high-entropy
+  // token (not a 6-digit code) with a short TTL.
+  assert.match(auth, /TEMPORARY SUPPORT BYPASS/);
+  assert.match(auth, /randomBytes\(24\)\.toString\("base64url"\)/);
+  assert.match(auth, /SCOUT_ADMIN_RESET_TTL_MS = 30 \* 60 \* 1000/);
+
+  // The admin UI renders the copyable link box; scout pages accept ?token=.
+  assert.match(queue, /Copy Reset Link/);
+  assert.match(pages, /initialToken/);
+});
+
 test("phone normalization accepts +254, 254, 07xx and 7xx forms and rejects junk", () => {
   for (const raw of ["+254 712 345 678", "254712345678", "0712 345 678", "0712-345-678", "712345678", "+254-712-345-678"]) {
     assert.equal(normalizeKenyanPhone(raw), "254712345678", raw);

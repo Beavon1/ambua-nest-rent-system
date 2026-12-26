@@ -10,6 +10,7 @@ import {
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
+  Compass,
   FileText,
   Landmark,
   MessageCircle,
@@ -381,6 +382,55 @@ export default async function LandingPage() {
                 </div>
               </div>
             </div>
+          </div>
+        </section>
+
+        {/* ------------------------------------------- portal entry cards ---
+             Quick sign-in cards for the two public portals. The Scout &
+             Field Agent Portal card sits directly below the Rent Management
+             Portal card, per the public landing layout. */}
+        <section aria-label="Portal sign-in" className="border-t border-hairline bg-white/70">
+          <div className="mx-auto grid max-w-6xl gap-3 px-4 py-8 sm:px-6 md:grid-cols-2">
+            <article className="flex flex-col rounded-2xl border border-hairline bg-white p-4 shadow-card">
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-accent-soft text-forest">
+                <Building2 className="h-4.5 w-4.5" aria-hidden />
+              </span>
+              <h2 className="mt-2.5 text-[14px] font-extrabold text-slate-900">Rent Management Portal</h2>
+              <p className="mt-1 text-[12px] leading-relaxed text-slate-600">
+                Agency, landlord, caretaker &amp; tenant sign-in — rent, M-Pesa reconciliation, receipts and approvals.
+              </p>
+              <div className="mt-3">
+                <Link
+                  href="/login"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3.5 py-2.5 text-[12px] font-black text-white shadow-sm transition hover:bg-accent"
+                >
+                  Portal sign in <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+                </Link>
+              </div>
+            </article>
+
+            <article className="flex flex-col rounded-2xl border border-hairline bg-white p-4 shadow-card">
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-gold-soft text-gold">
+                <Compass className="h-4.5 w-4.5" aria-hidden />
+              </span>
+              <h2 className="mt-2.5 text-[14px] font-extrabold text-slate-900">Scout &amp; Field Agent Portal</h2>
+              <p className="mt-1 text-[12px] leading-relaxed text-slate-600">
+                Scout sign-in, listings &amp; house requests.
+              </p>
+              <div className="mt-3">
+                <Link
+                  href="/scout/login"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-forest px-3.5 py-2.5 text-[12px] font-black text-white shadow-sm transition hover:bg-accent"
+                >
+                  Scout sign in <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+                </Link>
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] font-semibold text-slate-500">
+                  <Link href="/scout/register" className="underline underline-offset-2 transition hover:text-forest">Become a scout</Link>
+                  <span aria-hidden>·</span>
+                  <Link href="/scout/set-password" className="underline underline-offset-2 transition hover:text-forest">Set / reset password</Link>
+                </div>
+              </div>
+            </article>
           </div>
         </section>
 

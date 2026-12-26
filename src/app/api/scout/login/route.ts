@@ -14,7 +14,7 @@ import {
   recordRateLimitFailure,
 } from "@/lib/rate-limit";
 import { createScoutSession, scoutAgentDto } from "@/lib/marketplace/scout-server";
-import { verifyScoutPassword } from "@/lib/marketplace/scout-auth";
+import { scoutLoginOtpBypassEnabled, verifyScoutPassword } from "@/lib/marketplace/scout-auth";
 import { withSessionCookie } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -51,9 +51,15 @@ export async function POST(request: NextRequest) {
     if (!agent.passwordHash) {
       return Response.json(
         {
-          error: agent.verificationStatus === "verified"
-            ? "This verified account needs a password. Use Set password for verified account to confirm your phone."
-            : "This account does not have a password yet. Use Forgot password to confirm your phone and set one.",
+          error:
+            (agent.verificationStatus === "verified"
+              ? "This verified account needs a password. Use Set password for verified account to confirm your phone."
+              : "This account does not have a password yet. Use Forgot password to confirm your phone and set one.") +
+            // TEMPORARY BYPASS — SKIP_SCOUT_LOGIN_OTP: while active, support can
+            // hand the scout a one-time admin reset link that skips the OTP.
+            (scoutLoginOtpBypassEnabled() || agent.trustedBypass
+              ? " If SMS or WhatsApp codes are not arriving, ask Ambua Nest Realty support for your secure one-time reset link."
+              : ""),
           code: "PASSWORD_SET_REQUIRED",
         },
         { status: 401, headers: { "Cache-Control": "no-store" } }
@@ -63,11 +69,17 @@ export async function POST(request: NextRequest) {
       recordRateLimitFailure({ key: "scout-login", identity: ip, windowMs: 15 * 60 * 1000 });
       return Response.json({ error: "That phone number and password combination is not valid.", code: "INVALID_CREDENTIALS" }, { status: 401, headers: { "Cache-Control": "no-store" } });
     }
-    // New registrations and phone/profile changes must confirm the phone once.
-    // The pending-status check is fail-closed even when a profile edit cleared
-    // the old registration hash. Legacy verified accounts without a phone
-    // timestamp retain their existing password setup/recovery path.
+    // TEMPORARY BYPASS — SKIP_SCOUT_LOGIN_OTP (see scout-auth.ts for the
+    // removal plan): while the env flag is enabled, or for a scout with an
+    // explicit `trustedBypass` grant, valid credentials alone complete
+    // sign-in. The unconfirmed-phone block (and any OTP challenge it leads
+    // to) is skipped; code delivery is handled by support instead. This never
+    // overrides suspension, invalid credentials, rate limits or the
+    // PASSWORD_SET_REQUIRED gate above, and the bypass is revoked once live
+    // SMS OTP delivery is verified.
+    const loginBypassActive = scoutLoginOtpBypassEnabled() || agent.trustedBypass === true;
     if (
+      !loginBypassActive &&
       !agent.phoneVerifiedAt &&
       (agent.verificationStatus !== "verified" || Boolean(agent.registrationCodeHash))
     ) {

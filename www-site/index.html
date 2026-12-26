@@ -69,6 +69,9 @@
     .scout-copy strong { display: block; color: #0f766e; font-size: 1.15rem; }
     .scout-copy span { display: block; max-width: 390px; color: #334155; font-size: 0.92rem; }
     .scout-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .scout-links { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 0.85rem; font-weight: 500; }
+    .scout-links a { color: #475569; font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
+    .scout-links a:hover { color: #0f766e; }
     .scout-btn-secondary { background: #ffffff; color: #0f766e; border: 1.5px solid #0f766e; box-shadow: none; }
     .scout-btn-secondary:hover { background: #f0fdfa; color: #115e59; }
     @media (max-width: 560px) { .houses-banner, .scout-portal { align-items: flex-start; flex-direction: column; } .scout-actions, .scout-actions .portal-btn { width: 100%; } }
@@ -102,20 +105,22 @@
     </a>
   </section>
 
+  <!-- Scout & Field Agent Portal — sits directly below the Rent Management Portal card. -->
   <section class="scout-portal" aria-labelledby="scout-portal-title">
     <div class="scout-copy">
-      <strong id="scout-portal-title">Scout Portal</strong>
-      <span>For verified and registering agents who want to post houses. Sign in with your phone and password, or create a Scout profile.</span>
+      <strong id="scout-portal-title">Scout &amp; Field Agent Portal</strong>
+      <span>Scout sign-in, listings &amp; house requests</span>
     </div>
     <div class="scout-actions">
-      <a class="portal-btn" href="https://portal.ambuanestrealty.co.ke/scout" rel="noopener">
-        <span>Agent Sign In</span>
+      <a class="portal-btn" href="https://portal.ambuanestrealty.co.ke/scout/login" rel="noopener">
+        <span>Scout Login</span>
         <small>Scout Portal</small>
       </a>
-      <a class="portal-btn scout-btn-secondary" href="https://portal.ambuanestrealty.co.ke/scout/register" rel="noopener">
-        <span>Register as Scout</span>
-        <small>New agent</small>
-      </a>
+      <div class="scout-links">
+        <a href="https://portal.ambuanestrealty.co.ke/scout/register">Become a scout</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://portal.ambuanestrealty.co.ke/scout/set-password">Set / reset password</a>
+      </div>
     </div>
   </section>
 

@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { and, desc, eq, gt, inArray, ne, or, sql } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { db } from "@/db";
+import { ensureHouseAlertDatabaseReady } from "@/db/bootstrap";
 import {
   clientBlacklist,
   houseRequestClaims,
@@ -32,7 +33,7 @@ import { isAllowedMutationOrigin, originDeniedResponse } from "@/lib/marketplace
 import { phoneHashFor } from "@/lib/marketplace/trust-server";
 import { decidePitchBlacklist } from "@/lib/marketplace/trust";
 import { normalizeUnitCategory, toStorageUnitType } from "@/lib/marketplace/unit-categories";
-import { houseRequestIdempotencyKey, replayHouseAlertConsent, saveHouseAlertConsent } from "@/lib/marketplace/house-alert-server";
+import { houseRequestIdempotencyKey, replayHouseAlertConsentSafely, saveHouseAlertConsentSafely } from "@/lib/marketplace/house-alert-server";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -77,6 +78,8 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  await ensureHouseAlertDatabaseReady();
+
   const {
     clientName,
     requesterPhone,
@@ -111,7 +114,7 @@ export async function POST(request: NextRequest) {
       .where(eq(houseRequests.idempotencyKey, idempotencyKey))
       .limit(1);
     if (existing) {
-      const consent = await replayHouseAlertConsent(existing);
+      const consent = await replayHouseAlertConsentSafely(existing);
       return Response.json(
         {
           id: existing.id,
@@ -127,7 +130,7 @@ export async function POST(request: NextRequest) {
           budgetKes: existing.budgetKes || existing.budgetMaxKes,
           expiresAt: existing.expiresAt,
           maskedPhone: maskPhoneForFeed(existing.requesterPhone || existing.clientPhone),
-          ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : {}),
+          ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : existing.alertOptIn ? { alertRegistrationPending: true } : {}),
           idempotentReplay: true,
         },
         { status: 200, headers: NO_STORE }
@@ -144,9 +147,8 @@ export async function POST(request: NextRequest) {
 
   const expiresAt = new Date(Date.now() + 30 * 86_400_000);
   let created;
-  let consent: { token: string; manageUrl: string } | null = null;
   try {
-    const result = await db.transaction(async (tx) => {
+    created = await db.transaction(async (tx) => {
       const [row] = await tx.insert(houseRequests).values({
         id, requestCode, clientName, clientPhone: requesterPhone, requesterPhone, phoneHmac, unitType, unitCategory,
         // The chip state (`selectedAreas`) is what the record stores: either
@@ -155,45 +157,48 @@ export async function POST(request: NextRequest) {
         budgetMaxKes, notes, source, listingCode, status: "open", alertOptIn: parsed.data.alertOptIn,
         alertChannels: parsed.data.alertChannels, alertUnitTags: parsed.data.alertUnitTags,
       }).returning();
-      const token = parsed.data.alertOptIn ? await saveHouseAlertConsent({ phone: requesterPhone, requestId: id, channels: parsed.data.alertChannels }, tx) : null;
-      return { row, token };
+      return row;
     });
-    created = result.row;
-    consent = result.token;
   } catch (error) {
     // Lost an idempotency race: return the winning row.
     if (idempotencyKey && ((error as { code?: string })?.code === "23505" || (error as { cause?: { code?: string } })?.cause?.code === "23505")) {
       const [existing] = await db.select().from(houseRequests).where(eq(houseRequests.idempotencyKey, idempotencyKey)).limit(1);
       if (existing) {
-        const replay = await replayHouseAlertConsent(existing);
-        return Response.json({ id: existing.id, requestCode: existing.requestCode, status: existing.status, idempotentReplay: true, ...(replay ? { alertToken: replay.token, alertManageUrl: replay.manageUrl } : {}) }, { status: 200, headers: NO_STORE });
+        const replay = await replayHouseAlertConsentSafely(existing);
+        return Response.json({ id: existing.id, requestCode: existing.requestCode, status: existing.status, idempotentReplay: true, ...(replay ? { alertToken: replay.token, alertManageUrl: replay.manageUrl } : existing.alertOptIn ? { alertRegistrationPending: true } : {}) }, { status: 200, headers: NO_STORE });
       }
     }
     throw error;
   }
 
+  const consent = parsed.data.alertOptIn
+    ? await saveHouseAlertConsentSafely({ phone: requesterPhone, requestId: id, channels: parsed.data.alertChannels })
+    : null;
+
   // Append-only audit (never the raw phone — masked + HMAC prefix only).
-  await writeAuditLog({
-    agencyId: "",
-    actorRole: "public",
-    actorName: "House request (web)",
-    actorPortal: "public",
-    action: "house_request.create",
-    entityType: "house_request",
-    entityId: created.id,
-    summary: `${created.requestCode} ${unitCategory} in ${area} — budget KES ${budgetMaxKes}`,
-    after: {
-      requestCode: created.requestCode,
-      estate: area,
-      unitCategory,
-      budgetKes: budgetMaxKes,
-      expiresAt: expiresAt.toISOString(),
-      maskedPhone: maskPhoneForFeed(created.requesterPhone || created.clientPhone),
-      phoneHmacRef: phoneHmac.slice(0, 10),
-    },
-    ip,
-    userAgent: request.headers.get("user-agent") ?? "",
-  });
+  try {
+    await writeAuditLog({
+      agencyId: "",
+      actorRole: "public",
+      actorName: "House request (web)",
+      actorPortal: "public",
+      action: "house_request.create",
+      entityType: "house_request",
+      entityId: created.id,
+      summary: `${created.requestCode} ${unitCategory} in ${area} — budget KES ${budgetMaxKes}`,
+      after: {
+        requestCode: created.requestCode,
+        estate: area,
+        unitCategory,
+        budgetKes: budgetMaxKes,
+        expiresAt: expiresAt.toISOString(),
+        maskedPhone: maskPhoneForFeed(created.requesterPhone || created.clientPhone),
+        phoneHmacRef: phoneHmac.slice(0, 10),
+      },
+      ip,
+      userAgent: request.headers.get("user-agent") ?? "",
+    });
+  } catch (auditError) { console.error("house_request.create audit failed", auditError); }
 
   return Response.json(
     {
@@ -210,7 +215,7 @@ export async function POST(request: NextRequest) {
       budgetKes: created.budgetKes || created.budgetMaxKes,
       expiresAt: created.expiresAt,
       maskedPhone: maskPhoneForFeed(created.requesterPhone || created.clientPhone),
-      ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : {}),
+      ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : parsed.data.alertOptIn ? { alertRegistrationPending: true } : {}),
     },
     { status: 201, headers: NO_STORE }
   );

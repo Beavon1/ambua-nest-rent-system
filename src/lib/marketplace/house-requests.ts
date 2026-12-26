@@ -208,7 +208,9 @@ export function normalizeHouseRequestInput(
   // `selectedAreas` is the chip group's state (canonical labels or `["all"]`).
   const selectedRaw: string[] = [];
   let selectedAll = false;
-  const rawSelection = input.selectedAreas ?? input.preferredAreas;
+  const rawSelection = Array.isArray(input.selectedAreas) && !input.selectedAreas.length && input.preferredAreas !== undefined
+    ? input.preferredAreas
+    : input.selectedAreas ?? input.preferredAreas;
   if (rawSelection !== undefined && rawSelection !== null) {
     const list = Array.isArray(rawSelection) ? rawSelection : [rawSelection];
     if (list.length > HOUSE_ALERT_MAX_AREAS) return { ok: false, error: `Choose up to ${HOUSE_ALERT_MAX_AREAS} preferred areas.` };

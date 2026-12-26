@@ -7,7 +7,7 @@ import {
   HOUSE_ALERT_CHANNELS, HOUSE_ALERT_UNIT_TAGS, houseAlertCommandStatus, houseAlertManageUrl, houseAlertMessage,
   houseAlertPushPayload, houseAlertRetryAt, matchesHouseAlertRequest, nextHouseAlertSlot,
   normalizeHouseAlertAreas, normalizeHouseAlertPreferences, normalizeHouseAlertTags, orderedHouseAlertChannels,
-  publicHouseAlertListing, shouldQueueHouseAlerts, type HouseAlertListing, type HouseAlertRequest,
+  publicHouseAlertListing, shouldQueueHouseAlerts, tryHouseAlertRegistration, type HouseAlertListing, type HouseAlertRequest,
 } from "../src/lib/marketplace/house-alerts";
 import { normalizeHouseRequestInput, parseHouseRequestAreaFilter } from "../src/lib/marketplace/house-requests";
 import {
@@ -20,7 +20,10 @@ import { validateUnitType } from "../src/lib/marketplace/policy";
 import { buildListingShareText } from "../src/lib/marketplace/share";
 import { houseAlertTokenHash, houseRequestIdempotencyKey, normalizeHouseAlertPushSubscription, validHouseAlertToken, validPushEndpoint } from "../src/lib/marketplace/house-alert-security";
 import { houseAlertChannelConfigured, houseAlertFailureAllowsFallback, houseAlertPushTopic, sendHouseAlertHook, sendHouseAlertPushToFirstAvailable, sendHouseAlertWhatsApp } from "../src/lib/marketplace/house-alert-delivery";
-import { HOUSE_ALERT_DDL } from "../src/db/house-alert-ddl";
+import { HOUSE_ALERT_DDL, HOUSE_ALERT_SCHEMA_PROBE, HOUSE_REQUEST_DDL } from "../src/db/house-alert-ddl";
+import { houseAlertChannelUnion } from "../src/lib/marketplace/house-alert-sql";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 const token = "a".repeat(43);
 const listing: HouseAlertListing = {
@@ -415,11 +418,140 @@ test("both service workers display and route house alerts, and static script par
 
 test("migration and bootstrap mirror retain durable dedupe and publication triggers", () => {
   const migration = readFileSync("drizzle/0027_house_match_alerts.sql", "utf8");
-  for (const text of [migration, HOUSE_ALERT_DDL.join("\n")]) {
+  const repair = readFileSync("drizzle/0028_house_alert_schema_repair.sql", "utf8");
+  for (const text of [migration, repair, HOUSE_ALERT_DDL.join("\n")]) {
     assert.match(text, /uq_house_alert_delivery_client_listing/);
     assert.match(text, /trg_house_alert_listing/);
     assert.match(text, /trg_house_alert_agent/);
     assert.match(text, /alert_opt_in BOOLEAN NOT NULL DEFAULT FALSE/);
     assert.match(text, /chk_house_requests_alert_tags/);
+  }
+  for (const text of [repair, HOUSE_ALERT_DDL.join("\n")]) {
+    assert.match(text, /preferred_areas TEXT\[\] NOT NULL DEFAULT/);
+    assert.match(text, /CREATE TABLE IF NOT EXISTS house_alert_subscriptions/);
+    assert.match(text, /CREATE TABLE IF NOT EXISTS house_alert_outbox/);
+    assert.match(text, /CREATE TABLE IF NOT EXISTS house_alert_deliveries/);
+    assert.match(text, /idx_house_alert_subscriptions_client/);
+    assert.match(text, /idx_house_alert_outbox_pending/);
+  }
+  const bootstrap = readFileSync("src/db/bootstrap.ts", "utf8");
+  assert.match(bootstrap, /for \(const statement of HOUSE_REQUEST_DDL\)/);
+  assert.match(bootstrap, /for \(const statement of HOUSE_ALERT_DDL\)/);
+  assert.match(bootstrap, /ensureHouseAlertSchema/);
+  assert.match(readFileSync("src/instrumentation.ts", "utf8"), /ensureHouseAlertSchema\(\)/);
+  assert.match(HOUSE_ALERT_SCHEMA_PROBE, /expected_triggers/);
+  assert.match(HOUSE_REQUEST_DDL.join("\n"), /preferred_areas TEXT\[\] NOT NULL DEFAULT/);
+});
+
+test("Web Push + WhatsApp bind as one PostgreSQL text[] parameter, not a row", async () => {
+  const query = new PgDialect().sqlToQuery(houseAlertChannelUnion(sql`ARRAY[]::text[]`, ["web_push", "whatsapp"]));
+  assert.match(query.sql, /\$1::text\[\]/);
+  assert.doesNotMatch(query.sql, /\(\$1, \$2\)/);
+  assert.deepEqual(query.params, [["web_push", "whatsapp"]]);
+  const reports: string[] = [];
+  assert.equal(await tryHouseAlertRegistration(async () => { throw Object.assign(new Error("private provider detail"), { code: "503" }); }, (code) => reports.push(code)), null);
+  assert.deepEqual(reports, ["503"]);
+  assert.equal(await tryHouseAlertRegistration(async () => "registered"), "registered");
+});
+
+test("legacy preferredAreas remains accepted when selectedAreas is empty", () => {
+  const result = normalize({ selectedAreas: [], preferredAreas: ["Capsoya", "Dupawa"] });
+  assert.equal(result.ok, true);
+  if (result.ok) assert.deepEqual(result.data.selectedAreas, ["Kapsoya", "Ndupawa"]);
+});
+
+// Opt-in integration: point this at a disposable PostgreSQL database, never production.
+test("PostgreSQL lazily repairs missing schema and keeps requests when consent fails", { skip: !process.env.HOUSE_ALERT_TEST_DATABASE_URL, timeout: 60_000 }, async () => {
+  process.env.DATABASE_URL = process.env.HOUSE_ALERT_TEST_DATABASE_URL!;
+  process.env.DATABASE_SSL = "false";
+  process.env.ADMIN_ACCESS_CODE ||= "ANR-TEST-ALERTS";
+  const { ensureDatabaseReady, ensureHouseAlertSchema } = await import("../src/db/bootstrap");
+  const { pool } = await import("../src/db");
+  const { POST } = await import("../src/app/api/public/house-requests/route");
+  const { GET, POST: alertPost } = await import("../src/app/api/public/house-alerts/route");
+  const { NextRequest } = await import("next/server");
+  const client = await pool.connect();
+  const phones = ["254712345601", "254712345602", "254712345603", "254712345604"];
+  const key = `alert-test-${crypto.randomUUID()}`;
+  const failureKey = `alert-failure-${crypto.randomUUID()}`;
+  const cleanup = async () => {
+    await client.query("DROP TRIGGER IF EXISTS test_house_alert_fail ON house_alert_clients");
+    await client.query("DROP FUNCTION IF EXISTS test_house_alert_fail()");
+    await client.query("DELETE FROM house_requests WHERE client_phone = ANY($1::text[])", [phones]);
+    await client.query("DELETE FROM house_alert_clients WHERE phone = ANY($1::text[])", [phones]);
+  };
+  const request = (body: Record<string, unknown>, idempotencyKey: string) => new NextRequest("https://ambuanestrealty.co.ke/api/public/house-requests", {
+    method: "POST", headers: { "content-type": "application/json", origin: "https://ambuanestrealty.co.ke", "idempotency-key": idempotencyKey }, body: JSON.stringify(body),
+  });
+  try {
+    await ensureDatabaseReady();
+    await ensureHouseAlertSchema();
+    await cleanup();
+    await client.query("DROP TABLE IF EXISTS house_alert_subscriptions CASCADE");
+    await client.query("DROP TABLE IF EXISTS house_alert_outbox CASCADE");
+    await client.query("DROP TABLE IF EXISTS house_alert_deliveries CASCADE");
+    await client.query("ALTER TABLE house_requests DROP COLUMN IF EXISTS preferred_areas CASCADE");
+    await client.query("ALTER TABLE house_requests DROP COLUMN IF EXISTS alert_opt_in CASCADE");
+    await client.query("ALTER TABLE house_requests DROP COLUMN IF EXISTS alert_channels CASCADE");
+    await client.query("ALTER TABLE house_requests DROP COLUMN IF EXISTS alert_unit_tags CASCADE");
+    process.env.HOUSE_ALERT_VAPID_PUBLIC_KEY = "invalid-key-must-not-block-request";
+    process.env.HOUSE_ALERT_VAPID_PRIVATE_KEY = "invalid-key-must-not-block-request";
+
+    const body = { clientPhone: "0712345601", unitType: "2BR", unitCategory: "2BR", unitTags: ["2BR"], selectedAreas: ["all"], maxBudgetKes: "15k", alertOptIn: true, alertChannels: ["web_push", "whatsapp"] };
+    const response = await POST(request(body, key));
+    assert.equal(response.status, 201, await response.clone().text());
+    const data = await response.json();
+    assert.deepEqual(data.selectedAreas, ["all"]);
+    assert.equal(typeof data.alertToken, "string");
+    const stored = await client.query("SELECT preferred_areas, alert_opt_in, alert_channels, alert_unit_tags FROM house_requests WHERE id = $1", [data.id]);
+    assert.deepEqual(stored.rows[0], { preferred_areas: ["all"], alert_opt_in: true, alert_channels: ["web_push", "whatsapp"], alert_unit_tags: ["2BR"] });
+    const consent = await client.query("SELECT channels FROM house_alert_clients WHERE phone = $1", [phones[0]]);
+    assert.deepEqual(consent.rows[0].channels, ["web_push", "whatsapp"]);
+
+    const replay = await POST(request(body, key));
+    assert.equal(replay.status, 200);
+    const replayData = await replay.json();
+    assert.equal(replayData.id, data.id);
+    assert.equal(replayData.idempotentReplay, true);
+    assert.equal(typeof replayData.alertToken, "string");
+    const merged = await POST(request({ ...body, alertChannels: ["sms"] }, `merge-${crypto.randomUUID()}`));
+    assert.equal(merged.status, 201);
+    assert.deepEqual((await client.query("SELECT channels FROM house_alert_clients WHERE phone = $1", [phones[0]])).rows[0].channels, ["web_push", "whatsapp", "sms"]);
+
+    const subscription = { endpoint: `https://fcm.googleapis.com/fcm/send/${crypto.randomUUID()}`, keys: { p256dh: "A".repeat(87), auth: "B".repeat(22) } };
+    const push = await alertPost(new NextRequest("https://ambuanestrealty.co.ke/api/public/house-alerts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: data.alertToken, action: "subscribe", subscription }) }));
+    assert.equal(push.status, 200, await push.clone().text());
+    const pushRows = await client.query("SELECT endpoint FROM house_alert_subscriptions");
+    assert.ok(pushRows.rows.some((row) => row.endpoint === subscription.endpoint));
+    const prefs = await GET(new NextRequest(`https://ambuanestrealty.co.ke/api/public/house-alerts?token=${data.alertToken}`));
+    assert.equal(prefs.status, 200);
+    assert.equal((await prefs.json()).pushSubscriptions, 1);
+
+    await client.query(`CREATE OR REPLACE FUNCTION test_house_alert_fail() RETURNS trigger AS $$ BEGIN IF NEW.phone = '254712345602' THEN RAISE EXCEPTION 'simulated alert provider failure' USING ERRCODE = 'P0001'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql`);
+    await client.query("CREATE TRIGGER test_house_alert_fail BEFORE INSERT ON house_alert_clients FOR EACH ROW EXECUTE FUNCTION test_house_alert_fail()");
+    const failureBody = { ...body, clientPhone: "0712345602" };
+    const failure = await POST(request(failureBody, failureKey));
+    assert.equal(failure.status, 201, await failure.clone().text());
+    const failureData = await failure.json();
+    assert.equal(failureData.alertRegistrationPending, true);
+    assert.equal(failureData.alertToken, undefined);
+    assert.equal((await client.query("SELECT id FROM house_requests WHERE id = $1", [failureData.id])).rowCount, 1);
+    await client.query("DROP TRIGGER test_house_alert_fail ON house_alert_clients");
+    const recovered = await POST(request(failureBody, failureKey));
+    assert.equal(recovered.status, 200);
+    assert.equal(typeof (await recovered.json()).alertToken, "string");
+
+    const multi = await POST(request({ ...body, clientPhone: "0712345603", selectedAreas: ["Kapsoya", "Marura", "Ndupawa", "Teleview"], alertOptIn: false, alertChannels: [] }, `multi-${crypto.randomUUID()}`));
+    assert.equal(multi.status, 201);
+    const multiData = await multi.json();
+    assert.deepEqual(multiData.selectedAreas, ["Kapsoya", "Marura", "Ndupawa", "Teleview"]);
+    const single = await POST(request({ ...body, clientPhone: "0712345604", unitType: "single room", unitCategory: "single room", unitTags: [] }, `single-${crypto.randomUUID()}`));
+    assert.equal(single.status, 400);
+  } finally {
+    delete process.env.HOUSE_ALERT_VAPID_PUBLIC_KEY;
+    delete process.env.HOUSE_ALERT_VAPID_PRIVATE_KEY;
+    await cleanup().catch(() => undefined);
+    client.release();
+    await pool.end();
   }
 });

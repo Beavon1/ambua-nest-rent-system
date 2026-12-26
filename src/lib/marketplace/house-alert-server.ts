@@ -1,13 +1,15 @@
 import crypto from "crypto";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull } from "drizzle-orm";
 import { db } from "@/db";
+import { ensureHouseAlertSchema } from "@/db/bootstrap";
 import { houseAlertClients, houseAlertDeliveries, houseAlertPushSubscriptions, houseAlertTokens, houseRequests } from "@/db/schema";
 import { normalizeKenyanPhone } from "@/lib/phone";
 import { serverPhoneHmac } from "./phone-hmac";
 import {
   HOUSE_ALERT_MANAGE_BASE, HOUSE_ALERT_TOKEN_TTL_DAYS,
-  houseAlertManageUrl, orderedHouseAlertChannels, type HouseAlertChannel, type HouseAlertStatus,
+  houseAlertManageUrl, orderedHouseAlertChannels, tryHouseAlertRegistration, type HouseAlertChannel, type HouseAlertStatus,
 } from "./house-alerts";
+import { houseAlertChannelUnion } from "./house-alert-sql";
 import { houseAlertTokenHash, normalizeHouseAlertPushSubscription, pushEndpointHash, validHouseAlertToken } from "./house-alert-security";
 export { houseAlertTokenHash, houseRequestIdempotencyKey, normalizeHouseAlertPushSubscription, pushEndpointHash, validHouseAlertToken, validPushEndpoint } from "./house-alert-security";
 export type { HouseAlertPushInput } from "./house-alert-security";
@@ -48,7 +50,8 @@ export async function saveHouseAlertConsent(input: {
       target: houseAlertClients.clientKey,
       set: {
         phone, status: "active", updatedAt: now,
-        channels: sql`ARRAY(SELECT DISTINCT unnest(${houseAlertClients.channels} || ${channels}::text[]))`,
+        // sql.param(channels) inside the helper binds one PostgreSQL text[] parameter.
+        channels: houseAlertChannelUnion(houseAlertClients.channels, channels),
       },
     });
   return issueHouseAlertToken(clientKey, input.requestId, executor);
@@ -62,6 +65,28 @@ export async function replayHouseAlertConsent(request: { id: string; alertOptIn:
   const [client] = await db.select({ clientKey: houseAlertClients.clientKey }).from(houseAlertClients).where(eq(houseAlertClients.clientKey, key)).limit(1);
   if (!client) return saveHouseAlertConsent({ phone, requestId: request.id, channels: orderedHouseAlertChannels(request.alertChannels) });
   return issueHouseAlertToken(key, request.id); // preserve pause/unsubscribe on retry
+}
+
+/** Optional registration is retried after a schema repair, but never rolls back a committed request. */
+async function optionalConsent<T>(operation: () => Promise<T>) {
+  return tryHouseAlertRegistration(async () => {
+    try { return await operation(); }
+    catch (error) {
+      const value = error as { code?: string; cause?: { code?: string } } | null;
+      const code = value?.code ?? value?.cause?.code;
+      if (!["42P01", "42703", "42P10", "42704"].includes(code ?? "")) throw error;
+      await ensureHouseAlertSchema(true);
+      return operation();
+    }
+  });
+}
+
+export function saveHouseAlertConsentSafely(input: { phone: string; requestId: string; channels: HouseAlertChannel[] }) {
+  return optionalConsent(() => saveHouseAlertConsent(input));
+}
+
+export function replayHouseAlertConsentSafely(request: { id: string; alertOptIn: boolean; alertChannels: string[]; phoneHmac: string; clientPhone: string; requesterPhone?: string }) {
+  return optionalConsent(() => replayHouseAlertConsent(request));
 }
 
 export async function houseAlertTokenClient(token: unknown, executor: AlertDb = db) {
@@ -134,10 +159,10 @@ export async function registerHouseAlertPush(token: unknown, raw: unknown) {
       auth: subscription.keys.auth, disabledAt: null, updatedAt: now,
     } });
     await tx.update(houseAlertClients).set({
-      channels: sql`ARRAY(SELECT DISTINCT unnest(${houseAlertClients.channels} || ARRAY['web_push']::text[]))`, updatedAt: now,
+      channels: houseAlertChannelUnion(houseAlertClients.channels, ["web_push"]), updatedAt: now,
     }).where(eq(houseAlertClients.clientKey, row.client.clientKey));
     await tx.update(houseRequests).set({
-      alertChannels: sql`ARRAY(SELECT DISTINCT unnest(${houseRequests.alertChannels} || ARRAY['web_push']::text[]))`,
+      alertChannels: houseAlertChannelUnion(houseRequests.alertChannels, ["web_push"]),
     }).where(and(eq(houseRequests.phoneHmac, row.client.clientKey), eq(houseRequests.alertOptIn, true), eq(houseRequests.status, "open")));
   });
   return { ok: true as const };

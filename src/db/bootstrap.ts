@@ -2,7 +2,7 @@ import { UNIT_UNIQUE_INDEX_SQL } from "../lib/unit-key";
 import crypto from "crypto";
 import type { PoolClient } from "pg";
 import { pool } from "./index";
-import { HOUSE_ALERT_DDL } from "./house-alert-ddl";
+import { HOUSE_ALERT_DDL, HOUSE_ALERT_SCHEMA_PROBE, HOUSE_REQUEST_DDL } from "./house-alert-ddl";
 
 export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
 
@@ -25,8 +25,9 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-26.3 — 0025 managed_by indicator, scout_reviews + aggregates,
  *                client_blacklist (PENDING_REVIEW → ACTIVE / DISPUTED / CLEARED).
  * 2026-12-26.5 — 0027 client house-match consent, publication outbox and delivery queue.
+ * 2026-12-26.6 — repair partial public request/alert schema and canonical subscription/outbox tables.
  */
-export const BOOTSTRAP_VERSION = "2026-12-26.5";
+export const BOOTSTRAP_VERSION = "2026-12-26.6";
 
 export interface BootstrapStatus {
   version: string;
@@ -3869,6 +3870,7 @@ $$ LANGUAGE plpgsql`,
         status TEXT NOT NULL DEFAULT 'open',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`,
+      `ALTER TABLE house_requests ADD COLUMN IF NOT EXISTS preferred_areas TEXT[] NOT NULL DEFAULT '{}'::text[]`,
       `CREATE INDEX IF NOT EXISTS idx_house_requests_status ON house_requests(status, created_at)`,
       `CREATE INDEX IF NOT EXISTS idx_house_requests_phone ON house_requests(client_phone)`,
       `DO $$
@@ -3897,6 +3899,8 @@ $$ LANGUAGE plpgsql`,
       `CREATE INDEX IF NOT EXISTS idx_whatsapp_inbound_from ON whatsapp_inbound_log(from_phone, received_at)`,
     ];
     for (const statement of marketplaceDdl) await client.query(statement);
+    // Repair partial/legacy request tables before 0024's preferred_areas backfill.
+    for (const statement of HOUSE_REQUEST_DDL) await client.query(statement);
 
     // Migration 0022 — dedicated Scout Portal and the server-side Anti-Scam
     // Audit Gate. Mirrors drizzle/0022_scout_portal_anti_scam.sql. These are
@@ -4079,7 +4083,7 @@ $$ LANGUAGE plpgsql`,
       // Backfill new columns from legacy columns on existing rows.
       `UPDATE "house_requests" SET "requester_phone" = "client_phone" WHERE "requester_phone" = '' AND "client_phone" <> ''`,
       `UPDATE "house_requests" SET "budget_max_kes" = "max_budget_kes" WHERE "budget_max_kes" = 0 AND "max_budget_kes" > 0`,
-      `UPDATE "house_requests" SET "area" = COALESCE("preferred_areas"[1], '') WHERE "area" = '' AND array_length("preferred_areas", 1) > 0`,
+      `UPDATE "house_requests" SET "area" = COALESCE("preferred_areas"[1], '') WHERE "area" = '' AND array_length("preferred_areas", 1) > 0 AND COALESCE("preferred_areas"[1], '') <> 'all'`,
       `CREATE INDEX IF NOT EXISTS "idx_house_requests_status_area_unit" ON "house_requests" ("status", "area", "unit_type")`,
       `CREATE UNIQUE INDEX IF NOT EXISTS "uq_house_requests_code" ON "house_requests" ("request_code") WHERE "request_code" <> ''`,
       // Scout pitch responses to open house requests.
@@ -4560,6 +4564,66 @@ function isSchemaMissingError(error: unknown): boolean {
   const errObj = error as { code?: string; cause?: { code?: string } };
   const code = errObj.code ?? errObj.cause?.code;
   return code === "42P01" || code === "42703";
+}
+
+function isHouseAlertSchemaError(error: unknown): boolean {
+  if (isSchemaMissingError(error)) return true;
+  if (!error || typeof error !== "object") return false;
+  const errObj = error as { code?: string; cause?: { code?: string } };
+  const code = errObj.code ?? errObj.cause?.code;
+  return code === "42P10" || code === "42704"; // missing unique index / missing object
+}
+
+/** Targeted lazy repair for public requests/alerts, including indexes and constraints. */
+export async function ensureHouseAlertSchema(force = false): Promise<void> {
+  if (!force) {
+    const probe = await pool.query<{ missing: string[] }>(HOUSE_ALERT_SCHEMA_PROBE);
+    if (!probe.rows[0]?.missing?.length) return;
+  }
+
+  const raw = await pool.connect();
+  const client = wrapClientInSavepoints(raw);
+  try {
+    await client.begin();
+    // Use the same lock as the startup bootstrap so a cold start and a lazy repair cannot race.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('ambua_nest_realty_bootstrap', 0))");
+    if (!force) {
+      const probe = await client.query(HOUSE_ALERT_SCHEMA_PROBE);
+      if (!(probe.rows[0] as { missing?: string[] } | undefined)?.missing?.length) {
+        await client.commit();
+        return;
+      }
+      console.warn("[house-alerts] Repairing PostgreSQL schema:", (probe.rows[0] as { missing: string[] }).missing.join(", "));
+    }
+    for (const statement of HOUSE_REQUEST_DDL) await client.query(statement);
+    for (const statement of HOUSE_ALERT_DDL) await client.query(statement);
+    const verification = await client.query(HOUSE_ALERT_SCHEMA_PROBE);
+    const missing = (verification.rows[0] as { missing?: string[] } | undefined)?.missing ?? [];
+    if (missing.length) throw new Error(`[house-alerts] PostgreSQL schema still missing: ${missing.join(", ")}`);
+    await client.commit();
+  } catch (error) {
+    await client.rollback();
+    throw error;
+  } finally {
+    raw.release();
+  }
+}
+
+export async function ensureHouseAlertDatabaseReady(): Promise<void> {
+  try { await ensureDatabaseReady(); }
+  catch { /* Startup logged it; targeted repair below can still recover an unrelated failure. */ }
+  await ensureHouseAlertSchema();
+}
+
+/** Public feature routes repair their own schema even if a prior startup bootstrap failed. */
+export async function withHouseAlertDatabaseReady<T>(operation: () => Promise<T>): Promise<T> {
+  await ensureHouseAlertDatabaseReady();
+  try { return await operation(); }
+  catch (error) {
+    if (!isHouseAlertSchemaError(error)) throw error;
+    await ensureHouseAlertSchema(true);
+    return operation();
+  }
 }
 
 export async function withDatabaseReady<T>(

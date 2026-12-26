@@ -149,7 +149,9 @@ export function RatingModal({
       apiBase,
     });
     setSummary(result.summary);
-    if (result.persisted) {
+    if (result.duplicate) {
+      setNotice({ tone: "warn", text: result.error || "You have already rated this item." });
+    } else if (result.persisted) {
       setNotice({ tone: "good", text: "Thank you for your rating!" });
       setRating(0);
       setComment("");

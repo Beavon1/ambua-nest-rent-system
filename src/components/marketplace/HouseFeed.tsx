@@ -11,7 +11,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AtSign, BadgeCheck, Clock3, MessageCircle, Phone, Play, Share2, SlidersHorizontal, Video, Wallet, X } from "lucide-react";
 import { ELDORET_AREAS, FEED_UNIT_TYPES, UNIT_TYPE_LABELS, isUnitType, type UnitType } from "@/lib/marketplace/constants";
-import { FEED_FILTER_CATEGORIES, UNIT_CATEGORY_LABELS, type UnitCategory } from "@/lib/marketplace/unit-categories";
+import { FEED_FILTER_CATEGORIES, UNIT_CATEGORY_LABELS, normalizeUnitCategory, type UnitCategory } from "@/lib/marketplace/unit-categories";
+import { buildListingShareText, buildListingShareUrl } from "@/lib/marketplace/share";
 import { formatViewingFeeNotice } from "@/lib/marketplace/listing-copy";
 import { extractApproximateLandmark, formatListingLocation } from "@/lib/marketplace/location";
 import { normalizeAgentKey } from "@/lib/marketplace/filters";
@@ -32,7 +33,7 @@ interface FeedResponse {
 export interface HouseFeedProps {
   /** "" for same-origin; `https://portal.ambuanestrealty.co.ke` when embedded on www. */
   apiBase?: string;
-  initialFilters?: { type?: string; area?: string; maxRent?: string; code?: string; agent?: string };
+  initialFilters?: { type?: string; category?: string; area?: string; maxRent?: string; code?: string; listing?: string; agent?: string };
 }
 
 const RENT_PRESETS = [5000, 8000, 10000, 15000, 20000, 30000, 50000];
@@ -84,10 +85,14 @@ function friendlyRequestError(error: unknown): string {
 
 export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps) {
   const [unitType, setUnitType] = useState<UnitType | "">(isUnitType(initialFilters.type) ? initialFilters.type : "");
-  const [unitCategory, setUnitCategory] = useState<string>("");
+  const [unitCategory, setUnitCategory] = useState<string>(normalizeUnitCategory(initialFilters.category ?? ""));
   const [area, setArea] = useState<string>(initialFilters.area ?? "");
   const [maxRent, setMaxRent] = useState<number>(Number(initialFilters.maxRent ?? 0) || 0);
-  const [code, setCode] = useState<string>((initialFilters.code ?? "").toUpperCase());
+  // Deep link: canonical `?listing=<code|id>` (legacy `?code=` alias still works).
+  const initialListingRef = (initialFilters.listing ?? initialFilters.code ?? "").trim();
+  const [code, setCode] = useState<string>(
+    /^ANR-ELD-\d{3,6}$/i.test(initialListingRef) ? initialListingRef.toUpperCase() : initialListingRef
+  );
   // `?agent=ambuanestrealty` — one agent's verified feed (deep link from TikTok bio / WhatsApp).
   const [agent, setAgent] = useState<string>(normalizeAgentKey(initialFilters.agent));
   const [items, setItems] = useState<PublicListing[]>([]);
@@ -105,7 +110,10 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
 
   const query = useMemo(() => {
     const params = new URLSearchParams();
-    if (code) params.set("code", code);
+    if (code) {
+      params.set("listing", code);
+      if (/^ANR-ELD-\d{3,6}$/i.test(code)) params.set("code", code);
+    }
     if (agent) params.set("agent", agent);
     if (unitCategory) params.set("category", unitCategory);
     else if (unitType) params.set("type", unitType);
@@ -149,12 +157,22 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
     if (window.location.hash === "#request") setRequestOpen(true);
   }, []);
 
-  // Keep the URL shareable (?category=&type=&area=&max_rent=&code=).
+  // Deep-link highlight: when ?listing= resolves to a card, scroll it into
+  // view once the feed has loaded (taken listings stay visible via
+  // availability=all so their status banner can render).
+  useEffect(() => {
+    if (!code || !items.length) return;
+    const match = items.find((i) => i.listingCode === code || i.id === code);
+    if (!match) return;
+    document.getElementById(match.listingCode)?.scrollIntoView({ block: "start" });
+  }, [code, items]);
+
+  // Keep the URL shareable (?listing=&category=&type=&area=&max_rent=).
   useEffect(() => {
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
     url.search = "";
-    if (code) url.searchParams.set("code", code);
+    if (code) url.searchParams.set("listing", code);
     if (agent) url.searchParams.set("agent", agent);
     if (unitCategory) url.searchParams.set("category", unitCategory);
     else if (unitType) url.searchParams.set("type", unitType);
@@ -272,20 +290,47 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
             onReviews={() => setReviewsFor(listing)}
             onRate={() => setRateListingFor(listing)}
             ratingSummary={listingRatings[listing.listingCode] ?? { ratingAvg: 0, ratingCount: 0, reviews: [] }}
+            deepLinked={code === listing.listingCode || code === listing.id}
+            onShowSimilar={(similar) => {
+              setCode("");
+              setUnitCategory(similar.listingTags?.[0] ?? normalizeUnitCategory(similar.unitCategory ?? ""));
+              setUnitType("");
+              setArea(similar.eldoretArea);
+            }}
+            onPostRequest={() => setRequestOpen(true)}
           />
         ))}
 
         {!loading && !items.length ? (
           <div className="flex h-full snap-start flex-col items-center justify-center gap-4 px-8 text-center">
             <Video className="h-10 w-10 text-emerald-300" />
-            <h2 className="text-xl font-extrabold">No houses match yet</h2>
-            <p className="text-sm text-white/70">
-              {error || "New verified videos land daily. Post a House Request and an Eldoret agent will hunt for you."}
-            </p>
+            {code ? (
+              <>
+                <h2 className="text-xl font-extrabold">This listing is no longer available</h2>
+                <p className="text-sm text-white/70">
+                  <span className="font-mono font-bold">{code}</span> has been taken or archived.{" "}
+                  {error || "Browse similar verified units instead, or post a custom House Request and an Eldoret agent will hunt for you."}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => { setCode(""); setUnitCategory(""); setUnitType(""); setArea(""); setMaxRent(0); setAgent(""); }}
+                  className="rounded-full bg-emerald-500 px-5 py-3 text-sm font-bold text-black"
+                >
+                  Show similar units
+                </button>
+              </>
+            ) : (
+              <>
+                <h2 className="text-xl font-extrabold">No houses match yet</h2>
+                <p className="text-sm text-white/70">
+                  {error || "New verified videos land daily. Post a House Request and an Eldoret agent will hunt for you."}
+                </p>
+              </>
+            )}
             <button type="button" onClick={() => setRequestOpen(true)} className="rounded-full bg-emerald-500 px-5 py-3 text-sm font-bold text-black">
               Post a House Request
             </button>
-            {activeFilterCount || code || agent ? (
+            {!code && (activeFilterCount || agent) ? (
               <button type="button" onClick={() => { setUnitType(""); setUnitCategory(""); setArea(""); setMaxRent(0); setCode(""); setAgent(""); }} className="text-xs font-semibold text-white/70 underline">
                 Clear filters
               </button>
@@ -409,14 +454,23 @@ function LightChip({ active, onClick, children }: { active: boolean; onClick: ()
   );
 }
 
-function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary }: { listing: PublicListing; onInquire: () => void; onReviews: () => void; onRate: () => void; ratingSummary: RatingSummary }) {
+function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, deepLinked = false, onShowSimilar, onPostRequest }: { listing: PublicListing; onInquire: () => void; onReviews: () => void; onRate: () => void; ratingSummary: RatingSummary; deepLinked?: boolean; onShowSimilar?: (listing: PublicListing) => void; onPostRequest?: () => void }) {
   const [videoFit, setVideoFit] = useState<"cover" | "contain">("contain");
   const freshness = listing.freshness ?? computeFreshness(listing.lastVerifiedAt ?? listing.lastConfirmedAt);
   const available = listing.availabilityStatus === "available";
   const reserved = listing.availabilityStatus === "reserved";
   const agentPhone = listing.agent.phone.replace(/[^\d]/g, "");
   const agentWa = (listing.agent.whatsappPhone || listing.agent.phone).replace(/[^\d]/g, "");
-  const shareUrl = typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}?code=${listing.listingCode}` : `/houses?code=${listing.listingCode}`;
+  const shareUrl = buildListingShareUrl(listing.listingCode);
+  const shareText = buildListingShareText({
+    listingRef: listing.listingCode,
+    title: listing.title,
+    eldoretArea: listing.eldoretArea,
+    monthlyRentKes: listing.monthlyRentKes,
+    viewingFeeKes: listing.viewingFeeKes,
+    scoutHandle: listing.agent.tiktokHandle,
+    postedByName: listing.agent.name,
+  });
   const unitLabel = UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType;
   // Approximate location only: road/estate + landmark, never an exact plot name.
   const locationLabel = formatListingLocation(
@@ -432,7 +486,8 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary }: {
       id={listing.listingCode}
       data-code={listing.listingCode}
       data-feed-tiktok={listing.tiktokEmbedUrl && !listing.videoUrl ? "" : undefined}
-      className="relative h-[100dvh] w-full snap-start snap-always overflow-hidden bg-slate-900"
+      className={`relative h-[100dvh] w-full snap-start snap-always overflow-hidden bg-slate-900 ${deepLinked ? "ring-4 ring-inset ring-emerald-400" : ""}`}
+      data-deep-linked={deepLinked ? "true" : undefined}
     >
       {listing.videoUrl ? (
         <video
@@ -524,11 +579,11 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary }: {
         <button
           type="button"
           onClick={async () => {
-            const data = { title: `${listing.title} — Ambua Nest Realty`, text: `${listing.listingCode} · ${kes(listing.monthlyRentKes)}/month · ${listing.eldoretArea}`, url: shareUrl };
+            const data = { title: `${listing.title} — Ambua Nest Realty`, text: shareText, url: shareUrl };
             if (typeof navigator !== "undefined" && navigator.share) {
               await navigator.share(data).catch(() => undefined);
             } else if (typeof navigator !== "undefined" && navigator.clipboard) {
-              await navigator.clipboard.writeText(shareUrl).catch(() => undefined);
+              await navigator.clipboard.writeText(`${shareText}\n${shareUrl}`).catch(() => undefined);
             }
           }}
           className="flex flex-col items-center gap-1 text-[10px] font-bold"
@@ -541,6 +596,22 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary }: {
 
       {/* Bottom info */}
       <div className="absolute inset-x-0 bottom-0 z-10 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pr-20">
+        {deepLinked && !available ? (
+          <div className="mb-2 rounded-xl bg-amber-400/95 px-3 py-2 text-xs font-semibold text-black shadow" role="status">
+            <p>
+              This unit is {reserved ? "reserved" : "taken"} — its status is shown above.{" "}
+              {listing.listingCode} is no longer available to book.
+            </p>
+            <div className="mt-1.5 flex flex-wrap gap-2">
+              <button type="button" onClick={() => onShowSimilar?.(listing)} className="rounded-full bg-black px-3 py-1 text-[11px] font-bold text-white">
+                Show similar units
+              </button>
+              <button type="button" onClick={() => onPostRequest?.()} className="rounded-full bg-white px-3 py-1 text-[11px] font-bold text-black ring-1 ring-black/20">
+                Post a House Request
+              </button>
+            </div>
+          </div>
+        ) : null}
         <div className="mb-2 flex flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/50">
             <BadgeCheck className="h-3.5 w-3.5" /> Verified Eldoret Agent

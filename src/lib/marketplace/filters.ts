@@ -12,7 +12,8 @@ import {
 } from "./constants";
 import { isManagedBy, type ManagedBy } from "../property-management";
 import {
-  categoryFromStorageUnitType,
+  deriveListingTags,
+  isSingleRoomUnitInput,
   normalizeUnitCategory,
   toStorageUnitType,
   type UnitCategory,
@@ -28,6 +29,12 @@ export interface ListingFilters {
   maxRentKes: number;
   /** Exact listing code deep link (`?code=ANR-ELD-001`). */
   code: string;
+  /**
+   * Canonical deep link (`?listing=ANR-ELD-001` or `?listing=<internal-id>`).
+   * `code` is derived from it when it is a listing code; non-code values are
+   * matched against the listing id in the SQL layer.
+   */
+  listingRef: string;
   /** Agent deep link (`?agent=ambuanestrealty`), normalised with `normalizeAgentKey`. */
   agent: string;
   /** `available` (default) | `all` — "all" keeps taken listings in the feed. */
@@ -68,6 +75,8 @@ function parseIntSafe(raw: string | null, fallback: number): number {
 export function normalizeUnitTypeInput(raw: string | null | undefined): UnitType | "" {
   const value = (raw ?? "").trim().toLowerCase();
   if (!value) return "";
+  // Single rooms are strictly excluded — never bucket them as bedsitters.
+  if (isSingleRoomUnitInput(value)) return "";
   if (isUnitType(value)) return value;
   const compact = value.replace(/[^a-z0-9+]/g, "");
   if (compact === "bedsitter" || compact === "bedsiter" || compact === "bs") return "bedsitter";
@@ -107,7 +116,11 @@ export function parseListingFilters(params: SearchParamsLike): ListingFilters {
 
   const maxRentKes = Math.max(0, Math.min(5_000_000, parseIntSafe(params.get("max_rent") ?? params.get("maxRent") ?? params.get("budget"), 0)));
   const codeRaw = (params.get("code") ?? "").trim().toUpperCase();
-  const code = isListingCode(codeRaw) ? codeRaw : "";
+  const listingRefRaw = (params.get("listing") ?? params.get("listingRef") ?? codeRaw).trim();
+  const listingRef = isListingCode(listingRefRaw.toUpperCase())
+    ? listingRefRaw.toUpperCase()
+    : listingRefRaw.slice(0, 80);
+  const code = isListingCode(codeRaw) ? codeRaw : isListingCode(listingRef) ? listingRef : "";
   const agent = normalizeAgentKey(params.get("agent") ?? "");
   const availability = (params.get("availability") ?? "").toLowerCase() === "all" ? "all" : "available";
   const managedByRaw = (params.get("managedBy") ?? "").trim().toUpperCase();
@@ -121,7 +134,7 @@ export function parseListingFilters(params: SearchParamsLike): ListingFilters {
   const limit = Math.max(1, Math.min(MAX_FEED_PAGE, parseIntSafe(params.get("limit"), DEFAULT_FEED_PAGE)));
   const offset = Math.max(0, Math.min(10_000, parseIntSafe(params.get("offset"), 0)));
 
-  return { unitType, areas, maxRentKes, code, agent, availability, managedBy, unitCategory, freshOnly, sort, visibilityScope, limit, offset };
+  return { unitType, areas, maxRentKes, code, listingRef, agent, availability, managedBy, unitCategory, freshOnly, sort, visibilityScope, limit, offset };
 }
 
 /**
@@ -136,7 +149,10 @@ export function normalizeAgentKey(raw: string | null | undefined): string {
 
 /** The minimum shape the in-memory matcher needs. */
 export interface FilterableListing {
+  id?: string;
   listingCode: string;
+  title?: string;
+  description?: string;
   unitType: string;
   eldoretArea: string;
   monthlyRentKes: number;
@@ -145,6 +161,10 @@ export interface FilterableListing {
   agentVerificationStatus?: string;
   managedBy?: string;
   unitCategory?: string;
+  /** Multi-tags derived by `deriveListingTags` (e.g. ["3BR","OWN_COMPOUND"]). */
+  listingTags?: readonly string[];
+  tags?: readonly string[];
+  unitCategories?: readonly string[];
   lastVerifiedAt?: string | Date | null;
   visibilityScope?: string;
 }
@@ -157,13 +177,25 @@ export function matchesListingFilters(listing: FilterableListing, filters: Parti
   if (listing.moderationStatus && listing.moderationStatus !== "live") return false;
   if (listing.agentVerificationStatus && listing.agentVerificationStatus !== "verified") return false;
   if (filters.code && listing.listingCode !== filters.code) return false;
+  if (filters.listingRef && listing.listingCode !== filters.listingRef && listing.id !== filters.listingRef) {
+    return false;
+  }
   if ((filters.availability ?? "available") === "available" && listing.availabilityStatus !== "available") {
     return false;
   }
   if (filters.unitType && listing.unitType !== filters.unitType) return false;
   if (filters.unitCategory) {
-    const category = normalizeUnitCategory(listing.unitCategory ?? "") || categoryFromStorageUnitType(listing.unitType);
-    if (category !== filters.unitCategory) return false;
+    // Multi-tag match: a "3-Bedroom Own Compound" carries BOTH tags, so it
+    // appears under the 3 Bedroom chip and the Own Compound chip.
+    const tags = deriveListingTags({
+      title: listing.title,
+      description: listing.description,
+      unitType: listing.unitType,
+      unitCategory: listing.unitCategory,
+      tags: listing.listingTags ?? listing.tags,
+      unitCategories: listing.unitCategories,
+    });
+    if (!tags.includes(filters.unitCategory)) return false;
   }
   if (filters.freshOnly && !isFreshListing(listing.lastVerifiedAt ?? null)) return false;
   if (filters.visibilityScope && listing.visibilityScope && listing.visibilityScope.trim().toUpperCase() !== filters.visibilityScope) return false;
@@ -183,10 +215,11 @@ export function filterListings<T extends FilterableListing>(listings: T[], filte
 /** `https://www.ambuanestrealty.co.ke/houses?type=1br&area=Langas&max_rent=10000` */
 export function buildHousesUrl(
   base: string,
-  filters: Partial<Pick<ListingFilters, "unitType" | "areas" | "maxRentKes" | "code" | "unitCategory" | "freshOnly" | "sort">>
+  filters: Partial<Pick<ListingFilters, "unitType" | "areas" | "maxRentKes" | "code" | "listingRef" | "unitCategory" | "freshOnly" | "sort">>
 ): string {
   const url = new URL("/houses", base.endsWith("/") ? base : `${base}/`);
-  if (filters.code) url.searchParams.set("code", filters.code);
+  if (filters.listingRef) url.searchParams.set("listing", filters.listingRef);
+  else if (filters.code) url.searchParams.set("code", filters.code);
   if (filters.unitCategory) url.searchParams.set("category", filters.unitCategory);
   else if (filters.unitType) url.searchParams.set("type", filters.unitType);
   if (filters.areas && filters.areas.length) url.searchParams.set("area", filters.areas.join(","));

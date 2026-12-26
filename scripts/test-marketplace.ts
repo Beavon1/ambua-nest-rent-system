@@ -687,18 +687,22 @@ test("CSP allows only TikTok's embed frame (portal edge + next.config)", () => {
 test("/houses deep links get server-rendered Open Graph tags", () => {
   const page = readFileSync(path.join(ROOT, "src", "app", "houses", "page.tsx"), "utf8");
   assert.match(page, /export async function generateMetadata/);
-  assert.match(page, /getPublicListingByCode/);
+  // Canonical ?listing= deep link resolves codes and internal ids alike.
+  assert.match(page, /getPublicListingByRef/);
+  assert.match(page, /pickParam\(params, "listing"\)/);
   assert.match(page, /getPublicAgentSummary/);
   assert.match(page, /twitter: \{ card: "summary_large_image"/);
   const feed = readFileSync(path.join(ROOT, "src", "components", "marketplace", "HouseFeed.tsx"), "utf8");
   assert.match(feed, /loading="lazy"/);
   assert.match(feed, /tiktokEmbedUrl/);
+  assert.match(feed, /buildListingShareUrl/);
 });
 
-test("static www bundle: TikTok iframe is lazy and share links use the portal's OG-enabled /houses", () => {
+test("static www bundle: TikTok iframe is lazy and share links use the canonical ?listing= URL", () => {
   const bundle = readFileSync(path.join(ROOT, "www-site", "houses", "index.html"), "utf8");
   assert.match(bundle, /loading="lazy"/);
-  assert.match(bundle, /var SHARE_BASE = 'https:\/\/portal\.ambuanestrealty\.co\.ke\/houses'/);
+  assert.match(bundle, /var SHARE_BASE = 'https:\/\/ambuanestrealty\.co\.ke\/houses\/'/);
+  assert.match(bundle, /\?listing=/);
   assert.match(bundle, /state\.agent/);
 });
 

@@ -118,6 +118,12 @@
     .star-picker { display:flex; gap:4px; margin:8px 0; }
     .star-picker button { border:none; background:none; cursor:pointer; padding:4px; font-size:24px; color:#cbd5e1; }
     .star-picker button.active { color:#f59e0b; }
+    .deep-banner { margin:0 0 8px; border-radius:12px; background:#fbbf24; color:#000; padding:10px 12px; font-size:12px; font-weight:700; box-shadow:0 8px 24px rgba(0,0,0,.35); }
+    .deep-banner .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+    .deep-banner button { border:0; border-radius:999px; padding:6px 12px; font-size:11px; font-weight:800; cursor:pointer; }
+    .deep-banner .similar { background:#000; color:#fff; }
+    .deep-banner .req { background:#fff; color:#000; box-shadow: inset 0 0 0 1px rgba(0,0,0,.2); }
+    .toast { position:fixed; left:50%; bottom:max(20px, env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:60; max-width:92vw; border-radius:12px; background:#0f172a; color:#fff; padding:12px 16px; font-size:13px; font-weight:700; text-align:center; box-shadow:0 16px 40px rgba(0,0,0,.45); }
   </style>
 </head>
 <body>
@@ -153,13 +159,18 @@
     var TYPES = [['BEDSITTER','Bedsitter'],['1BR','1 Bedroom'],['2BR','2 Bedroom'],['3BR','3 Bedroom'],['4BR','4 Bedroom'],['5BR','5 Bedroom'],['OWN_COMPOUND','Own Compound'],['SHOP','Commercial Shop']];
     var ALL_TYPES = { BEDSITTER:'Bedsitter', STUDIO:'Studio', '1BR':'1 Bedroom', '2BR':'2 Bedroom', '3BR':'3 Bedroom', '4BR':'4 Bedroom', '5BR':'5 Bedroom', OWN_COMPOUND:'Own Compound', SHOP:'Commercial Shop', OTHER:'Other', bedsitter:'Bedsitter', '1br':'1 Bedroom', '2br':'2 Bedroom', '3br_plus':'3 Bedroom+', commercial_shop:'Commercial Shop' };
     var RENTS = [5000,8000,10000,15000,20000,30000,50000];
-    /* Share links point at the portal: only the portal server-renders the per-listing Open Graph tags. */
-    var SHARE_BASE = 'https://portal.ambuanestrealty.co.ke/houses';
+    /* Canonical share links: https://ambuanestrealty.co.ke/houses/?listing=<id>
+       (the portal server-renders the per-listing Open Graph tags for them). */
+    var SHARE_BASE = 'https://ambuanestrealty.co.ke/houses/';
     function normalizeAgent(v) { return String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 60); }
 
     var params = new URLSearchParams(location.search);
     var state = { type: params.get('type') || '', area: params.get('area') || '', maxRent: parseInt(params.get('max_rent') || '0', 10) || 0, code: (params.get('code') || '').toUpperCase(), agent: normalizeAgent(params.get('agent')), items: [], total: 0, hasMore: false, loading: false };
     if (!ALL_TYPES[state.type]) state.type = '';
+    /* Canonical deep link ?listing=<code|id>; legacy ?code= still works. */
+    var listingRefRaw = (params.get('listing') || params.get('code') || '').trim();
+    state.listingRef = /^ANR-ELD-\d{3,6}$/i.test(listingRefRaw) ? listingRefRaw.toUpperCase() : listingRefRaw;
+    if (/^ANR-ELD-\d{3,6}$/i.test(state.listingRef)) state.code = state.listingRef;
 
     var feed = document.getElementById('feed');
     var chips = document.getElementById('chips');
@@ -172,7 +183,22 @@
     function kes(n) { return 'KES ' + Math.round(n).toLocaleString('en-KE'); }
     function rel(iso) { var d = new Date(iso); if (isNaN(d)) return ''; var h = Math.floor((Date.now() - d) / 36e5); if (h < 1) return 'just now'; if (h < 24) return h + 'h ago'; var days = Math.floor(h / 24); if (days === 1) return 'yesterday'; if (days < 30) return days + ' days ago'; return d.toLocaleDateString('en-KE', { day:'numeric', month:'short' }); }
     function wa(phone, text) { return 'https://wa.me/' + String(phone).replace(/\D/g, '') + '?text=' + encodeURIComponent(text); }
-    function shareUrl(code) { return SHARE_BASE + '?code=' + code; }
+    function shareUrl(code) { return SHARE_BASE + '?listing=' + encodeURIComponent(code); }
+    function shareText(l) {
+      var lines = ['🏠 ' + l.title, l.listingCode + ' · ' + (l.eldoretArea || '') + ' · ' + kes(l.monthlyRentKes) + '/month'];
+      var fee = Number(l.viewingFeeKes);
+      if (isFinite(fee) && fee > 0) lines.push('Viewing fee charges apply: ' + kes(fee));
+      if (l.agent && l.agent.tiktokHandle) lines.push('Posted by Ambua Nest Realty scout @' + String(l.agent.tiktokHandle).replace(/^@+/, ''));
+      else if (l.agent && l.agent.name) lines.push('Posted by ' + l.agent.name + ' via Ambua Nest Realty');
+      lines.push('Book a viewing: Ambua Nest Realty 0722 712 935 · M-Pesa Till 9597373 (Beavon Atambo)');
+      return lines.join('\n');
+    }
+    function showToast(msg) {
+      var old = document.getElementById('anrToast'); if (old) old.remove();
+      var el = document.createElement('div'); el.id = 'anrToast'; el.className = 'toast'; el.setAttribute('role', 'status'); el.textContent = msg;
+      document.body.appendChild(el);
+      setTimeout(function () { el.remove(); }, 6000);
+    }
 
     /* Approximate location only: road/estate + landmark ("1-Bedroom · Kisumu Road
        (near Tamasha)"). The exact plot/apartment name is never published. */
@@ -183,8 +209,12 @@
       var words = v.split(' ').filter(Boolean).slice(0, 4);
       return words.length ? 'near ' + words.join(' ') : '';
     }
+    function typeLabel(l) {
+      if (l.listingTags && l.listingTags.length) return l.listingTags.map(function (t) { return ALL_TYPES[t] || t; }).join(' · ');
+      return ALL_TYPES[l.unitType] || l.unitType;
+    }
     function locationLabel(l) {
-      var base = (ALL_TYPES[l.unitType] || l.unitType) + ' · ' + (l.eldoretArea || '');
+      var base = typeLabel(l) + ' · ' + (l.eldoretArea || '');
       var mark = l.landmark || nearFrom(l.title) || nearFrom(l.description);
       if (!mark) return base;
       var core = mark.replace(/^near\s+/i, '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -200,7 +230,8 @@
 
     function syncUrl() {
       var q = new URLSearchParams();
-      if (state.code) q.set('code', state.code);
+      if (state.listingRef) q.set('listing', state.listingRef);
+      else if (state.code) q.set('code', state.code);
       if (state.agent) q.set('agent', state.agent);
       if (state.type) q.set('type', state.type);
       if (state.area) q.set('area', state.area);
@@ -213,28 +244,30 @@
       var html = '<button class="chip' + (!state.type ? ' active' : '') + '" data-type="">All</button>';
       TYPES.forEach(function (t) { html += '<button class="chip' + (state.type === t[0] ? ' active' : '') + '" data-type="' + t[0] + '">' + t[1] + '</button>'; });
       chips.innerHTML = html;
-      codeClear.classList.toggle('hidden', !state.code);
-      codeClear.textContent = state.code ? state.code + ' ✕' : '';
+      codeClear.classList.toggle('hidden', !(state.listingRef || state.code));
+      codeClear.textContent = (state.listingRef || state.code) ? (state.listingRef || state.code) + ' ✕' : '';
       agentClear.classList.toggle('hidden', !state.agent);
       agentClear.textContent = state.agent ? ((state.items[0] && state.items[0].agent.agencyName) || state.agent) + ' ✕' : '';
       var n = (state.type ? 1 : 0) + (state.area ? 1 : 0) + (state.maxRent ? 1 : 0);
       document.getElementById('openFilters').textContent = '⚙ Filters' + (n ? ' (' + n + ')' : '');
     }
     chips.addEventListener('click', function (e) { var b = e.target.closest('[data-type]'); if (!b) return; state.type = b.getAttribute('data-type'); load(0); });
-    codeClear.addEventListener('click', function () { state.code = ''; load(0); });
+    codeClear.addEventListener('click', function () { state.code = ''; state.listingRef = ''; load(0); });
     agentClear.addEventListener('click', function () { state.agent = ''; load(0); });
 
     function card(l) {
       var av = l.availabilityStatus === 'available', rs = l.availabilityStatus === 'reserved';
       var agentName = l.agent.agencyName || l.agent.name;
-      var label = ALL_TYPES[l.unitType] || l.unitType;
+      var label = typeLabel(l);
       var waText = 'Hi ' + l.agent.name + ', I saw ' + l.listingCode + ' "' + l.title + '" (' + label + ', ' + l.eldoretArea + ', ' + kes(l.monthlyRentKes) + '/month) on Ambua Nest Realty. Is it still available? ' + shareUrl(l.listingCode);
       var tiktokProfile = l.agent.tiktokProfileUrl || l.tiktokVideoUrl || '';
       var media;
       if (l.videoUrl) media = '<video data-code="' + esc(l.listingCode) + '" src="' + esc(l.videoUrl) + '"' + (l.thumbnailUrl ? ' poster="' + esc(l.thumbnailUrl) + '"' : '') + ' playsinline muted loop preload="metadata"></video>';
       else if (l.tiktokEmbedUrl) media = '<div class="embed"><iframe src="' + esc(l.tiktokEmbedUrl) + '" title="' + esc(l.title) + ' — TikTok video" loading="lazy" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe></div>';
       else media = l.thumbnailUrl ? '<img class="poster" src="' + esc(l.thumbnailUrl) + '" alt="' + esc(l.title) + '">' : '';
-      return '<article class="card" id="' + esc(l.listingCode) + '"' + (l.tiktokEmbedUrl && !l.videoUrl ? ' data-tiktok data-code="' + esc(l.listingCode) + '"' : '') + '>' +
+      var deepLinked = state.listingRef && (state.listingRef === l.listingCode || state.listingRef === l.id);
+      var deepBanner = deepLinked && !av ? '<div class="deep-banner" role="status">This unit is ' + (rs ? 'reserved' : 'taken') + ' — ' + esc(l.listingCode) + ' is no longer available to book.<div class="row"><button type="button" class="similar" data-similar="' + esc(l.listingCode) + '">Show similar units</button><button type="button" class="req" data-request>Post a House Request</button></div></div>' : '';
+      return '<article class="card" id="' + esc(l.listingCode) + '"' + (deepLinked ? ' data-deep-linked="true" style="box-shadow:inset 0 0 0 4px #34d399"' : '') + (l.tiktokEmbedUrl && !l.videoUrl ? ' data-tiktok data-code="' + esc(l.listingCode) + '"' : '') + '>' +
         media +
         '<div class="shade"></div>' +
         '<div class="status"><span class="badge ' + (av ? 'available' : rs ? 'reserved' : 'taken') + '">' + (av ? 'Available' : rs ? 'Reserved' : 'Taken') + '</span><span class="confirmed">🕒 Last confirmed ' + esc(rel(l.lastConfirmedAt)) + '</span></div>' +
@@ -245,6 +278,7 @@
           '<button data-share="' + esc(l.listingCode) + '" aria-label="Share"><span class="ic">↗</span>Share</button>' +
         '</div>' +
         '<div class="info">' +
+          deepBanner +
           '<div class="verified">✅ Verified Eldoret Agent</div>' +
           (l.tiktokVideoUrl ? '<a class="tt-pill" href="' + esc(l.tiktokVideoUrl) + '" target="_blank" rel="noopener noreferrer">▶ Open on TikTok</a>' : '') +
           '<span id="listing-rating-' + esc(l.listingCode) + '" style="margin-bottom:4px;display:inline-block"></span>' +
@@ -262,7 +296,11 @@
     function render() {
       var html = state.items.map(card).join('');
       if (!state.loading && !state.items.length) {
-        html += '<div class="empty"><div style="font-size:40px">🎥</div><h2>No houses match yet</h2><p>' + esc(state.error || 'New verified videos land daily. Post a House Request and an Eldoret agent will hunt for you.') + '</p><button class="btn-green" data-request>Post a House Request</button>' + ((state.type || state.area || state.maxRent || state.code || state.agent) ? '<button class="link" data-clear>Clear filters</button>' : '') + '</div>';
+        if (state.listingRef) {
+          html += '<div class="empty"><div style="font-size:40px">🎥</div><h2>This listing is no longer available</h2><p><code>' + esc(state.listingRef) + '</code> has been taken or archived. ' + esc(state.error || 'Browse similar verified units instead, or post a custom House Request and an Eldoret agent will hunt for you.') + '</p><button class="btn-green" data-clear>Show similar units</button><button class="btn-green" data-request>Post a House Request</button></div>';
+        } else {
+          html += '<div class="empty"><div style="font-size:40px">🎥</div><h2>No houses match yet</h2><p>' + esc(state.error || 'New verified videos land daily. Post a House Request and an Eldoret agent will hunt for you.') + '</p><button class="btn-green" data-request>Post a House Request</button>' + ((state.type || state.area || state.maxRent || state.agent) ? '<button class="link" data-clear>Clear filters</button>' : '') + '</div>';
+        }
       }
       if (state.loading) html += '<div class="empty"><div class="spin"></div></div>';
       if (state.hasMore && !state.loading) html += '<div class="more"><button class="pill" data-more>Load more houses</button></div>';
@@ -299,7 +337,8 @@
       if (offset === 0) { state.items = []; }
       syncUrl(); render();
       var q = new URLSearchParams();
-      if (state.code) { q.set('code', state.code); q.set('availability', 'all'); }
+      if (state.listingRef) { q.set('listing', state.listingRef); if (/^ANR-ELD-\d{3,6}$/i.test(state.listingRef)) q.set('code', state.listingRef.toUpperCase()); q.set('availability', 'all'); }
+      else if (state.code) { q.set('code', state.code); q.set('availability', 'all'); }
       if (state.agent) q.set('agent', state.agent);
       if (state.type) q.set('category', state.type);
       if (state.area) q.set('area', state.area);
@@ -309,19 +348,34 @@
         .then(function (r) { if (!r.ok) throw new Error('Feed unavailable (' + r.status + ')'); return r.json(); })
         .then(function (d) { state.items = offset === 0 ? d.items : state.items.concat(d.items); state.total = d.total; state.hasMore = d.page.hasMore; })
         .catch(function (e) { state.error = e.message || 'Could not load houses.'; })
-        .then(function () { state.loading = false; render(); if (state.code && offset === 0) { var el = document.getElementById(state.code); if (el) el.scrollIntoView(); } });
+        .then(function () { state.loading = false; render(); loadListingRatings(); if (offset === 0) { var ref = state.listingRef || state.code; var match = state.items.find(function (x) { return x.listingCode === ref || x.id === ref; }); if (match) { var el = document.getElementById(match.listingCode); if (el) el.scrollIntoView(); } } });
     }
 
     feed.addEventListener('click', function (e) {
-      var t = e.target.closest('[data-inquire],[data-share],[data-request],[data-more],[data-clear]');
+      var t = e.target.closest('[data-inquire],[data-share],[data-request],[data-more],[data-clear],[data-similar]');
       if (!t) return;
       if (t.hasAttribute('data-more')) return load(state.items.length);
-      if (t.hasAttribute('data-clear')) { state.type = ''; state.area = ''; state.maxRent = 0; state.code = ''; state.agent = ''; return load(0); }
+      if (t.hasAttribute('data-similar')) {
+        var sCode = t.getAttribute('data-similar'); var s = state.items.find(function (x) { return x.listingCode === sCode; });
+        state.listingRef = ''; state.code = '';
+        state.type = s && s.listingTags && s.listingTags.length ? s.listingTags[0] : (s ? (s.unitCategory || '') : '');
+        state.area = s ? (s.eldoretArea || '') : '';
+        return load(0);
+      }
+      if (t.hasAttribute('data-clear')) { state.type = ''; state.area = ''; state.maxRent = 0; state.code = ''; state.listingRef = ''; state.agent = ''; return load(0); }
       if (t.hasAttribute('data-request')) return openRequest();
       if (t.hasAttribute('data-share')) {
         var code = t.getAttribute('data-share'); var l = state.items.find(function (x) { return x.listingCode === code; });
-        var data = { title: l.title + ' — Ambua Nest Realty', text: code + ' · ' + kes(l.monthlyRentKes) + '/month · ' + l.eldoretArea, url: shareUrl(code) };
-        if (navigator.share) navigator.share(data).catch(function () {}); else if (navigator.clipboard) navigator.clipboard.writeText(data.url).catch(function () {});
+        if (!l) return;
+        var data = { title: l.title + ' — Ambua Nest Realty', text: shareText(l), url: shareUrl(code) };
+        if (navigator.share) {
+          navigator.share(data).catch(function (err) {
+            if (err && err.name === 'AbortError') return;
+            if (navigator.clipboard) navigator.clipboard.writeText(data.text + '\n' + data.url).then(function () { showToast('Copied! Paste it in WhatsApp: Updates > Status (My Status) to post it as your WhatsApp Status.'); }).catch(function () {});
+          });
+        } else if (navigator.clipboard) {
+          navigator.clipboard.writeText(data.text + '\n' + data.url).then(function () { showToast('Copied! Paste it in WhatsApp: Updates > Status (My Status) to post it as your WhatsApp Status.'); }).catch(function () {});
+        }
         return;
       }
       if (t.hasAttribute('data-inquire')) { var c2 = t.getAttribute('data-inquire'); openInquiry(state.items.find(function (x) { return x.listingCode === c2; })); }
@@ -480,7 +534,8 @@
         html += '<p style="text-align:center;font-size:14px;color:#64748b;padding:24px 0">No verified providers in this category yet — Ambua Nest Realty adds vetted Eldoret partners here first.</p>';
       } else {
         moveinState.services.forEach(function (s) {
-          var digits = String(s.phone || '').replace(/\D/g, '');
+          var rawDigits = String(s.phone || '').replace(/\D/g, '');
+          var digits = rawDigits.charAt(0) === '0' ? '254' + rawDigits.slice(1) : rawDigits;
           html += '<div class="partner-card">';
           html += '<div class="name">' + esc(s.name);
           if (s.verified) html += ' <span class="verified-badge">✓ Verified</span>';
@@ -633,8 +688,22 @@
         if (hasRated(itemId, ph)) { document.getElementById('ratingErr').textContent = 'You have already rated this item.'; return; }
         var body = { itemId: itemId, rating: selectedStar, comment: document.getElementById('ratingComment').value, reviewerName: document.getElementById('ratingName').value || 'Anonymous', phoneHash: ph };
         fetch(API + ratingEndpoint(itemType), { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) })
-          .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok && r.status !== 409) throw new Error(d.error || 'Failed'); return d; }); })
+          .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { d.__status = r.status; if (!r.ok && r.status !== 409) throw new Error(d.error || 'Failed'); return d; }); })
           .then(function (d) {
+            if (d.__status === 409) {
+              // Server duplicate guard: do not add a second local review.
+              markRated(itemId, ph);
+              document.getElementById('ratingErr').textContent = d.error || 'You have already rated this item.';
+              fetch(API + ratingEndpoint(itemType) + '?itemId=' + encodeURIComponent(itemId), { headers: { Accept: 'application/json' } })
+                .then(function (r) { return r.ok ? r.json() : readLocalRating(itemId); })
+                .then(function (fresh) {
+                  var fs = { ratingAvg: fresh.ratingAvg || 0, ratingCount: fresh.ratingCount || 0, reviews: fresh.reviews || [] };
+                  writeLocalRating(itemId, fs);
+                  if (itemType === 'partner') renderRatingBadge('partner-rating-' + itemId, fs, itemId, 'partner', label);
+                  else renderRatingBadge('listing-rating-' + itemId, fs, itemId, 'listing', label);
+                }).catch(function () {});
+              return;
+            }
             var s = { ratingAvg: d.ratingAvg || 0, ratingCount: d.ratingCount || 0, reviews: d.reviews || [] };
             // localStorage fallback
             if (!d.ratingCount) {
@@ -678,8 +747,7 @@
     if (location.hash === '#request') setTimeout(openRequest, 300);
     load(0);
     loadMoveIn();
-    // Load listing ratings after feed loads.
-    setTimeout(loadListingRatings, 2000);
+    // Listing ratings load inside load() once the feed has rendered.
   })();
   </script>
 </body>

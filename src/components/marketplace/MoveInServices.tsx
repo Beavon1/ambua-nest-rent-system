@@ -208,7 +208,9 @@ export function MoveInServicesDirectory({ estate = "" }: { estate?: string }) {
       ) : (
         <div className="grid gap-3 sm:grid-cols-2">
           {services.map((service) => {
-            const phoneDigits = (service.phone || "").replace(/[^\d]/g, "");
+            const rawDigits = (service.phone || "").replace(/[^\d]/g, "");
+            // Local 07… numbers become canonical 254… so tel:/wa.me links work.
+            const phoneDigits = rawDigits.startsWith("0") ? `254${rawDigits.slice(1)}` : rawDigits;
             const summary = ratingSummaries[service.id] ?? { ratingAvg: 0, ratingCount: 0, reviews: [] };
             return (
               <div key={service.id} className="rounded-xl border border-slate-200 bg-white p-4">

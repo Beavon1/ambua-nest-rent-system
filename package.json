@@ -20,7 +20,9 @@
     "test:marketplace": "tsx --test scripts/test-marketplace.ts scripts/test-scout-portal.ts",
     "test:scout": "tsx --test scripts/test-scout-portal.ts",
     "test:trust": "tsx --test scripts/test-marketplace-trust.ts",
-    "test:growth": "tsx --test scripts/test-growth-features.ts"
+    "test:growth": "tsx --test scripts/test-growth-features.ts",
+    "test:houses-update": "tsx --test scripts/test-houses-scout-update.ts",
+    "verify:github-pages": "node scripts/verify-github-pages.mjs"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.1",

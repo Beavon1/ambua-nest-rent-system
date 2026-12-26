@@ -122,6 +122,11 @@ const SCOUT_ALLOWED_API_PREFIXES = [
   "/api/scout",
   "/api/marketplace/listings",
   "/api/public",
+  // Client Requests board (list / claim 24h / unlock / pitch). The route
+  // handlers themselves re-check verified-scout status server-side; without
+  // this prefix the edge rejected every verified scout (e.g. Calvin Kyaye,
+  // @eldoret_home_link) with "This API is outside the Scout Portal scope."
+  "/api/house-requests",
   "/api/auth/session",
   "/api/auth/refresh",
   "/api/health",

@@ -4,7 +4,7 @@
  * instantly from the home screen; listing data and videos always come from the
  * portal API / R2 and are never cached here.
  */
-const CACHE = 'anr-www-v1';
+const CACHE = 'anr-www-v2';
 const SHELL = ['/houses', '/houses/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {

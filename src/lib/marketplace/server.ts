@@ -26,7 +26,7 @@ import type { MarketplaceActor } from "./policy";
 import { tiktokEmbedUrl, tiktokProfileUrl } from "./tiktok";
 import { DEFAULT_MANAGED_BY, isManagedBy, type ManagedBy } from "../property-management";
 import { computeFreshness, freshnessCutoff, type Freshness } from "./freshness";
-import { categoryFromStorageUnitType, toStorageUnitType } from "./unit-categories";
+import { categoryFromStorageUnitType, deriveListingTags, toStorageUnitType, type UnitCategory } from "./unit-categories";
 import { normalizeVisibilityScope, type VisibilityScope } from "./visibility";
 import { deriveMediaKind } from "./video-first";
 import { redactDiscoverContacts } from "./dto";
@@ -151,6 +151,13 @@ export interface PublicListing {
   tiktokUrl: string | null;
   /** Canonical uppercase category (BEDSITTER, STUDIO, 1BR, …). */
   unitCategory: string;
+  /**
+   * Every feed category this listing matches, derived from the stored
+   * category + title/description ("3-Bedroom Own Compound" → ["3BR",
+   * "OWN_COMPOUND"]). The feed chips and `?category=` filter match against
+   * this list, never against `unitCategory` alone.
+   */
+  listingTags: UnitCategory[];
   /** Only PUBLIC listings ever appear in the public feed. */
   visibilityScope: VisibilityScope;
   lastVerifiedAt: string;
@@ -223,6 +230,12 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
     tiktokVideoUrl: listing.tiktokVideoUrl || null,
     tiktokUrl: listing.tiktokUrl || listing.tiktokVideoUrl || null,
     unitCategory: listing.unitCategory || categoryFromStorageUnitType(listing.unitType),
+    listingTags: deriveListingTags({
+      title: listing.title,
+      description: listing.description,
+      unitType: listing.unitType,
+      unitCategory: listing.unitCategory,
+    }),
     visibilityScope: normalizeVisibilityScope(listing.visibilityScope),
     lastVerifiedAt: (listing.lastVerifiedAt ?? listing.lastConfirmedAt).toISOString(),
     freshness: computeFreshness(listing.lastVerifiedAt ?? listing.lastConfirmedAt),
@@ -289,9 +302,12 @@ function listingWhere(filters: Partial<ListingFilters>, opts: { scoutDiscover?: 
     conditions.push(sql`COALESCE(NULLIF(${propertyListings.visibilityScope}, ''), 'PUBLIC') = 'PUBLIC'`);
   }
   if (filters.code) conditions.push(eq(propertyListings.listingCode, filters.code));
+  else if (filters.listingRef) conditions.push(eq(propertyListings.id, filters.listingRef));
   const agentKey = normalizeAgentKey(filters.agent ?? "");
   if (agentKey) conditions.push(agentKeyMatches(agentKey));
-  if ((filters.availability ?? "available") === "available" && !filters.code) {
+  // Deep links (?listing= / ?code=) keep taken listings visible so the page
+  // can show their status plus similar units instead of an empty feed.
+  if ((filters.availability ?? "available") === "available" && !filters.code && !filters.listingRef) {
     conditions.push(eq(propertyListings.availabilityStatus, "available"));
   }
   if (filters.unitType) conditions.push(eq(propertyListings.unitType, filters.unitType));
@@ -372,6 +388,26 @@ export async function getPublicListingByCode(code: string): Promise<PublicListin
     .from(propertyListings)
     .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
     .where(publicWhere({ code, availability: "all" }))
+    .limit(1);
+  return row ? toPublicListing(row) : null;
+}
+
+/**
+ * Deep-link resolver for `?listing=<id>`: accepts a listing code
+ * (`ANR-ELD-001`) or the internal listing id. Taken/reserved listings are
+ * returned (availability "all") so the page can show their status; archived
+ * or unknown refs return null and the page renders the taken/archived
+ * notice with similar-unit and House Request actions.
+ */
+export async function getPublicListingByRef(ref: string): Promise<PublicListing | null> {
+  const trimmed = ref.trim();
+  if (!trimmed) return null;
+  if (/^ANR-ELD-\d{3,6}$/i.test(trimmed)) return getPublicListingByCode(trimmed.toUpperCase());
+  const [row] = await db
+    .select({ listing: propertyListings, agent: agentPublicColumns })
+    .from(propertyListings)
+    .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
+    .where(publicWhere({ listingRef: trimmed, availability: "all" }))
     .limit(1);
   return row ? toPublicListing(row) : null;
 }

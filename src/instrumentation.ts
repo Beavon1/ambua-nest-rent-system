@@ -21,5 +21,16 @@ export async function register() {
       void runAllLadders().catch((error) => console.error("[rent-ladder] Run failed:", error));
     setTimeout(tick, 60_000).unref();
     setInterval(tick, 60 * 60_000).unref();
+    const { runHouseAlertWorker } = await import("./lib/marketplace/house-alert-worker");
+    let alertsRunning = false;
+    const alertTick = async () => {
+      if (alertsRunning) return;
+      alertsRunning = true;
+      try { await runHouseAlertWorker(25); }
+      catch (error) { console.error("[house-alerts] Worker deferred:", error instanceof Error ? error.message : "unknown error"); }
+      finally { alertsRunning = false; }
+    };
+    setTimeout(() => { void alertTick(); }, 60_000).unref();
+    setInterval(() => { void alertTick(); }, 60_000).unref();
   }
 }

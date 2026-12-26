@@ -9,7 +9,6 @@ import {
   houseRequests,
 } from "@/db/schema";
 import {
-  canonicalArea,
   HOUSE_REQUEST_STATUSES,
   PRIMARY_AGENT_ID,
   type HouseRequestStatus,
@@ -18,6 +17,7 @@ import {
   formatRequestCode,
   maskPhoneForFeed,
   normalizeHouseRequestInput,
+  parseHouseRequestAreaFilter,
 } from "@/lib/marketplace/house-requests";
 import { MAX_ACTIVE_CLAIMS_PER_REQUEST } from "@/lib/marketplace/request-unlock";
 import { isPlatformOwnerActor, resolveMarketplaceActor } from "@/lib/marketplace/server";
@@ -29,6 +29,7 @@ import { isAllowedMutationOrigin, originDeniedResponse } from "@/lib/marketplace
 import { phoneHashFor } from "@/lib/marketplace/trust-server";
 import { decidePitchBlacklist } from "@/lib/marketplace/trust";
 import { normalizeUnitCategory, toStorageUnitType } from "@/lib/marketplace/unit-categories";
+import { houseRequestIdempotencyKey, replayHouseAlertConsent, saveHouseAlertConsent } from "@/lib/marketplace/house-alert-server";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -98,7 +99,7 @@ export async function POST(request: NextRequest) {
   const rawIdempotencyKey =
     request.headers.get("idempotency-key") ??
     (typeof body.idempotencyKey === "string" ? body.idempotencyKey : "");
-  const idempotencyKey = rawIdempotencyKey.trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80);
+  const idempotencyKey = houseRequestIdempotencyKey(rawIdempotencyKey, phoneHmac);
   if (idempotencyKey) {
     const [existing] = await db
       .select()
@@ -106,6 +107,7 @@ export async function POST(request: NextRequest) {
       .where(eq(houseRequests.idempotencyKey, idempotencyKey))
       .limit(1);
     if (existing) {
+      const consent = await replayHouseAlertConsent(existing);
       return Response.json(
         {
           id: existing.id,
@@ -120,6 +122,7 @@ export async function POST(request: NextRequest) {
           budgetKes: existing.budgetKes || existing.budgetMaxKes,
           expiresAt: existing.expiresAt,
           maskedPhone: maskPhoneForFeed(existing.requesterPhone || existing.clientPhone),
+          ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : {}),
           idempotentReplay: true,
         },
         { status: 200, headers: NO_STORE }
@@ -136,45 +139,27 @@ export async function POST(request: NextRequest) {
 
   const expiresAt = new Date(Date.now() + 30 * 86_400_000);
   let created;
+  let consent: { token: string; manageUrl: string } | null = null;
   try {
-    [created] = await db
-      .insert(houseRequests)
-      .values({
-        id,
-        requestCode,
-        clientName,
-        clientPhone: requesterPhone,
-        requesterPhone,
-        phoneHmac,
-        unitType,
-        unitCategory,
-        estate: area,
-        budgetKes: budgetMaxKes,
-        expiresAt,
-        idempotencyKey,
-        area,
-        preferredAreas,
-        maxBudgetKes: budgetMaxKes,
-        budgetMaxKes,
-        notes,
-        source,
-        listingCode,
-        status: "open",
-      })
-      .returning();
+    const result = await db.transaction(async (tx) => {
+      const [row] = await tx.insert(houseRequests).values({
+        id, requestCode, clientName, clientPhone: requesterPhone, requesterPhone, phoneHmac, unitType, unitCategory,
+        estate: area, budgetKes: budgetMaxKes, expiresAt, idempotencyKey, area, preferredAreas, maxBudgetKes: budgetMaxKes,
+        budgetMaxKes, notes, source, listingCode, status: "open", alertOptIn: parsed.data.alertOptIn,
+        alertChannels: parsed.data.alertChannels, alertUnitTags: parsed.data.alertUnitTags,
+      }).returning();
+      const token = parsed.data.alertOptIn ? await saveHouseAlertConsent({ phone: requesterPhone, requestId: id, channels: parsed.data.alertChannels }, tx) : null;
+      return { row, token };
+    });
+    created = result.row;
+    consent = result.token;
   } catch (error) {
     // Lost an idempotency race: return the winning row.
-    if (idempotencyKey && (error as { code?: string })?.code === "23505") {
-      const [existing] = await db
-        .select()
-        .from(houseRequests)
-        .where(eq(houseRequests.idempotencyKey, idempotencyKey))
-        .limit(1);
+    if (idempotencyKey && ((error as { code?: string })?.code === "23505" || (error as { cause?: { code?: string } })?.cause?.code === "23505")) {
+      const [existing] = await db.select().from(houseRequests).where(eq(houseRequests.idempotencyKey, idempotencyKey)).limit(1);
       if (existing) {
-        return Response.json(
-          { id: existing.id, requestCode: existing.requestCode, status: existing.status, idempotentReplay: true },
-          { status: 200, headers: NO_STORE }
-        );
+        const replay = await replayHouseAlertConsent(existing);
+        return Response.json({ id: existing.id, requestCode: existing.requestCode, status: existing.status, idempotentReplay: true, ...(replay ? { alertToken: replay.token, alertManageUrl: replay.manageUrl } : {}) }, { status: 200, headers: NO_STORE });
       }
     }
     throw error;
@@ -217,6 +202,7 @@ export async function POST(request: NextRequest) {
       budgetKes: created.budgetKes || created.budgetMaxKes,
       expiresAt: created.expiresAt,
       maskedPhone: maskPhoneForFeed(created.requesterPhone || created.clientPhone),
+      ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : {}),
     },
     { status: 201, headers: NO_STORE }
   );
@@ -258,7 +244,9 @@ export async function GET(request: NextRequest) {
 
   const url = new URL(request.url);
   const statusParam = (url.searchParams.get("status") ?? "open").trim().toLowerCase();
-  const areaParam = (url.searchParams.get("area") ?? url.searchParams.get("estate") ?? "").trim();
+  const areaValues = url.searchParams.getAll("area");
+  if (!areaValues.length) areaValues.push(...url.searchParams.getAll("estate"));
+  const areaFilter = parseHouseRequestAreaFilter(areaValues);
   const unitTypeParam = (url.searchParams.get("unitType") ?? "").trim().toLowerCase();
 
   const conditions = [];
@@ -271,19 +259,14 @@ export async function GET(request: NextRequest) {
     conditions.push(eq(houseRequests.status, validStatus));
   }
 
-  if (areaParam) {
-    const canonical = canonicalArea(areaParam);
-    if (canonical) {
-      conditions.push(
-        or(
-          eq(houseRequests.area, canonical),
-          sql`${canonical} = ANY(${houseRequests.preferredAreas})`
-        )
-      );
-    } else {
-      // Unknown area filter returns empty list cleanly.
-      return Response.json({ requests: [] }, { headers: NO_STORE });
-    }
+  if (areaFilter.areas.length) {
+    conditions.push(or(
+      inArray(houseRequests.area, areaFilter.areas),
+      ...areaFilter.areas.map((area) => sql`${area} = ANY(${houseRequests.preferredAreas})`),
+    ));
+  } else if (areaFilter.invalid) {
+    // Unknown-only filters return empty list cleanly (and never broaden to all requests).
+    return Response.json(url.searchParams.get("countOnly") === "1" ? { count: 0 } : { requests: [] }, { headers: NO_STORE });
   }
 
   const categoryParam = normalizeUnitCategory(url.searchParams.get("category") ?? unitTypeParam);
@@ -296,6 +279,12 @@ export async function GET(request: NextRequest) {
     );
   } else if (unitTypeParam) {
     conditions.push(eq(houseRequests.unitType, unitTypeParam));
+  }
+
+  if (url.searchParams.get("countOnly") === "1") {
+    const [row] = await db.select({ count: sql<number>`count(*)::int` }).from(houseRequests)
+      .where(conditions.length ? and(...conditions) : undefined);
+    return Response.json({ count: row?.count ?? 0 }, { headers: NO_STORE });
   }
 
   const rows = await db

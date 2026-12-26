@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { BadgeCheck, Clock3, Copy, Edit3, LogOut, MessageCircle, Plus, Share2, ShieldAlert, Trash2 } from "lucide-react";
 import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
-import { ELDORET_AREAS, UNIT_TYPE_LABELS, UNIT_TYPES } from "@/lib/marketplace/constants";
+import { ELDORET_AREAS, HOUSE_REQUEST_AREA_OPTIONS, UNIT_TYPE_LABELS, UNIT_TYPES } from "@/lib/marketplace/constants";
 import {
   LISTING_LANDMARK_HELPER,
   LISTING_LANDMARK_LABEL,
@@ -56,6 +56,7 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
   const [listings, setListings] = useState<PropertyListingRow[]>([]);
   const [stats, setStats] = useState<ProfileResponse["stats"]>({ total: 0, live: 0, pending: 0, flagged: 0, blocked: 0 });
   const [tab, setTab] = useState<Tab>("units");
+  const [openRequestCount, setOpenRequestCount] = useState(0);
   const [editing, setEditing] = useState<PropertyListingRow | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -87,6 +88,24 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- load only this scout's own data
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (agent.verificationStatus !== "verified") return;
+    let active = true;
+    const refreshCount = async () => {
+      try {
+        const data = await api<{ count?: number; requests?: unknown[] }>("/api/house-requests?status=open&countOnly=1");
+        const count = typeof data.count === "number" ? data.count : data.requests?.length;
+        if (active && typeof count === "number") setOpenRequestCount(count);
+      } catch { /* Keep the last known count; the board surfaces its own retryable error. */ }
+    };
+    void refreshCount();
+    const timer = window.setInterval(() => { void refreshCount(); }, 60_000);
+    const onVisible = () => { if (document.visibilityState === "visible") void refreshCount(); };
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", onVisible); document.removeEventListener("visibilitychange", onVisible); };
+  }, [agent.verificationStatus, tab]);
 
   useEffect(() => {
     // Shared from TikTok (PWA Web Share Target): open the post form with the
@@ -200,7 +219,7 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
       <nav className="flex gap-2 overflow-x-auto" aria-label="Scout Portal sections">
         <TabButton active={tab === "profile"} onClick={() => setTab("profile")}>Profile &amp; TikTok Handle</TabButton>
         <TabButton active={tab === "units"} onClick={() => { setTab("units"); setEditing(null); }}>My Units ({listings.length})</TabButton>
-        <TabButton active={tab === "requests"} onClick={() => { setTab("requests"); setEditing(null); }}>Client Requests</TabButton>
+        <TabButton active={tab === "requests"} onClick={() => { setTab("requests"); setEditing(null); }}>Client Requests ({openRequestCount})</TabButton>
         <TabButton active={tab === "post"} onClick={() => { setTab("post"); setEditing(null); }} disabled={agent.verificationStatus === "suspended"}>Post Unit</TabButton>
       </nav>
 
@@ -368,7 +387,7 @@ function ProfilePanel({ agent, onSaved }: { agent: ScoutAgent; onSaved: (agent: 
         <Field label="Primary county"><input className={field} required value={primaryCounty} onChange={(e) => setPrimaryCounty(e.target.value)} /></Field>
         <Field label="Primary city"><input className={field} required value={primaryCity} onChange={(e) => setPrimaryCity(e.target.value)} /></Field>
       </div>
-      <div><p className="mb-2 text-xs font-semibold text-slate-600">Operating estates</p><div className="flex flex-wrap gap-2">{ELDORET_AREAS.map((area) => { const active = estates.includes(area); return <button key={area} type="button" aria-pressed={active} onClick={() => setEstates((prev) => active ? prev.filter((item) => item !== area) : [...prev, area])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${active ? "border-forest bg-forest text-white" : "border-hairline-strong bg-white text-slate-700"}`}>{area}</button>; })}</div></div>
+      <div><p className="mb-2 text-xs font-semibold text-slate-600">Operating estates (choose one or more)</p><div className="flex flex-wrap gap-2" role="group" aria-label="Operating estates"><button type="button" aria-pressed={estates.length === ELDORET_AREAS.length} onClick={() => setEstates((current) => current.length === ELDORET_AREAS.length ? [] : [...ELDORET_AREAS])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${estates.length === ELDORET_AREAS.length ? "border-forest bg-forest text-white" : "border-hairline-strong bg-white text-slate-700"}`}>All Areas</button>{HOUSE_REQUEST_AREA_OPTIONS.map((area) => { const active = estates.includes(area); return <button key={area} type="button" aria-pressed={active} onClick={() => setEstates((prev) => active ? prev.filter((item) => item !== area) : [...prev, area])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${active ? "border-forest bg-forest text-white" : "border-hairline-strong bg-white text-slate-700"}`}>{area}</button>; })}</div></div>
       {verificationNotice ? <p role="status" className="rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">{verificationNotice}</p> : null}
       {error ? <p role="alert" className="text-sm font-semibold text-rose-700">{error}</p> : null}
       <div className="flex flex-wrap items-center gap-2"><button type="submit" disabled={busy || !estates.length} className={primaryButton}>{busy ? "Saving…" : "Save profile"}</button><a href="/scout/forgot-password" className={quietButton}>Reset password by SMS + WhatsApp</a></div>

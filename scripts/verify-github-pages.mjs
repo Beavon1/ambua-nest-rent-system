@@ -65,6 +65,16 @@ check(
   html.includes("var TYPES = [['BEDSITTER','Bedsitter'],['1BR','1 Bedroom'],['2BR','2 Bedroom'],['3BR','3 Bedroom'],['4BR','4 Bedroom'],['5BR','5 Bedroom'],['OWN_COMPOUND','Own Compound'],['SHOP','Commercial Shop']];"),
 );
 check("no single-room chip or SINGLE_ROOM filter", !/['"]SINGLE_ROOM['"]|\bSingle Room\b/.test(html));
+check(
+  "multi-select location chips include the requested areas and All Areas toggle",
+  html.includes("var AREAS = ['Kapsoya','Marura','Ndupawa','Teleview','Kisumu Road','Iten Road','Pioneer','Elgon View','Langas','Racecourse'") &&
+    html.includes("['__all__','All Areas']") && html.includes("sel.areas.length === REQUEST_AREAS.length") && html.includes("REQUEST_AREAS.map(function (a) { return [a, a]; })") && html.includes("aria-pressed"),
+);
+check(
+  "house-match alerts expose opt-in, Web Push, WhatsApp, SMS and pause/unsubscribe controls",
+  html.includes('name="alertOptIn"') && html.includes('value="web_push"') && html.includes('value="whatsapp"') && html.includes('value="sms"') &&
+    html.includes('data-alert-action="pause"') && html.includes('data-alert-action="unsubscribe"'),
+);
 check("viewing-fee notice helper", html.includes("function feeNotice(l)"));
 check("deep-link taken/archived banner", html.includes("data-similar") && html.includes("This listing is no longer available"));
 check("Move-In & Setup directory present", html.includes("Move-In &amp; Setup"));
@@ -91,9 +101,15 @@ const wwwSw = read("www-site/sw.js");
 const wwwCache = /const CACHE = '([^']+)'/.exec(wwwSw)?.[1] ?? "";
 check("www service worker cache is versioned (anr-www-vN, N>=2)", /^anr-www-v([2-9]|\d{2,})$/.test(wwwCache), wwwCache);
 check("www SW shells /houses/", wwwSw.includes("'/houses/'"));
+check("www SW never caches a tokenized alert-management page", wwwSw.includes("!url.searchParams.has('alert_token')"));
 const portalSw = read("public/sw.js");
 const portalCache = /const CACHE = '([^']+)'/.exec(portalSw)?.[1] ?? "";
 check("portal service worker cache version bumped (ambua-offline-vN, N>=4)", /^ambua-offline-v([4-9]|\d{2,})$/.test(portalCache), portalCache);
+check("portal SW never caches a tokenized alert-management page", portalSw.includes("!url.searchParams.has('alert_token')"));
+const scoutPortal = read("src/components/scout/ScoutPortal.tsx");
+const requestBoard = read("src/components/marketplace/ClientRequestsTab.tsx");
+const scoutRegistration = read("src/components/scout/ScoutRegistrationForm.tsx");
+check("Scout Portal exposes multi-area pills and a live Client Requests count", scoutPortal.includes("Client Requests ({openRequestCount})") && scoutPortal.includes("countOnly=1") && requestBoard.includes("HOUSE_REQUEST_AREA_OPTIONS.map") && requestBoard.includes("Preferred areas") && scoutPortal.includes("HOUSE_REQUEST_AREA_OPTIONS.map") && scoutRegistration.includes("HOUSE_REQUEST_AREA_OPTIONS.map"));
 
 // ---------------------------------------------------------------------------
 if (failures.length) {

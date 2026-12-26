@@ -10,10 +10,10 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, Check, Clock3, MessageCircle, Pause, Play, Share2, SlidersHorizontal, Star, Video, Wallet, X } from "lucide-react";
-import { ELDORET_AREAS, FEED_UNIT_TYPES, UNIT_TYPE_LABELS, isUnitType, type UnitType } from "@/lib/marketplace/constants";
+import { ELDORET_AREAS, FEED_UNIT_TYPES, HOUSE_REQUEST_AREA_OPTIONS, UNIT_TYPE_LABELS, isUnitType, type UnitType } from "@/lib/marketplace/constants";
 import { FEED_FILTER_CATEGORIES, UNIT_CATEGORY_LABELS, normalizeUnitCategory, type UnitCategory } from "@/lib/marketplace/unit-categories";
 import { buildListingShareUrl, buildStatusCopyText, shareListingNative } from "@/lib/marketplace/share";
-import { formatViewingFeeNotice } from "@/lib/marketplace/listing-copy";
+import { formatViewingFeeNotice, sanitizePublicListingText } from "@/lib/marketplace/listing-copy";
 import { extractApproximateLandmark, formatListingLocation } from "@/lib/marketplace/location";
 import { normalizeAgentKey } from "@/lib/marketplace/filters";
 import type { PublicListing } from "@/lib/marketplace/server";
@@ -23,6 +23,8 @@ import { RatingBadge, RatingModal } from "@/components/marketplace/RatingModal";
 import { computeFreshness } from "@/lib/marketplace/freshness";
 import { Copy } from "lucide-react";
 import { fetchRatingSummary, type RatingSummary } from "@/lib/marketplace/ratings";
+import { HOUSE_ALERT_TOKEN_PATTERN, type HouseAlertChannel } from "@/lib/marketplace/house-alerts";
+import { HouseAlertManager, HouseAlertOptIn } from "@/components/marketplace/HouseAlertControls";
 
 interface FeedResponse {
   items: PublicListing[];
@@ -33,7 +35,7 @@ interface FeedResponse {
 export interface HouseFeedProps {
   /** "" for same-origin; `https://portal.ambuanestrealty.co.ke` when embedded on www. */
   apiBase?: string;
-  initialFilters?: { type?: string; category?: string; area?: string; maxRent?: string; code?: string; listing?: string; agent?: string };
+  initialFilters?: { type?: string; category?: string; area?: string; maxRent?: string; code?: string; listing?: string; agent?: string; alertToken?: string };
 }
 
 const RENT_PRESETS = [5000, 8000, 10000, 15000, 20000, 30000, 50000];
@@ -87,6 +89,7 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
   const [unitType, setUnitType] = useState<UnitType | "">(isUnitType(initialFilters.type) ? initialFilters.type : "");
   const [unitCategory, setUnitCategory] = useState<string>(normalizeUnitCategory(initialFilters.category ?? ""));
   const [area, setArea] = useState<string>(initialFilters.area ?? "");
+  const selectedFilterAreas = area.split(",").map((value) => value.trim()).filter(Boolean);
   const [maxRent, setMaxRent] = useState<number>(Number(initialFilters.maxRent ?? 0) || 0);
   // Deep link: canonical `?listing=<code|id>` (legacy `?code=` alias still works).
   const initialListingRef = (initialFilters.listing ?? initialFilters.code ?? "").trim();
@@ -104,6 +107,7 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
   const [inquiry, setInquiry] = useState<PublicListing | null>(null);
   const [reviewsFor, setReviewsFor] = useState<PublicListing | null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
+  const [alertToken, setAlertToken] = useState(initialFilters.alertToken && HOUSE_ALERT_TOKEN_PATTERN.test(initialFilters.alertToken) ? initialFilters.alertToken : "");
   const [rateListingFor, setRateListingFor] = useState<PublicListing | null>(null);
   const [listingRatings, setListingRatings] = useState<Record<string, RatingSummary>>({});
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -155,7 +159,14 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
     // Opened by the WhatsApp auto-matcher's "post a House Request" link (…/houses#request).
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reads the URL hash once after hydration
     if (window.location.hash === "#request") setRequestOpen(true);
-  }, []);
+    const token = new URLSearchParams(window.location.search).get("alert_token") || "";
+    if (HOUSE_ALERT_TOKEN_PATTERN.test(token)) {
+      setAlertToken(token);
+      try { sessionStorage.setItem("anr-house-alert-token", token); } catch { /* storage may be disabled */ }
+    } else if (!initialFilters.alertToken) {
+      try { const stored = sessionStorage.getItem("anr-house-alert-token"); if (stored && HOUSE_ALERT_TOKEN_PATTERN.test(stored)) setAlertToken(stored); } catch { /* storage may be disabled */ }
+    }
+  }, [initialFilters.alertToken]);
 
   // Deep-link highlight: when ?listing= resolves to a card, scroll it into
   // view once the feed has loaded (taken listings stay visible via
@@ -374,11 +385,11 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
               </LightChip>
             ))}
           </div>
-          <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Eldoret neighbourhood</p>
-          <div className="mb-4 flex flex-wrap gap-2">
-            <LightChip active={!area} onClick={() => setArea("")}>Anywhere</LightChip>
-            {ELDORET_AREAS.map((name) => (
-              <LightChip key={name} active={area === name} onClick={() => setArea(name)}>
+          <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Eldoret neighbourhood (choose one or more)</p>
+          <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filter by Eldoret area">
+            <LightChip active={!selectedFilterAreas.length} onClick={() => setArea("")}>All Areas</LightChip>
+            {HOUSE_REQUEST_AREA_OPTIONS.map((name) => (
+              <LightChip key={name} active={selectedFilterAreas.includes(name)} onClick={() => setArea(selectedFilterAreas.includes(name) ? selectedFilterAreas.filter((value) => value !== name).join(",") : [...selectedFilterAreas, name].join(","))}>
                 {name}
               </LightChip>
             ))}
@@ -421,14 +432,19 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
           <HunterReviewsPanel scoutId={reviewsFor.agent.id} agentName={reviewsFor.agent.name} apiBase={apiBase} />
         </Sheet>
       ) : null}
+      {alertToken ? (
+        <Sheet title="Manage house-match alerts" onClose={() => { setAlertToken(""); try { sessionStorage.removeItem("anr-house-alert-token"); } catch { /* storage may be disabled */ } }}>
+          <HouseAlertManager token={alertToken} apiBase={apiBase} />
+        </Sheet>
+      ) : null}
       {requestOpen ? (
-        <HouseRequestSheet apiBase={apiBase} defaults={{ unitType, area, maxRent }} onClose={() => setRequestOpen(false)} />
+        <HouseRequestSheet apiBase={apiBase} defaults={{ unitType: unitCategory || unitType, area, maxRent }} onClose={() => setRequestOpen(false)} onManage={(token) => { setRequestOpen(false); setAlertToken(token); try { sessionStorage.setItem("anr-house-alert-token", token); } catch { /* storage may be disabled */ } }} />
       ) : null}
       {rateListingFor ? (
         <RatingModal
           itemId={rateListingFor.listingCode}
           itemType="listing"
-          title={`${rateListingFor.listingCode} · ${rateListingFor.title}`}
+          title={`${rateListingFor.listingCode} · ${sanitizePublicListingText(rateListingFor.title)}`}
           apiBase={apiBase}
           onClose={() => setRateListingFor(null)}
         />
@@ -453,6 +469,7 @@ function LightChip({ active, onClick, children }: { active: boolean; onClick: ()
   return (
     <button
       type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={`rounded-full border px-3 py-1.5 text-xs font-bold transition ${active ? "border-[#0f3d2e] bg-[#0f3d2e] text-white" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"}`}
     >
@@ -470,9 +487,10 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
   const reserved = listing.availabilityStatus === "reserved";
   const agentWa = (listing.agent.whatsappPhone || listing.agent.phone).replace(/[^\d]/g, "");
   const shareUrl = buildListingShareUrl(listing.listingCode);
+  const title = sanitizePublicListingText(listing.title);
   const shareable = {
     listingRef: listing.listingCode,
-    title: listing.title,
+    title,
     eldoretArea: listing.eldoretArea,
     monthlyRentKes: listing.monthlyRentKes,
     viewingFeeKes: listing.viewingFeeKes,
@@ -481,14 +499,14 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
   };
   const unitLabel = UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType;
   // Approximate location only: road/estate + landmark, never an exact plot name.
-  const landmark = listing.landmark || extractApproximateLandmark(listing.title, listing.description);
+  const landmark = sanitizePublicListingText(listing.landmark || extractApproximateLandmark(listing.title, listing.description));
   const feeNotice = formatViewingFeeNotice(listing.viewingFeeKes);
-  const waText = `Hi ${listing.agent.name}, I saw ${listing.listingCode} "${listing.title}" (${unitLabel}, ${listing.eldoretArea}, ${kes(listing.monthlyRentKes)}/month) on Ambua Nest Realty. Is it still available? ${shareUrl}`;
+  const waText = `Hi ${listing.agent.name}, I saw ${listing.listingCode} "${title}" (${unitLabel}, ${listing.eldoretArea}, ${kes(listing.monthlyRentKes)}/month) on Ambua Nest Realty. Is it still available? ${shareUrl}`;
 
   // Deduplicated meta line: every fact once. The title already states the unit
   // type / area / landmark in most captions, so those segments are dropped
   // here instead of repeating the title word-for-word below it.
-  const titleLower = listing.title.toLowerCase();
+  const titleLower = title.toLowerCase();
   const landmarkCore = landmark.replace(/^near\s+/i, "").trim().toLowerCase();
   const metaParts: string[] = [];
   const typeLabels =
@@ -571,7 +589,7 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
           <div className="absolute inset-0 flex items-center justify-center">
             <iframe
               src={listing.tiktokEmbedUrl}
-              title={`${listing.title} — TikTok video`}
+              title={`${title} — TikTok video`}
               loading="lazy"
               allow="encrypted-media; fullscreen; picture-in-picture"
               referrerPolicy="strict-origin-when-cross-origin"
@@ -581,7 +599,7 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
           </div>
         ) : listing.thumbnailUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={listing.thumbnailUrl} alt={listing.title} className="absolute inset-0 h-full w-full object-cover" />
+          <img src={listing.thumbnailUrl} alt={title} className="absolute inset-0 h-full w-full object-cover" />
         ) : null}
 
         {listing.videoUrl ? (
@@ -655,7 +673,7 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
             </a>
           ) : null}
         </div>
-        <h2 className="mt-1 line-clamp-2 text-xl font-extrabold leading-tight">{listing.title}</h2>
+        <h2 className="mt-1 line-clamp-2 text-xl font-extrabold leading-tight">{title}</h2>
         <p className="mt-0.5 text-[13px] text-white/65">
           {metaParts.length ? `${metaParts.join(" · ")} · ` : ""}
           <span className="font-mono text-xs">{listing.listingCode}</span>
@@ -675,7 +693,7 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
             <Wallet className="h-3.5 w-3.5" /> {feeNotice}
           </p>
           {listing.amenities.length ? (
-            <p className="min-w-0 flex-1 truncate text-xs text-white/60">{listing.amenities.slice(0, 5).join(" · ")}</p>
+            <p className="min-w-0 flex-1 truncate text-xs text-white/60">{listing.amenities.slice(0, 5).map(sanitizePublicListingText).join(" · ")}</p>
           ) : null}
         </div>
 
@@ -747,7 +765,8 @@ function InquirySheet({ listing, apiBase, onClose, onRate }: { listing: PublicLi
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
   const [message, setMessage] = useState("");
   const agentWa = (listing.agent.whatsappPhone || listing.agent.phone).replace(/[^\d]/g, "");
-  const prefilled = `Hi, is ${listing.listingCode} "${listing.title}" still available? (${kes(listing.monthlyRentKes)}/month, ${listing.eldoretArea})`;
+  const title = sanitizePublicListingText(listing.title);
+  const prefilled = `Hi, is ${listing.listingCode} "${title}" still available? (${kes(listing.monthlyRentKes)}/month, ${listing.eldoretArea})`;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -771,9 +790,9 @@ function InquirySheet({ listing, apiBase, onClose, onRate }: { listing: PublicLi
   return (
     <Sheet title="Is this still available?" onClose={onClose}>
       <p className="mb-3 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
-        <span className="font-mono font-bold">{listing.listingCode}</span> · {listing.title}
+        <span className="font-mono font-bold">{listing.listingCode}</span> · {title}
         <br />
-        {formatListingLocation(UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType, listing.eldoretArea, listing.landmark || extractApproximateLandmark(listing.title, listing.description))}
+        {formatListingLocation(UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType, listing.eldoretArea, sanitizePublicListingText(listing.landmark || extractApproximateLandmark(listing.title, listing.description)))}
         <br />Agent: <span className="font-semibold">{listing.agent.name}</span>
       </p>
       <p className="mb-3 rounded-xl bg-amber-50 p-3 text-xs font-bold text-amber-900 ring-1 ring-amber-200">
@@ -823,28 +842,37 @@ function InquirySheet({ listing, apiBase, onClose, onRate }: { listing: PublicLi
   );
 }
 
-function HouseRequestSheet({ apiBase, defaults, onClose }: { apiBase: string; defaults: { unitType: string; area: string; maxRent: number }; onClose: () => void }) {
+function HouseRequestSheet({ apiBase, defaults, onClose, onManage }: { apiBase: string; defaults: { unitType: string; area: string; maxRent: number }; onClose: () => void; onManage: (token: string) => void }) {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  const [unitCategory, setUnitCategory] = useState(defaults.unitType);
-  const [areas, setAreas] = useState<string[]>(defaults.area ? [defaults.area] : []);
+  const [requestTags, setRequestTags] = useState<string[]>(() => { const tag = normalizeUnitCategory(defaults.unitType); return tag && FEED_FILTER_CATEGORIES.includes(tag) ? [tag] : []; });
+  const unitCategory = requestTags[0] || "";
+  const [areas, setAreas] = useState<string[]>(defaults.area.split(",").map((value) => value.trim()).filter(Boolean));
   const [budget, setBudget] = useState(defaults.maxRent || 0);
   const [notes, setNotes] = useState("");
+  const [alertOptIn, setAlertOptIn] = useState(false);
+  const [alertChannels, setAlertChannels] = useState<HouseAlertChannel[]>([]);
+  const [alertToken, setAlertToken] = useState("");
+  const submissionKey = useRef({ signature: "", key: "" });
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
   const [message, setMessage] = useState("");
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (alertOptIn && !alertChannels.length) { setState("error"); setMessage("Choose at least one alert channel: Web Push, WhatsApp or SMS."); return; }
+    const signature = JSON.stringify([name, phone, requestTags, areas, budget, notes, alertOptIn, alertOptIn ? alertChannels : []]);
+    if (submissionKey.current.signature !== signature) submissionKey.current = { signature, key: typeof globalThis.crypto?.randomUUID === "function" ? globalThis.crypto.randomUUID() : `hreq_${Date.now()}_${Math.random().toString(36).slice(2)}` };
     setState("sending");
     try {
       const response = await fetch(`${apiBase}/api/public/house-requests`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clientName: name, clientPhone: phone, unitType: unitCategory, preferredAreas: areas, maxBudgetKes: budget, notes }),
+        body: JSON.stringify({ clientName: name, clientPhone: phone, unitType: unitCategory, unitCategory, unitTags: requestTags, preferredAreas: areas, maxBudgetKes: budget, notes, alertOptIn, alertChannels: alertOptIn ? alertChannels : [], idempotencyKey: submissionKey.current.key }),
       });
-      const data = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+      const data = (await response.json().catch(() => ({}))) as { error?: string; message?: string; alertToken?: string };
       if (!response.ok) throw new Error(data.error || "Could not send");
       setState("sent");
+      setAlertToken(data.alertToken || "");
       setMessage(data.message || "Request received.");
     } catch (err) {
       setState("error");
@@ -855,18 +883,21 @@ function HouseRequestSheet({ apiBase, defaults, onClose }: { apiBase: string; de
   return (
     <Sheet title="Post a House Request" onClose={onClose}>
       {state === "sent" ? (
-        <p className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{message}</p>
+        <div className="space-y-3"><p className="rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{message}</p>{alertToken ? <button type="button" onClick={() => onManage(alertToken)} className="w-full rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2.5 text-xs font-bold text-emerald-900">Manage alerts / enable Web Push</button> : null}</div>
       ) : (
         <form onSubmit={submit} className="space-y-3">
+          <p className="text-xs font-bold text-slate-600">Unit types (choose one or more)</p>
           <div className="flex flex-wrap gap-2">
             {FEED_FILTER_CATEGORIES.map((cat) => (
-              <LightChip key={cat} active={unitCategory === cat} onClick={() => setUnitCategory(cat)}>
+              <LightChip key={cat} active={requestTags.includes(cat)} onClick={() => setRequestTags((prev) => prev.includes(cat) ? prev.filter((tag) => tag !== cat) : [...prev, cat])}>
                 {UNIT_CATEGORY_LABELS[cat]}
               </LightChip>
             ))}
           </div>
-          <div className="flex flex-wrap gap-2">
-            {ELDORET_AREAS.map((area) => (
+          <p className="text-xs font-bold text-slate-600">Preferred Eldoret areas / corridors (choose one or more)</p>
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Preferred Eldoret areas">
+            <LightChip active={areas.length === ELDORET_AREAS.length} onClick={() => setAreas((current) => current.length === ELDORET_AREAS.length ? [] : [...ELDORET_AREAS])}>All Areas</LightChip>
+            {HOUSE_REQUEST_AREA_OPTIONS.map((area) => (
               <LightChip key={area} active={areas.includes(area)} onClick={() => setAreas((prev) => (prev.includes(area) ? prev.filter((a) => a !== area) : [...prev, area]))}>
                 {area}
               </LightChip>
@@ -876,6 +907,7 @@ function HouseRequestSheet({ apiBase, defaults, onClose }: { apiBase: string; de
           <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Your name" className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={120} />
           <input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Your WhatsApp number e.g. 0712 345 678" inputMode="tel" required className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={20} />
           <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Anything else? Move-in date, parking, water, near a school…" rows={3} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm" maxLength={1000} />
+          <HouseAlertOptIn optedIn={alertOptIn} channels={alertChannels} onOptIn={setAlertOptIn} onChannels={setAlertChannels} />
           {state === "error" ? (
             <div className="space-y-2 rounded-xl bg-rose-50 p-3">
               <p role="alert" className="text-xs font-semibold text-rose-700">{message}</p>

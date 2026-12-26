@@ -236,7 +236,7 @@ export function middleware(request: NextRequest) {
   // is what broke "Post a House Request" from the apex/preview origins: the
   // edge rejected origins the route-level public CORS would have allowed).
   const corsForPath = publicApi
-    ? publicApiCorsHeaders(request, "GET, POST, OPTIONS")
+    ? publicApiCorsHeaders(request, pathname === "/api/public/house-alerts" ? "GET, POST, PATCH, DELETE, OPTIONS" : "GET, POST, OPTIONS")
     : corsHeadersForOrigin(origin);
   const originAllowedForPath = (value: string | null) =>
     publicApi ? isPublicApiOriginAllowed(value) : isEdgeAllowedOrigin(value);
@@ -319,7 +319,13 @@ export function middleware(request: NextRequest) {
     response.headers.set("Cache-Control", "no-store");
     withNoIndex(response);
   }
-  return withEdgeSecurityHeaders(response);
+  const secured = withEdgeSecurityHeaders(response);
+  if ((pathname === "/houses" || pathname === "/houses/") && request.nextUrl.searchParams.has("alert_token")) {
+    secured.headers.set("Cache-Control", "private, no-store");
+    secured.headers.set("Referrer-Policy", "no-referrer");
+    withNoIndex(secured);
+  }
+  return secured;
 }
 
 export const config = {

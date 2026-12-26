@@ -22,6 +22,8 @@ import {
 } from "@/lib/marketplace/scout-auth";
 import { appBaseUrl } from "@/lib/app-url";
 import { rateLimitResponse } from "@/lib/rate-limit";
+import { shouldQueueHouseAlerts } from "@/lib/marketplace/house-alerts";
+import { queueHouseAlertMatchesSafely } from "@/lib/marketplace/house-alert-queue";
 
 export const dynamic = "force-dynamic";
 
@@ -210,7 +212,8 @@ export const PATCH = withStructuredErrors(async (request: NextRequest, context: 
           .update(propertyListings)
           .set({ ...auditPatch(audit), ...decision, updatedAt: now })
           .where(eq(propertyListings.id, candidate.listing.id))
-          .returning({ moderationStatus: propertyListings.moderationStatus });
+          .returning();
+        if (row && shouldQueueHouseAlerts({ ...candidate.listing, agentVerificationStatus: agent.verificationStatus }, { ...row, agentVerificationStatus: updated.verificationStatus })) await queueHouseAlertMatchesSafely(row.id);
         if (row?.moderationStatus === "live" && candidate.listing.moderationStatus !== "live") listingsAffected += 1;
       }
     }

@@ -31,8 +31,8 @@ const patchSchema = z.object({
   primaryCounty: z.string().trim().max(80).optional(),
   primaryCity: z.string().trim().max(80).optional(),
   city: z.string().trim().max(80).optional(),
-  estates: z.array(z.string().trim().max(40)).min(1).max(30).optional(),
-  operatingEstates: z.array(z.string().trim().max(40)).min(1).max(30).optional(),
+  estates: z.array(z.string().trim().max(40)).min(1).max(60).optional(),
+  operatingEstates: z.array(z.string().trim().max(40)).min(1).max(60).optional(),
   tiktokHandle: z.string().trim().max(120).optional(),
 });
 

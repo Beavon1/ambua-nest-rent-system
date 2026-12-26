@@ -19,6 +19,8 @@ import {
   toStorageUnitType,
 } from "@/lib/marketplace/unit-categories";
 import { newId } from "@/lib/marketplace/server";
+import { containsSingleRoom, HOUSE_ALERT_MAX_AREAS, houseAlertInputFields, houseAlertOptInRequested, normalizeHouseAlertAreas, normalizeHouseAlertPreferences, normalizeHouseAlertTags } from "@/lib/marketplace/house-alerts";
+import { houseRequestIdempotencyKey, replayHouseAlertConsent, saveHouseAlertConsent } from "@/lib/marketplace/house-alert-server";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +38,7 @@ const schema = z.object({
   unitType: z.string().trim().max(40).optional().default(""),
   unitCategory: z.string().trim().max(40).optional().default(""),
   category: z.string().trim().max(40).optional().default(""),
-  preferredAreas: z.array(z.string().trim().max(40)).max(12).optional().default([]),
+  preferredAreas: z.array(z.string().trim().max(40)).max(HOUSE_ALERT_MAX_AREAS).optional().default([]),
   estate: z.string().trim().max(40).optional().default(""),
   area: z.string().trim().max(40).optional().default(""),
   // Budget accepts plain KES or shorthand ("8k", "15k", "KES 12,000").
@@ -93,19 +95,35 @@ export async function POST(request: NextRequest) {
 
   const rawIdempotencyKey =
     request.headers.get("idempotency-key") ?? (data.idempotencyKey || "");
-  const idempotencyKey = rawIdempotencyKey.trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80);
+  const idempotencyKey = houseRequestIdempotencyKey(rawIdempotencyKey, phoneHmac);
 
   const budgetKes =
     parseShorthandBudgetKes(data.budget) ||
     parseShorthandBudgetKes(data.budgetKes) ||
     parseShorthandBudgetKes(data.maxBudgetKes);
+  if (containsSingleRoom([data.unitType, data.unitCategory, data.category])) {
+    return publicJson(request, { error: "Single rooms are not supported. Choose Bedsitter, 1–5 Bedroom, Own Compound or Commercial Shop.", code: "UNIT_TYPE_NOT_ALLOWED" }, { status: 400, methods: METHODS });
+  }
+  const fields = houseAlertInputFields(body);
+  const explicitTags = fields.tags !== undefined ? fields.tags : fields.nestedTags;
+  const tags = normalizeHouseAlertTags(explicitTags);
+  if (!tags.ok) return publicJson(request, { error: tags.error, code: "UNIT_TYPE_NOT_ALLOWED" }, { status: 400, methods: METHODS });
   const unitType = normalizeUnitTypeInput(data.unitType);
-  const unitCategory =
-    normalizeUnitCategory(data.unitCategory || data.category) || categoryFromStorageUnitType(unitType);
+  const unitCategory = normalizeUnitCategory(data.unitCategory || data.category || data.unitType) || categoryFromStorageUnitType(unitType) || (tags.tags[0] ? normalizeUnitCategory(tags.tags[0]) : "");
   const storageUnitType = unitType || (unitCategory ? toStorageUnitType(unitCategory) : "");
+  const suppliedUnit = data.unitType || data.unitCategory || data.category;
+  if (suppliedUnit && !unitCategory && !storageUnitType) {
+    return publicJson(request, { error: "Choose a supported unit type. Single rooms are not supported.", code: "UNIT_TYPE_NOT_ALLOWED" }, { status: 400, methods: METHODS });
+  }
 
-  const estateArea = canonicalArea(data.estate) ?? canonicalArea(data.area) ?? "";
-  const areas = [...new Set([estateArea, ...data.preferredAreas.map((value) => canonicalArea(value) ?? "")].filter(Boolean))] as string[];
+  const estateArea = canonicalArea(data.estate) || canonicalArea(data.area) || "";
+  const areaInput = normalizeHouseAlertAreas(body, [estateArea, ...data.preferredAreas]);
+  const areas = areaInput.areas;
+  const opted = houseAlertOptInRequested(body);
+  const unknownEstate = [data.estate, data.area].find((value) => value && !canonicalArea(value));
+  if (opted && (areaInput.invalid.length || unknownEstate)) return publicJson(request, { error: `Unknown Eldoret area/corridor: ${areaInput.invalid[0] || unknownEstate}.` }, { status: 400, methods: METHODS });
+  const alerts = normalizeHouseAlertPreferences(body, { unitCategory, unitType, preferredAreas: areas, budget: budgetKes });
+  if (!alerts.ok) return publicJson(request, { error: alerts.error, code: "ALERT_PREFERENCES_INVALID" }, { status: 400, methods: METHODS });
   const listingCode = data.listingCode.toUpperCase();
   if (data.listingCode && !isListingCode(listingCode)) {
     return publicJson(request, { error: "Invalid listing code." }, { status: 400, methods: METHODS });
@@ -124,6 +142,7 @@ export async function POST(request: NextRequest) {
         .where(eq(houseRequests.idempotencyKey, idempotencyKey))
         .limit(1);
       if (existing) {
+        const consent = await replayHouseAlertConsent(existing);
         return publicJson(
           request,
           {
@@ -131,6 +150,7 @@ export async function POST(request: NextRequest) {
             id: existing.id,
             maskedPhone: maskPhoneForFeed(existing.requesterPhone || existing.clientPhone),
             idempotentReplay: true,
+            ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : {}),
             message: "Request received. A verified Ambua Nest Realty agent will contact you on WhatsApp.",
           },
           { status: 200, methods: METHODS }
@@ -139,38 +159,24 @@ export async function POST(request: NextRequest) {
     }
 
     const id = newId("hreq");
+    let consent: { token: string; manageUrl: string } | null = null;
     try {
-      await db.insert(houseRequests).values({
-        id,
-        clientName: sanitizePlainLine(data.clientName, 120),
-        clientPhone: phone,
-        phoneHmac,
-        unitType: storageUnitType,
-        unitCategory,
-        estate: areas[0] ?? "",
-        budgetKes,
-        expiresAt,
-        idempotencyKey,
-        preferredAreas: areas,
-        maxBudgetKes: budgetKes,
-        notes: sanitizeMultilineText(data.notes, 1000),
-        source: listingCode ? "availability_check" : "web",
-        listingCode,
-        status: "open",
+      consent = await db.transaction(async (tx) => {
+        await tx.insert(houseRequests).values({
+          id, clientName: sanitizePlainLine(data.clientName, 120), clientPhone: phone, requesterPhone: phone,
+          phoneHmac, unitType: storageUnitType, unitCategory, estate: areas[0] ?? "", area: areas[0] ?? "",
+          budgetKes, expiresAt, idempotencyKey, preferredAreas: areas, maxBudgetKes: budgetKes, budgetMaxKes: budgetKes,
+          notes: sanitizeMultilineText(data.notes, 1000), source: listingCode ? "availability_check" : "web",
+          listingCode, status: "open", ...alerts.data,
+        });
+        return alerts.data.alertOptIn ? saveHouseAlertConsent({ phone, requestId: id, channels: alerts.data.alertChannels }, tx) : null;
       });
     } catch (error) {
-      if (idempotencyKey && (error as { code?: string })?.code === "23505") {
-        const [existing] = await db
-          .select({ id: houseRequests.id })
-          .from(houseRequests)
-          .where(eq(houseRequests.idempotencyKey, idempotencyKey))
-          .limit(1);
+      if (idempotencyKey && ((error as { code?: string })?.code === "23505" || (error as { cause?: { code?: string } })?.cause?.code === "23505")) {
+        const [existing] = await db.select().from(houseRequests).where(eq(houseRequests.idempotencyKey, idempotencyKey)).limit(1);
         if (existing) {
-          return publicJson(
-            request,
-            { ok: true, id: existing.id, idempotentReplay: true, message: "Request received. A verified Ambua Nest Realty agent will contact you on WhatsApp." },
-            { status: 200, methods: METHODS }
-          );
+          const replay = await replayHouseAlertConsent(existing);
+          return publicJson(request, { ok: true, id: existing.id, idempotentReplay: true, ...(replay ? { alertToken: replay.token, alertManageUrl: replay.manageUrl } : {}), message: "Request received. A verified Ambua Nest Realty agent will contact you on WhatsApp." }, { status: 200, methods: METHODS });
         }
       }
       throw error;
@@ -212,6 +218,7 @@ export async function POST(request: NextRequest) {
         unitCategory,
         budgetKes,
         expiresAt: expiresAt.toISOString(),
+        ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : {}),
         message: "Request received. A verified Ambua Nest Realty agent will contact you on WhatsApp.",
       },
       { status: 201, methods: METHODS }

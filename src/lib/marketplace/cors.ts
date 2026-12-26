@@ -34,7 +34,7 @@ export function corsHeaders(request: { headers: { get(name: string): string | nu
   const headers: Record<string, string> = {
     Vary: "Origin",
     "Access-Control-Allow-Methods": methods,
-    "Access-Control-Allow-Headers": "Content-Type, Accept",
+    "Access-Control-Allow-Headers": "Content-Type, Accept, Idempotency-Key, Authorization",
     "Access-Control-Max-Age": "600",
   };
   if (isAllowedOrigin(origin)) {

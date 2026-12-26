@@ -13,6 +13,7 @@ export const dynamic = "force-dynamic";
 const DEFAULT_OG_IMAGE = `${PUBLIC_SITE_URL}/icons/icon-512.png`;
 
 const DEFAULT_METADATA: Metadata = {
+  referrer: "no-referrer",
   title: "Eldoret Houses — Video walkthroughs from verified agents",
   description:
     "Bedsitters, 1-bedroom, 2-bedroom and shops to rent in Eldoret — Pioneer, Langas, Kapsoya, Elgon View, West Indies and more. Watch the video, call or WhatsApp the verified agent. Viewing fee charges apply.",
@@ -49,6 +50,7 @@ function kes(amount: number): string {
 function deepLinkMetadata(input: { title: string; description: string; image: string; query: URLSearchParams }): Metadata {
   const qs = input.query.toString();
   return {
+    referrer: "no-referrer",
     title: input.title,
     description: input.description,
     alternates: { canonical: `${PUBLIC_SITE_URL}/houses${qs ? `?${qs}` : ""}` },
@@ -126,11 +128,12 @@ export default async function HousesPage({ searchParams }: { searchParams: Promi
       initialFilters={{
         type: pick("type"),
         category: pick("category"),
-        area: pick("area"),
+        area: Array.isArray(params.area) ? params.area.join(",") : params.area,
         maxRent: pick("max_rent"),
         code: pick("code"),
         listing: pick("listing"),
         agent: pick("agent"),
+        alertToken: pick("alert_token"),
       }}
     />
     <div className="mx-auto w-full max-w-3xl px-3 py-8">

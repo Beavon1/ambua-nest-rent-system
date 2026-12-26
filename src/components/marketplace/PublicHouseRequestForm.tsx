@@ -1,10 +1,12 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { CheckCircle2, Send } from "lucide-react";
 import { api, card, errorText, field, Field, primaryButton } from "@/components/ui-kit";
-import { ELDORET_AREAS, type EldoretArea } from "@/lib/marketplace/constants";
-import { UNIT_CATEGORIES, UNIT_CATEGORY_LABELS } from "@/lib/marketplace/unit-categories";
+import { ELDORET_AREAS, HOUSE_REQUEST_AREA_OPTIONS, type EldoretArea } from "@/lib/marketplace/constants";
+import { HOUSE_ALERT_UNIT_TAGS, type HouseAlertChannel } from "@/lib/marketplace/house-alerts";
+import { UNIT_CATEGORIES, UNIT_CATEGORY_LABELS, type UnitCategory } from "@/lib/marketplace/unit-categories";
+import { HouseAlertOptIn } from "@/components/marketplace/HouseAlertControls";
 
 interface SubmitResponse {
   id: string;
@@ -13,13 +15,20 @@ interface SubmitResponse {
   estate?: string;
   budgetKes?: number;
   expiresAt?: string;
+  alertToken?: string;
+  alertManageUrl?: string;
 }
 
 export function PublicHouseRequestForm() {
   const [clientName, setClientName] = useState("");
   const [requesterPhone, setRequesterPhone] = useState("");
-  const [area, setArea] = useState<EldoretArea>(ELDORET_AREAS[0]);
-  const [unitType, setUnitType] = useState<string>("BEDSITTER");
+  const [preferredAreas, setPreferredAreas] = useState<EldoretArea[]>([ELDORET_AREAS[0]]);
+  const area = preferredAreas[0] || "";
+  const [unitTags, setUnitTags] = useState<UnitCategory[]>(["BEDSITTER"]);
+  const [alertOptIn, setAlertOptIn] = useState(false);
+  const [alertChannels, setAlertChannels] = useState<HouseAlertChannel[]>([]);
+  const submissionKey = useRef({ signature: "", key: "" });
+  const unitType = unitTags[0] || "";
   const [budgetMaxKes, setBudgetMaxKes] = useState("10k");
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
@@ -28,6 +37,10 @@ export function PublicHouseRequestForm() {
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!unitTags.length) { setError("Choose at least one unit type."); return; }
+    if (alertOptIn && !alertChannels.length) { setError("Choose at least one alert channel: Web Push, WhatsApp or SMS."); return; }
+    const signature = JSON.stringify([clientName, requesterPhone, preferredAreas, unitTags, budgetMaxKes, notes, alertOptIn, alertOptIn ? alertChannels : []]);
+    if (submissionKey.current.signature !== signature) submissionKey.current = { signature, key: typeof globalThis.crypto?.randomUUID === "function" ? globalThis.crypto.randomUUID() : `hreq_${Date.now()}_${Math.random().toString(36).slice(2)}` };
     setBusy(true);
     setError("");
     try {
@@ -37,11 +50,16 @@ export function PublicHouseRequestForm() {
           clientName,
           requesterPhone,
           area,
+          preferredAreas,
           unitType,
           unitCategory: unitType,
+          ...(unitTags.every((tag) => (HOUSE_ALERT_UNIT_TAGS as readonly string[]).includes(tag)) ? { unitTags } : {}),
           budgetMaxKes: budgetMaxKes.trim(),
           notes,
           source: "web",
+          alertOptIn,
+          alertChannels: alertOptIn ? alertChannels : [],
+          idempotencyKey: submissionKey.current.key,
         }),
       });
       setSubmitted(res);
@@ -64,9 +82,10 @@ export function PublicHouseRequestForm() {
           Your request code is <span className="font-mono font-semibold">{submitted.requestCode}</span>.
           Verified Eldoret scouts will reach out on <span className="font-mono">{submitted.maskedPhone}</span>.
         </p>
+        {submitted.alertManageUrl ? <a href={submitted.alertManageUrl} className="block rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900">Manage alerts / enable Web Push</a> : null}
         <button
           type="button"
-          onClick={() => setSubmitted(null)}
+          onClick={() => { setSubmitted(null); submissionKey.current = { signature: "", key: "" }; }}
           className={primaryButton}
         >
           Submit Another Request
@@ -111,32 +130,26 @@ export function PublicHouseRequestForm() {
             className={field}
           />
         </Field>
-        <Field label="Preferred Estate">
-          <select
-            value={area}
-            onChange={(e) => setArea(e.target.value as EldoretArea)}
-            className={field}
-          >
-            {ELDORET_AREAS.map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
+        <div className="sm:col-span-2">
+          <p className="mb-1 text-xs font-semibold text-slate-600">Preferred Estates / Corridors (choose one or more)</p>
+          <div className="flex max-h-40 flex-wrap gap-2 overflow-y-auto" role="group" aria-label="Preferred estates and corridors">
+            <button type="button" aria-pressed={preferredAreas.length === ELDORET_AREAS.length} onClick={() => setPreferredAreas((current) => current.length === ELDORET_AREAS.length ? [] : [...ELDORET_AREAS])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${preferredAreas.length === ELDORET_AREAS.length ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}>All Areas</button>
+            {HOUSE_REQUEST_AREA_OPTIONS.map((area) => (
+              <button type="button" key={area} aria-pressed={preferredAreas.includes(area)} onClick={() => setPreferredAreas((current) => current.includes(area) ? current.filter((value) => value !== area) : [...current, area])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${preferredAreas.includes(area) ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}>{area}</button>
             ))}
-          </select>
-        </Field>
-        <Field label="Unit Type">
-          <select
-            value={unitType}
-            onChange={(e) => setUnitType(e.target.value)}
-            className={field}
-          >
-            {UNIT_CATEGORIES.map((t) => (
-              <option key={t} value={t}>
-                {UNIT_CATEGORY_LABELS[t]}
-              </option>
+          </div>
+        </div>
+        <div className="sm:col-span-2">
+          <p className="mb-1 text-xs font-semibold text-slate-600">Unit types (choose one or more)</p>
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Unit types">
+            {UNIT_CATEGORIES.filter((tag) => !alertOptIn || (HOUSE_ALERT_UNIT_TAGS as readonly string[]).includes(tag)).map((tag) => (
+              <button type="button" key={tag} aria-pressed={unitTags.includes(tag)} onClick={() => setUnitTags((prev) => prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${unitTags.includes(tag) ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}>
+                {UNIT_CATEGORY_LABELS[tag]}
+              </button>
             ))}
-          </select>
-        </Field>
+          </div>
+          {!alertOptIn ? <p className="mt-1 text-[11px] text-slate-500">Studio and Other are available for regular requests only.</p> : null}
+        </div>
         <Field label="Max Monthly Budget (KES)">
           <input
             type="text"
@@ -159,6 +172,8 @@ export function PublicHouseRequestForm() {
           className={field}
         />
       </Field>
+
+      <HouseAlertOptIn optedIn={alertOptIn} channels={alertChannels} onOptIn={(value) => { setAlertOptIn(value); if (value) setUnitTags((current) => current.filter((tag) => (HOUSE_ALERT_UNIT_TAGS as readonly string[]).includes(tag))); }} onChannels={setAlertChannels} />
 
       <button
         type="submit"

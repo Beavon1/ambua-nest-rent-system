@@ -39,6 +39,14 @@ export const VIEWING_FEE_INVALID_MESSAGE =
 export const VIEWING_FEE_NEGATIVE_MESSAGE =
   "Viewing fee cannot be negative. Leave it blank to show 'Viewing fee charges apply' without a fixed figure.";
 
+/** Internal Till details must never leak through agent-supplied public copy. */
+export function sanitizePublicListingText(value: string): string {
+  return value
+    .replace(/\b9[\s-]*5[\s-]*9[\s-]*7[\s-]*3[\s-]*7[\s-]*3\b/g, "[redacted]")
+    .replace(/\b(?:M[-\s]?Pesa\s+)?Till(?:\s+(?:number|no\.?))?\s*:?\s*\[redacted\]/gi, "payment details")
+    .replace(/\bM[-\s]?Pesa\s+Till\b/gi, "payment details");
+}
+
 function kes(amount: number): string {
   return `KES ${Math.round(amount).toLocaleString("en-KE")}`;
 }

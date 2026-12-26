@@ -13,6 +13,7 @@ import {
 } from "@/components/ui-kit";
 import {
   ELDORET_AREAS,
+  HOUSE_REQUEST_AREA_OPTIONS,
   formatKesShort,
   UNIT_TYPE_LABELS,
   type UnitType,
@@ -54,11 +55,11 @@ interface ListResponse {
 // directly and only setState inside the async callbacks — never synchronously
 // in the effect body (react-hooks/set-state-in-effect).
 async function fetchOpenRequests(
-  areaFilter: string,
+  areaFilters: readonly string[],
   unitTypeFilter: string
 ): Promise<ClientRequestItem[]> {
   const params = new URLSearchParams({ status: "open" });
-  if (areaFilter) params.set("area", areaFilter);
+  if (areaFilters.length && areaFilters.length < ELDORET_AREAS.length) areaFilters.forEach((area) => params.append("area", area));
   if (unitTypeFilter) params.set("unitType", unitTypeFilter);
   const res = await api<ListResponse>(`/api/house-requests?${params.toString()}`);
   return res.requests ?? [];
@@ -66,7 +67,7 @@ async function fetchOpenRequests(
 
 export function ClientRequestsTab() {
   const [requests, setRequests] = useState<ClientRequestItem[]>([]);
-  const [areaFilter, setAreaFilter] = useState("");
+  const [areaFilters, setAreaFilters] = useState<string[]>([]);
   const [unitTypeFilter, setUnitTypeFilter] = useState("");
   // Loading is derived, not stored: it is true whenever the requests on screen
   // were fetched for a different filter set than the current one. This shows
@@ -76,7 +77,7 @@ export function ClientRequestsTab() {
   // Bumping the nonce forces a refetch with unchanged filters (Retry button
   // on the API-error banner) without deriving loading from a stored flag.
   const [retryNonce, setRetryNonce] = useState(0);
-  const filterKey = `${areaFilter}|${unitTypeFilter}|${retryNonce}`;
+  const filterKey = JSON.stringify([areaFilters, unitTypeFilter, retryNonce]);
   const loading = loadedKey !== filterKey;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -88,9 +89,9 @@ export function ClientRequestsTab() {
   // Reloads the board from event handlers (unlock / claim). setState runs only
   // after the await settles, which is allowed outside effects.
   const reload = useCallback(async () => {
-    const key = `${areaFilter}|${unitTypeFilter}|${retryNonce}`;
+    const key = filterKey;
     try {
-      const reqs = await fetchOpenRequests(areaFilter, unitTypeFilter);
+      const reqs = await fetchOpenRequests(areaFilters, unitTypeFilter);
       setRequests(reqs);
       setError("");
     } catch (err) {
@@ -98,7 +99,7 @@ export function ClientRequestsTab() {
     } finally {
       setLoadedKey(key);
     }
-  }, [areaFilter, unitTypeFilter, retryNonce]);
+  }, [areaFilters, unitTypeFilter, filterKey]);
 
   // Initial load + reload on filter change. Calls the pure fetch helper
   // directly; setState happens only inside the async callbacks, guarded by
@@ -107,7 +108,7 @@ export function ClientRequestsTab() {
   useEffect(() => {
     let active = true;
     const key = filterKey;
-    fetchOpenRequests(areaFilter, unitTypeFilter)
+    fetchOpenRequests(areaFilters, unitTypeFilter)
       .then((reqs) => {
         if (!active) return;
         setRequests(reqs);
@@ -122,7 +123,7 @@ export function ClientRequestsTab() {
     return () => {
       active = false;
     };
-  }, [areaFilter, unitTypeFilter, filterKey]);
+  }, [areaFilters, unitTypeFilter, filterKey]);
 
   const handleUnlockWithLiveUnit = async (req: ClientRequestItem) => {
     const code = prompt(
@@ -218,19 +219,6 @@ export function ClientRequestsTab() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
-              value={areaFilter}
-              onChange={(e) => setAreaFilter(e.target.value)}
-              className={`${field} w-44`}
-              aria-label="Filter by Eldoret area"
-            >
-              <option value="">All Eldoret Areas</option>
-              {ELDORET_AREAS.map((area) => (
-                <option key={area} value={area}>
-                  {area}
-                </option>
-              ))}
-            </select>
-            <select
               value={unitTypeFilter}
               onChange={(e) => setUnitTypeFilter(e.target.value)}
               className={`${field} w-44`}
@@ -245,6 +233,15 @@ export function ClientRequestsTab() {
             </select>
           </div>
         </div>
+        <fieldset className="mt-3">
+          <legend className="mb-1 text-xs font-bold text-slate-600">Filter by Eldoret area (choose one or more)</legend>
+          <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto" role="group" aria-label="Filter by Eldoret area">
+            <button type="button" aria-label="All Eldoret Areas" aria-pressed={!areaFilters.length || areaFilters.length === ELDORET_AREAS.length} onClick={() => setAreaFilters((current) => current.length === ELDORET_AREAS.length ? [] : [...ELDORET_AREAS])} className={`rounded-full border px-2.5 py-1 text-xs font-bold ${!areaFilters.length || areaFilters.length === ELDORET_AREAS.length ? "border-forest bg-forest text-white" : "border-slate-300 bg-white text-slate-700"}`}>All Areas</button>
+            {HOUSE_REQUEST_AREA_OPTIONS.map((area) => (
+              <button type="button" key={area} aria-pressed={areaFilters.includes(area)} onClick={() => setAreaFilters((current) => current.includes(area) ? current.filter((value) => value !== area) : [...current, area])} className={`rounded-full border px-2.5 py-1 text-xs font-bold ${areaFilters.includes(area) ? "border-forest bg-forest text-white" : "border-slate-300 bg-white text-slate-700"}`}>{area}</button>
+            ))}
+          </div>
+        </fieldset>
       </div>
 
       {error ? (
@@ -334,6 +331,11 @@ export function ClientRequestsTab() {
                     <p className="text-xs font-medium text-emerald-700">
                       Budget up to {formatKesShort(req.budgetMaxKes)}/mo
                     </p>
+                    <div className="mt-1 flex flex-wrap gap-1" aria-label="Preferred areas">
+                      {[...new Set(req.preferredAreas?.length ? req.preferredAreas : [req.area || req.estate || ""])].filter(Boolean).map((area) => (
+                        <span key={area} className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">{area}</span>
+                      ))}
+                    </div>
                   </div>
 
                   {req.notes ? (

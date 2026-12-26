@@ -25,6 +25,9 @@ Useful scripts:
 | `npm run typecheck` | `tsc --noEmit` (must stay clean) |
 | `npm run lint` | ESLint |
 | `npm run test:sms` | M-Pesa SMS parser and payer matching (no database needed) |
+| `npm run test:house-alerts` | Opt-in house-match rules, delivery hooks, rate limits and service workers (no database needed) |
+
+Client house-match alerts (consent, Web Push, WhatsApp/SMS hooks and worker setup) are documented in [docs/house-match-alerts.md](docs/house-match-alerts.md).
 
 ## Signing in
 

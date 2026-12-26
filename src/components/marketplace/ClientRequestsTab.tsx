@@ -44,11 +44,31 @@ interface ListResponse {
   requests: ClientRequestItem[];
 }
 
+// Module-level fetch helper: pure (no setState), so the effect can call it
+// directly and only setState inside the async callbacks — never synchronously
+// in the effect body (react-hooks/set-state-in-effect).
+async function fetchOpenRequests(
+  areaFilter: string,
+  unitTypeFilter: string
+): Promise<ClientRequestItem[]> {
+  const params = new URLSearchParams({ status: "open" });
+  if (areaFilter) params.set("area", areaFilter);
+  if (unitTypeFilter) params.set("unitType", unitTypeFilter);
+  const res = await api<ListResponse>(`/api/house-requests?${params.toString()}`);
+  return res.requests ?? [];
+}
+
 export function ClientRequestsTab() {
   const [requests, setRequests] = useState<ClientRequestItem[]>([]);
   const [areaFilter, setAreaFilter] = useState("");
   const [unitTypeFilter, setUnitTypeFilter] = useState("");
-  const [loading, setLoading] = useState(true);
+  // Loading is derived, not stored: it is true whenever the requests on screen
+  // were fetched for a different filter set than the current one. This shows
+  // the spinner on first mount and on filter changes without calling setState
+  // synchronously inside an effect.
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const filterKey = `${areaFilter}|${unitTypeFilter}`;
+  const loading = loadedKey !== filterKey;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busyId, setBusyId] = useState("");
@@ -56,26 +76,44 @@ export function ClientRequestsTab() {
   const [pitchNote, setPitchNote] = useState("");
   const [pitchListingCode, setPitchListingCode] = useState("");
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // Reloads the board from event handlers (unlock / claim). setState runs only
+  // after the await settles, which is allowed outside effects.
+  const reload = useCallback(async () => {
+    const key = `${areaFilter}|${unitTypeFilter}`;
     try {
-      const params = new URLSearchParams({ status: "open" });
-      if (areaFilter) params.set("area", areaFilter);
-      if (unitTypeFilter) params.set("unitType", unitTypeFilter);
-      const res = await api<ListResponse>(`/api/house-requests?${params.toString()}`);
-      setRequests(res.requests ?? []);
+      const reqs = await fetchOpenRequests(areaFilter, unitTypeFilter);
+      setRequests(reqs);
       setError("");
     } catch (err) {
       setError(errorText(err));
     } finally {
-      setLoading(false);
+      setLoadedKey(key);
     }
   }, [areaFilter, unitTypeFilter]);
 
+  // Initial load + reload on filter change. Calls the pure fetch helper
+  // directly; setState happens only inside the async callbacks, guarded by
+  // `active` so a slow response for a previous filter cannot overwrite a
+  // newer one.
   useEffect(() => {
-    const timer = setTimeout(() => void load(), 0);
-    return () => clearTimeout(timer);
-  }, [load]);
+    let active = true;
+    const key = filterKey;
+    fetchOpenRequests(areaFilter, unitTypeFilter)
+      .then((reqs) => {
+        if (!active) return;
+        setRequests(reqs);
+        setError("");
+        setLoadedKey(key);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(errorText(err));
+        setLoadedKey(key);
+      });
+    return () => {
+      active = false;
+    };
+  }, [areaFilter, unitTypeFilter, filterKey]);
 
   const handleUnlockWithLiveUnit = async (req: ClientRequestItem) => {
     const code = prompt(
@@ -94,7 +132,7 @@ export function ClientRequestsTab() {
       );
       if (res.unlocked) {
         setNotice(`Unlocked ${req.requestCode || "request"} with live unit ${code.trim().toUpperCase()}.`);
-        await load();
+        await reload();
       }
     } catch (err) {
       setError(errorText(err));
@@ -116,7 +154,7 @@ export function ClientRequestsTab() {
       );
       if (res.unlocked) {
         setNotice(`Claimed ${req.requestCode || "request"} for 24h scouting.`);
-        await load();
+        await reload();
       }
     } catch (err) {
       setError(errorText(err));

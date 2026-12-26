@@ -26,6 +26,24 @@ export function marketplaceAgentDto(agent: MarketplaceAgentRow): MarketplaceAgen
   return safe;
 }
 
+/**
+ * Strips every raw contact number from a listing DTO for the verified-scout
+ * discover feed (growth spec §2). Owner/landlord call & WhatsApp numbers are
+ * private: scout-shared listings carry names/handles only. Pure — unit
+ * tested — and applied server-side; clients never receive the numbers.
+ */
+export function redactDiscoverContacts<T extends { agent: Record<string, unknown> }>(listing: T): T {
+  const agent: Record<string, unknown> = { ...(listing.agent ?? {}) };
+  delete agent.phone;
+  delete agent.whatsappPhone;
+  delete agent.callPhone;
+  delete agent.whatsapp;
+  const clone: Record<string, unknown> = { ...(listing as Record<string, unknown>), agent };
+  delete clone.callPhone;
+  delete clone.whatsappPhone;
+  return clone as T;
+}
+
 /** Platform-admin evidence may include trust state, but never credential material. */
 export type AdminMarketplaceAgentDto = Omit<MarketplaceAgentRow, MarketplaceAuthSecret>;
 

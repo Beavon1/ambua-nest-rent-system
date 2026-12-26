@@ -5,6 +5,7 @@ import { getServerSession } from "@/lib/session";
 import { actorFromSession } from "@/lib/rbac";
 import { findAgentForActor } from "@/lib/marketplace/server";
 import { AgentWorkspace } from "@/components/marketplace/AgentWorkspace";
+import { MoveInServicesDirectory } from "@/components/marketplace/MoveInServices";
 import { PoweredByCredit } from "@/components/ComplianceFooter";
 
 export const dynamic = "force-dynamic";
@@ -58,6 +59,9 @@ export default async function MarketplacePage({
           </div>
         </div>
         <AgentWorkspace actorName={session.actorName || "Agency workspace"} />
+        <div className="mt-6">
+          <MoveInServicesDirectory />
+        </div>
         <footer className="mt-6 text-center">
           <PoweredByCredit className="text-[9.5px]" />
         </footer>

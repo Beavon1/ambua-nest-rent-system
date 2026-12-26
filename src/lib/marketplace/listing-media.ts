@@ -20,12 +20,29 @@ export interface ListingMediaInput {
   tiktokVideoUrl?: string;
 }
 
-export type ListingMediaErrorCode = "MEDIA_CONFLICT" | "MEDIA_REQUIRED" | "TIKTOK_LINK_INVALID" | "SCOUT_R2_UPLOADS_DISABLED";
+export type ListingMediaErrorCode =
+  | "MEDIA_CONFLICT"
+  | "MEDIA_REQUIRED"
+  | "TIKTOK_LINK_INVALID"
+  | "SCOUT_R2_UPLOADS_DISABLED"
+  | "VIDEO_FIRST_REQUIRED";
 
 export interface ListingMediaOptions {
   /** scout_only accounts may use TikTok only; no R2 video or upload pivot. */
   tiktokOnly?: boolean;
+  /**
+   * Video-first gate (growth spec §2): the final media must be an uploaded
+   * video — a TikTok link alone is rejected with VIDEO_FIRST_REQUIRED.
+   * Routes pass this for R2-capable manager/admin accounts; scout_only
+   * accounts keep the TikTok-only pathway (R2 is disabled for them).
+   */
+  requireUploadedVideo?: boolean;
+  /** Allow saving an incomplete draft with no walkthrough at all. */
+  allowDraft?: boolean;
 }
+
+export const VIDEO_FIRST_REQUIRED_MESSAGE =
+  "Video-first: upload a walkthrough video before publishing or linking TikTok. Save as a draft if the video is not ready yet.";
 
 export type ListingMediaPlan =
   | { ok: true; patch: { videoUrl: string; tiktokVideoId: string | null; tiktokVideoUrl: string | null } }
@@ -75,6 +92,12 @@ export async function planListingMedia(
     }
   }
 
-  if (!videoUrl && !tiktokVideoId) return { ok: false, code: "MEDIA_REQUIRED", error: MEDIA_REQUIRED_MESSAGE };
+  if (options.requireUploadedVideo && !videoUrl) {
+    return { ok: false, code: "VIDEO_FIRST_REQUIRED", error: VIDEO_FIRST_REQUIRED_MESSAGE };
+  }
+  if (!videoUrl && !tiktokVideoId) {
+    if (options.allowDraft) return { ok: true, patch: { videoUrl, tiktokVideoId, tiktokVideoUrl } };
+    return { ok: false, code: "MEDIA_REQUIRED", error: MEDIA_REQUIRED_MESSAGE };
+  }
   return { ok: true, patch: { videoUrl, tiktokVideoId, tiktokVideoUrl } };
 }

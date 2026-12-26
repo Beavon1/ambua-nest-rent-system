@@ -271,6 +271,23 @@ export function summarizeClientCheck(statuses: readonly string[]): ClientCheckSu
   return { level: "clear", blocking: false, message: "" };
 }
 
+export type PitchBlacklistDecision =
+  | { action: "allow"; level: "clear"; blocking: false; message: string }
+  | { action: "warn"; level: "warning"; blocking: false; message: string }
+  | { action: "block"; level: "blocked"; blocking: true; message: string };
+
+/**
+ * Blacklist gate for scout pitches on house requests (growth spec §1).
+ * `ACTIVE` hard-blocks; `PENDING_REVIEW`/`DISPUTED` surface an amber warning
+ * but never block the pitch. Reasons/notes/reporters are never included.
+ */
+export function decidePitchBlacklist(statuses: readonly string[]): PitchBlacklistDecision {
+  const summary = summarizeClientCheck(statuses);
+  if (summary.blocking) return { action: "block", level: "blocked", blocking: true, message: summary.message };
+  if (summary.level === "warning") return { action: "warn", level: "warning", blocking: false, message: summary.message };
+  return { action: "allow", level: "clear", blocking: false, message: "" };
+}
+
 export type BlacklistAction = "activate" | "dispute" | "clear";
 
 export function nextBlacklistStatus(

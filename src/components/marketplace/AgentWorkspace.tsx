@@ -13,7 +13,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AtSign, BadgeCheck, CheckCircle2, Clock3, Link2, ShieldAlert, Upload, Video } from "lucide-react";
 import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
-import { ELDORET_AREAS, UNIT_TYPE_LABELS, UNIT_TYPES, type UnitType } from "@/lib/marketplace/constants";
+import { ELDORET_AREAS, UNIT_TYPE_LABELS, type UnitType } from "@/lib/marketplace/constants";
+import { UNIT_CATEGORIES, UNIT_CATEGORY_LABELS, categoryFromStorageUnitType } from "@/lib/marketplace/unit-categories";
+import { VISIBILITY_SCOPE_LABELS, type VisibilityScope } from "@/lib/marketplace/visibility";
+import { computeFreshness } from "@/lib/marketplace/freshness";
 import {
   LISTING_LANDMARK_HELPER,
   LISTING_LANDMARK_LABEL,
@@ -286,7 +289,9 @@ async function uploadToR2(file: File, kind: "video" | "image", onProgress: (pct:
 function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { onCreated: () => void; sharedTikTokUrl?: string; sharedText?: string }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [unitType, setUnitType] = useState<UnitType>("bedsitter");
+  const [unitType, setUnitType] = useState<string>("BEDSITTER");
+  const [visibilityScope, setVisibilityScope] = useState<VisibilityScope>("PUBLIC");
+  const [draft, setDraft] = useState(false);
   const [area, setArea] = useState<string>(ELDORET_AREAS[0]);
   const [rent, setRent] = useState("");
   const [deposit, setDeposit] = useState("");
@@ -321,7 +326,7 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
     }),
     applyPatch: (patch: CaptionAutoFillPatch) => {
       if (patch.title !== undefined) setTitle(patch.title);
-      if (patch.unitType !== undefined) setUnitType(patch.unitType);
+      if (patch.unitType !== undefined) setUnitType(categoryFromStorageUnitType(patch.unitType) || patch.unitType);
       if (patch.eldoretArea !== undefined) setArea(patch.eldoretArea);
       if (patch.monthlyRentKes !== undefined) setRent(String(patch.monthlyRentKes));
       if (patch.depositKes !== undefined) setDeposit(String(patch.depositKes));
@@ -381,6 +386,9 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
           title,
           description,
           unitType,
+          unitCategory: unitType,
+          visibilityScope,
+          draft,
           eldoretArea: area,
           monthlyRentKes: Number(rent),
           depositKes: Number(deposit) || 0,
@@ -444,10 +452,21 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label={LISTING_TITLE_LABEL}><input className={field} value={title} onChange={(e) => { autoFill.markTouched("title"); setTitle(e.target.value); }} placeholder={LISTING_TITLE_PLACEHOLDER} required minLength={4} maxLength={140} /></Field>
         <Field label="Unit type">
-          <select className={field} value={unitType} onChange={(e) => { autoFill.markTouched("unitType"); setUnitType(e.target.value as UnitType); }}>
-            {UNIT_TYPES.map((type) => <option key={type} value={type}>{UNIT_TYPE_LABELS[type]}</option>)}
+          <select className={field} value={unitType} onChange={(e) => { autoFill.markTouched("unitType"); setUnitType(e.target.value); }}>
+            {UNIT_CATEGORIES.map((type) => <option key={type} value={type}>{UNIT_CATEGORY_LABELS[type]}</option>)}
           </select>
         </Field>
+        <Field label="Who can see this listing">
+          <select className={field} value={visibilityScope} onChange={(e) => setVisibilityScope(e.target.value as VisibilityScope)}>
+            {(Object.keys(VISIBILITY_SCOPE_LABELS) as VisibilityScope[]).map((scope) => (
+              <option key={scope} value={scope}>{VISIBILITY_SCOPE_LABELS[scope]}</option>
+            ))}
+          </select>
+        </Field>
+        <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 sm:col-span-2">
+          <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />
+          Save as draft for now (video-first: publishing needs a verified uploaded video; TikTok-only listings save as drafts)
+        </label>
         <Field label={LISTING_LANDMARK_LABEL}>
           <select className={field} value={area} onChange={(e) => { autoFill.markTouched("eldoretArea"); setArea(e.target.value); }}>
             {ELDORET_AREAS.map((name) => <option key={name} value={name}>{name}</option>)}
@@ -495,7 +514,7 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
       </div>
       {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
       {result ? <p className="flex items-center gap-2 text-sm font-semibold text-emerald-700"><CheckCircle2 className="h-4 w-4" /> {result}</p> : null}
-      <button type="submit" disabled={busy || !canSubmit} className={primaryButton}>{busy ? "Publishing…" : "Publish listing"}</button>
+      <button type="submit" disabled={busy || !canSubmit} className={primaryButton}>{busy ? "Saving…" : draft ? "Save draft" : "Publish listing"}</button>
     </form>
   );
 }
@@ -591,10 +610,10 @@ function MyListings({ listings, onChanged, hasAgent, onCreate }: { listings: Pro
             </div>
             <h3 className="mt-1 text-sm font-extrabold text-slate-900">{listing.title}</h3>
             <p className="text-xs text-slate-600">
-              {formatListingLocation(UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType, listing.eldoretArea, extractApproximateLandmark(listing.title, listing.description))} · KES {listing.monthlyRentKes.toLocaleString("en-KE")}/month · {listing.viewsCount} views
+              {formatListingLocation(UNIT_CATEGORY_LABELS[categoryFromStorageUnitType(listing.unitType) as keyof typeof UNIT_CATEGORY_LABELS] ?? UNIT_TYPE_LABELS[listing.unitType as UnitType] ?? listing.unitType, listing.eldoretArea, extractApproximateLandmark(listing.title, listing.description))} · KES {listing.monthlyRentKes.toLocaleString("en-KE")}/month · {listing.viewsCount} views
             </p>
             <p className="text-[11px] font-bold text-amber-700">{formatViewingFeeNotice(listing.viewingFeeKes)}</p>
-            <p className="text-[11px] text-slate-500">Last confirmed {fmtDate(listing.lastConfirmedAt)}</p>
+            <p className="text-[11px] text-slate-500">Last confirmed {fmtDate(listing.lastConfirmedAt)} · <span className={computeFreshness(listing.lastVerifiedAt ?? listing.lastConfirmedAt).bucket === "NEEDS_RECHECK" ? "font-bold text-amber-700" : "font-semibold text-emerald-700"}>{computeFreshness(listing.lastVerifiedAt ?? listing.lastConfirmedAt).label}</span>{listing.visibilityScope && listing.visibilityScope !== "PUBLIC" ? ` · ${VISIBILITY_SCOPE_LABELS[listing.visibilityScope as VisibilityScope]}` : ""}</p>
             <ViewingFeeEditor listing={listing} onChanged={onChanged} />
             {listing.moderationNote ? <p className="mt-1 text-[11px] italic text-amber-800">{listing.moderationNote}</p> : null}
             <div className="mt-2 flex flex-wrap gap-2">
@@ -603,7 +622,7 @@ function MyListings({ listings, onChanged, hasAgent, onCreate }: { listings: Pro
               ) : (
                 <button type="button" disabled={busyId === listing.id} onClick={() => void act(listing.id, "mark_available")} className={quietButton}>Mark available</button>
               )}
-              <button type="button" disabled={busyId === listing.id} onClick={() => void act(listing.id, "confirm")} className={quietButton}>Still available ✓</button>
+              <button type="button" disabled={busyId === listing.id} onClick={() => void act(listing.id, "confirm")} className={quietButton}>Confirm still available ✓</button>
               {listing.moderationStatus !== "archived" ? (
                 <button type="button" disabled={busyId === listing.id} onClick={() => { if (confirm(`Archive ${listing.listingCode}?`)) void act(listing.id, "archive"); }} className={`${quietButton} text-rose-700`}>Archive</button>
               ) : null}

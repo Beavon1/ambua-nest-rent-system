@@ -15,15 +15,21 @@ import {
   ELDORET_AREAS,
   formatKesShort,
   UNIT_TYPE_LABELS,
-  UNIT_TYPES,
   type UnitType,
 } from "@/lib/marketplace/constants";
+import { UNIT_CATEGORIES, UNIT_CATEGORY_LABELS } from "@/lib/marketplace/unit-categories";
 
 export interface ClientRequestItem {
   id: string;
   requestCode: string;
   clientName: string;
   unitType: string;
+  unitCategory?: string;
+  estate?: string;
+  budgetKes?: number;
+  expiresAt?: string | null;
+  statusUpper?: string;
+  clientCheck?: { level: "clear" | "warning" | "blocked"; blocking: boolean; message: string };
   area: string;
   preferredAreas: string[];
   budgetMaxKes: number;
@@ -170,14 +176,23 @@ export function ClientRequestsTab() {
     }
     setBusyId(requestId);
     try {
-      await api(`/api/house-requests/${requestId}/respond`, {
-        method: "POST",
-        body: JSON.stringify({
-          pitchNote: pitchNote.trim(),
-          listingCode: pitchListingCode.trim().toUpperCase() || undefined,
-        }),
-      });
-      setNotice("Pitch sent successfully.");
+      const res = await api<{ clientCheck?: { level: string; message: string } }>(
+        `/api/house-requests/${requestId}/pitches`,
+        {
+          method: "POST",
+          headers: { "Idempotency-Key": crypto.randomUUID() },
+          body: JSON.stringify({
+            message: pitchNote.trim(),
+            pitchNote: pitchNote.trim(),
+            listingCode: pitchListingCode.trim().toUpperCase() || undefined,
+          }),
+        }
+      );
+      setNotice(
+        res.clientCheck?.level === "warning"
+          ? `Pitch sent. Note: ${res.clientCheck.message}`
+          : "Pitch sent successfully."
+      );
       setRespondingId("");
       setPitchNote("");
       setPitchListingCode("");
@@ -193,7 +208,7 @@ export function ClientRequestsTab() {
       <div className={`${card} p-4`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Client Requests Board</h2>
+            <h2 className="text-base font-semibold text-slate-900">Open Requests — Client Requests Board</h2>
             <p className="text-xs text-slate-500">
               Match live Eldoret units to unlock immediately, or claim a 24-hour scouting slot (max 2 scouts per request).
             </p>
@@ -219,9 +234,9 @@ export function ClientRequestsTab() {
               aria-label="Filter by unit type"
             >
               <option value="">All Unit Types</option>
-              {UNIT_TYPES.map((type) => (
+              {UNIT_CATEGORIES.map((type) => (
                 <option key={type} value={type}>
-                  {UNIT_TYPE_LABELS[type]}
+                  {UNIT_CATEGORY_LABELS[type]}
                 </option>
               ))}
             </select>
@@ -253,7 +268,9 @@ export function ClientRequestsTab() {
         <div className="grid gap-4 md:grid-cols-2">
           {requests.map((req) => {
             const label =
-              UNIT_TYPE_LABELS[req.unitType as UnitType] ?? req.unitType;
+              (req.unitCategory ? UNIT_CATEGORY_LABELS[req.unitCategory as keyof typeof UNIT_CATEGORY_LABELS] : undefined) ??
+              UNIT_TYPE_LABELS[req.unitType as UnitType] ??
+              req.unitType;
             const phone = req.requesterPhone ?? "";
             const isFull =
               req.activeClaimsCount >= req.maxActiveClaims && !req.hasActiveClaim;
@@ -299,6 +316,16 @@ export function ClientRequestsTab() {
 
                   {req.notes ? (
                     <p className="text-xs text-slate-600">{req.notes}</p>
+                  ) : null}
+
+                  {req.clientCheck?.blocking ? (
+                    <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                      Active client blacklist — pitching this request is blocked. {req.clientCheck.message}
+                    </p>
+                  ) : req.clientCheck?.level === "warning" ? (
+                    <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+                      Client-flag warning: {req.clientCheck.message}
+                    </p>
                   ) : null}
 
                   <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs">
@@ -356,6 +383,16 @@ export function ClientRequestsTab() {
                       >
                         <Unlock className="h-3.5 w-3.5" />
                         {isFull ? "2/2 Claims Full" : "Claim 24h Scouting"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={req.clientCheck?.blocking === true}
+                        onClick={() =>
+                          setRespondingId(respondingId === req.id ? "" : req.id)
+                        }
+                        className={`${quietButton} inline-flex items-center gap-1.5 text-xs`}
+                      >
+                        <Send className="h-3.5 w-3.5" /> Pitch Unit
                       </button>
                     </div>
                   )}

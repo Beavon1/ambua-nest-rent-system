@@ -3735,3 +3735,77 @@ export type ListingPhoneHistoryRow = typeof listingPhoneHistory.$inferSelect;
 export type MarketplaceAuditSettingsRow = typeof marketplaceAuditSettings.$inferSelect;
 export type HouseRequestRow = typeof houseRequests.$inferSelect;
 export type WhatsappInboundLogRow = typeof whatsappInboundLog.$inferSelect;
+import { pgTable, text, integer, timestamp, boolean, index } from "drizzle-orm/pg-core";
+
+export const houseRequests = pgTable(
+  "house_requests",
+  {
+    id: text("id").primaryKey(),
+    requestCode: text("request_code").notNull().unique(),
+    requesterName: text("requester_name").notNull(),
+    requesterPhone: text("requester_phone").notNull(),
+    unitType: text("unit_type").notNull(),
+    area: text("area").notNull(),
+    budgetMinKes: integer("budget_min_kes"),
+    budgetMaxKes: integer("budget_max_kes").notNull(),
+    moveInDate: text("move_in_date"),
+    notes: text("notes"),
+    status: text("status").notNull().default("open"),
+    claimedByScoutId: text("claimed_by_scout_id"),
+    claimedAt: timestamp("claimed_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [index("house_requests_status_area_idx").on(t.status, t.area, t.unitType)]
+);
+
+export const houseRequestResponses = pgTable("house_request_responses", {
+  id: text("id").primaryKey(),
+  requestId: text("request_id")
+    .notNull()
+    .references(() => houseRequests.id, { onDelete: "cascade" }),
+  scoutId: text("scout_id").notNull(),
+  listingCode: text("listing_code"),
+  pitchNote: text("pitch_note").notNull(),
+  isWinner: boolean("is_winner").notNull().default(false),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const houseRequestClaims = pgTable(
+  "house_request_claims",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id")
+      .notNull()
+      .references(() => houseRequests.id, { onDelete: "cascade" }),
+    scoutId: text("scout_id").notNull(),
+    unlockMethod: text("unlock_method").notNull(),
+    listingCode: text("listing_code"),
+    expiresAt: timestamp("expires_at").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [index("house_request_claims_req_scout_idx").on(t.requestId, t.scoutId, t.expiresAt)]
+);
+
+export const houseRequestPhoneUnlocks = pgTable(
+  "house_request_phone_unlocks",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id")
+      .notNull()
+      .references(() => houseRequests.id, { onDelete: "cascade" }),
+    scoutId: text("scout_id").notNull(),
+    unlockMethod: text("unlock_method").notNull(),
+    listingCode: text("listing_code"),
+    unlockedAt: timestamp("unlocked_at").defaultNow().notNull(),
+  },
+  (t) => [index("house_request_unlocks_scout_idx").on(t.scoutId, t.unlockedAt)]
+);
+
+export const scoutLeadPenalties = pgTable("scout_lead_penalties", {
+  id: text("id").primaryKey(),
+  scoutId: text("scout_id").notNull().unique(),
+  strikeCount: integer("strike_count").notNull().default(0),
+  unlocksSuspendedUntil: timestamp("unlocks_suspended_until"),
+  reason: text("reason"),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});

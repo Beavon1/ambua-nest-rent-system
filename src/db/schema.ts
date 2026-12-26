@@ -200,6 +200,11 @@ export const plots = pgTable(
      * agency may cover this plot.
      */
     restrictedAgentIds: text("restricted_agent_ids").notNull().default(""),
+    /**
+     * Who manages the property day to day (migration 0025): `AGENT` (the
+     * agency runs it) or `LANDLORD` (the owner self-manages). Shown as a badge.
+     */
+    managedBy: text("managed_by").notNull().default("AGENT"),
     totalUnits: integer("total_units").notNull().default(0),
     /**
      * Water Paybill details for this property.
@@ -3556,6 +3561,10 @@ export const marketplaceAgents = pgTable(
     operatingEstates: text("operating_estates").array().notNull().default(sql`'{}'::text[]`),
     /** Number of live, approved listings; used for first-post probation. */
     approvedListingsCount: integer("approved_listings_count").notNull().default(0),
+    /** Average of APPROVED reviews (0 when none). Recomputed by the reviews module. */
+    ratingAvg: doublePrecision("rating_avg").notNull().default(0),
+    /** Count of APPROVED reviews. */
+    reviewCount: integer("review_count").notNull().default(0),
     /** Server-recorded acceptance of the scout terms during onboarding. */
     scoutTermsAcceptedAt: timestamp("scout_terms_accepted_at", { withTimezone: true }),
     /** Legacy access-code hash. Retained for old rows; password login never uses it. */
@@ -3654,6 +3663,8 @@ export const propertyListings = pgTable(
      * is a one-off charge and is never mixed into `monthly_rent_kes`.
      */
     viewingFeeKes: integer("viewing_fee_kes"),
+    /** `AGENT` | `LANDLORD` — who manages the property (migration 0025). */
+    managedBy: text("managed_by").notNull().default("AGENT"),
     /** Optional per-listing contact overrides; blank falls back to the agent. */
     callPhone: text("call_phone").notNull().default(""),
     whatsappPhone: text("whatsapp_phone").notNull().default(""),
@@ -3911,6 +3922,68 @@ export const whatsappInboundLog = pgTable(
   (table) => [index("idx_whatsapp_inbound_from").on(table.fromPhone, table.receivedAt)]
 );
 
+/** Hunter reviews. Only APPROVED rows are public; HIDDEN rows stay for admin review. */
+export const scoutReviews = pgTable(
+  "scout_reviews",
+  {
+    id: text("id").primaryKey(),
+    scoutId: text("scout_id")
+      .notNull()
+      .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+    reviewerName: text("reviewer_name").notNull().default(""),
+    /** The house-request or listing code the reviewer engaged through. */
+    contactRef: text("contact_ref").notNull().default(""),
+    /** Keyed HMAC of the reviewer's canonical phone. The plaintext is never stored. */
+    phoneHash: text("phone_hash").notNull(),
+    rating: integer("rating").notNull(),
+    comment: text("comment").notNull().default(""),
+    /** True when the phone matched the request/listing trail for this hunter. */
+    verifiedMatch: boolean("verified_match").notNull().default(false),
+    /** `APPROVED` | `HIDDEN` */
+    status: text("status").notNull().default("HIDDEN"),
+    /** Why a review is held (empty when approved or admin-moderated). */
+    holdReason: text("hold_reason").notNull().default(""),
+    moderatedBy: text("moderated_by").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_scout_reviews_scout_phone").on(table.scoutId, table.phoneHash),
+    index("idx_scout_reviews_phone_time").on(table.phoneHash, table.createdAt),
+    index("idx_scout_reviews_scout_status").on(table.scoutId, table.status, table.createdAt),
+  ]
+);
+
+/**
+ * Client blacklist, two tiers. Scouts file `PENDING_REVIEW` flags (amber warning
+ * only). Only a platform admin promotes to `ACTIVE` (hard block), marks
+ * `DISPUTED`, or `CLEARED`.
+ */
+export const clientBlacklist = pgTable(
+  "client_blacklist",
+  {
+    id: text("id").primaryKey(),
+    phoneNormalized: text("phone_normalized").notNull(),
+    phoneHash: text("phone_hash").notNull(),
+    /** `UNPAID_VIEWING_FEE` | `NO_SHOW_CANCELLATION` | `MISBEHAVIOR` | `OTHER` */
+    reason: text("reason").notNull(),
+    notes: text("notes").notNull().default(""),
+    incidentRef: text("incident_ref").notNull().default(""),
+    reportedByScoutId: text("reported_by_scout_id").notNull().default(""),
+    /** `PENDING_REVIEW` | `ACTIVE` | `DISPUTED` | `CLEARED` */
+    status: text("status").notNull().default("PENDING_REVIEW"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("idx_client_blacklist_phone_status").on(table.phoneHash, table.status),
+    index("idx_client_blacklist_status_created").on(table.status, table.createdAt),
+    index("idx_client_blacklist_reporter_time").on(table.reportedByScoutId, table.createdAt),
+    uniqueIndex("uq_client_blacklist_pending_reporter")
+      .on(table.phoneHash, table.reportedByScoutId)
+      .where(sql`status = 'PENDING_REVIEW'`),
+  ]
+);
+
 export type MarketplaceAgentRow = typeof marketplaceAgents.$inferSelect;
 export type RegistrationVerificationRow = typeof registrationVerifications.$inferSelect;
 export type PropertyListingRow = typeof propertyListings.$inferSelect;
@@ -3924,3 +3997,5 @@ export type ScoutLeadPenaltyRow = typeof scoutLeadPenalties.$inferSelect;
 export type ScoutTiktokAccountRow = typeof scoutTiktokAccounts.$inferSelect;
 export type ListingTiktokPublishRow = typeof listingTiktokPublishes.$inferSelect;
 export type WhatsappInboundLogRow = typeof whatsappInboundLog.$inferSelect;
+export type ScoutReviewRow = typeof scoutReviews.$inferSelect;
+export type ClientBlacklistRow = typeof clientBlacklist.$inferSelect;

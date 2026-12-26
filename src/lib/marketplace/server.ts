@@ -24,6 +24,7 @@ import type { HouseHuntIntent } from "./intent-parser";
 import type { InboundTextMessage, MatchOutcome, MatchedListing, MatcherStore } from "./matcher";
 import type { MarketplaceActor } from "./policy";
 import { tiktokEmbedUrl, tiktokProfileUrl } from "./tiktok";
+import { DEFAULT_MANAGED_BY, isManagedBy, type ManagedBy } from "../property-management";
 
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(10).toString("hex")}`;
@@ -126,6 +127,8 @@ export interface PublicListing {
   photoUrls: string[];
   amenities: string[];
   availabilityStatus: string;
+  /** `AGENT` | `LANDLORD` — rendered as the "Managed by …" badge. */
+  managedBy: ManagedBy;
   /** Public audit badge data; flags are deliberately not exposed to tenants. */
   auditStatus: "clean" | "flagged_review" | "blocked" | string;
   riskScore: number;
@@ -146,6 +149,9 @@ export interface PublicListing {
     tiktokHandle: string | null;
     /** `https://www.tiktok.com/@handle` or null. */
     tiktokProfileUrl: string | null;
+    /** Average of approved reviews (0 until the first review is published). */
+    ratingAvg: number;
+    reviewCount: number;
     verified: true;
   };
 }
@@ -154,7 +160,7 @@ type ListingWithAgent = {
   listing: PropertyListingRow;
   agent: Pick<
     MarketplaceAgentRow,
-    "id" | "fullName" | "agencyName" | "phone" | "whatsappPhone" | "verificationStatus" | "tiktokHandle"
+    "id" | "fullName" | "agencyName" | "phone" | "whatsappPhone" | "verificationStatus" | "tiktokHandle" | "ratingAvg" | "reviewCount"
   >;
 };
 
@@ -182,6 +188,7 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
     photoUrls: Array.isArray(listing.photoUrls) ? listing.photoUrls : [],
     amenities: Array.isArray(listing.amenities) ? listing.amenities : [],
     availabilityStatus: listing.availabilityStatus,
+    managedBy: isManagedBy(listing.managedBy) ? listing.managedBy : DEFAULT_MANAGED_BY,
     auditStatus: listing.auditStatus,
     riskScore: listing.riskScore,
     auditedAt: listing.auditedAt ? listing.auditedAt.toISOString() : null,
@@ -200,6 +207,8 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
       whatsappPhone: listing.whatsappPhone || agent.whatsappPhone || agent.phone,
       tiktokHandle: handle,
       tiktokProfileUrl: handle ? tiktokProfileUrl(handle) : null,
+      ratingAvg: Number(agent.ratingAvg) || 0,
+      reviewCount: Number(agent.reviewCount) || 0,
       verified: true,
     },
   };
@@ -213,6 +222,8 @@ const agentPublicColumns = {
   whatsappPhone: marketplaceAgents.whatsappPhone,
   verificationStatus: marketplaceAgents.verificationStatus,
   tiktokHandle: marketplaceAgents.tiktokHandle,
+  ratingAvg: marketplaceAgents.ratingAvg,
+  reviewCount: marketplaceAgents.reviewCount,
 };
 
 /** Alphanumeric-only comparison so `?agent=ambuanestrealty` matches "Ambua Nest Realty". */
@@ -235,6 +246,7 @@ function publicWhere(filters: Partial<ListingFilters>) {
     conditions.push(eq(propertyListings.availabilityStatus, "available"));
   }
   if (filters.unitType) conditions.push(eq(propertyListings.unitType, filters.unitType));
+  if (filters.managedBy) conditions.push(eq(propertyListings.managedBy, filters.managedBy));
   if (filters.areas && filters.areas.length) conditions.push(inArray(propertyListings.eldoretArea, filters.areas as string[]));
   if (filters.maxRentKes && filters.maxRentKes > 0) conditions.push(lte(propertyListings.monthlyRentKes, filters.maxRentKes));
   return and(...conditions);

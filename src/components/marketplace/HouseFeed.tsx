@@ -16,6 +16,7 @@ import { extractApproximateLandmark, formatListingLocation } from "@/lib/marketp
 import { normalizeAgentKey } from "@/lib/marketplace/filters";
 import type { PublicListing } from "@/lib/marketplace/server";
 import { PwaInstallButton } from "@/components/PwaInstallButton";
+import { HunterReviewsPanel, ManagedByBadge, StarRating } from "@/components/marketplace/trust-ui";
 
 interface FeedResponse {
   items: PublicListing[];
@@ -90,6 +91,7 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
   const [error, setError] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [inquiry, setInquiry] = useState<PublicListing | null>(null);
+  const [reviewsFor, setReviewsFor] = useState<PublicListing | null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -228,7 +230,7 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
       {/* Feed */}
       <div ref={containerRef} className="h-full snap-y snap-mandatory overflow-y-scroll overscroll-contain [scrollbar-width:none]">
         {items.map((listing) => (
-          <ListingCard key={listing.id} listing={listing} onInquire={() => setInquiry(listing)} />
+          <ListingCard key={listing.id} listing={listing} onInquire={() => setInquiry(listing)} onReviews={() => setReviewsFor(listing)} />
         ))}
 
         {!loading && !items.length ? (
@@ -320,6 +322,11 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
       ) : null}
 
       {inquiry ? <InquirySheet listing={inquiry} apiBase={apiBase} onClose={() => setInquiry(null)} /> : null}
+      {reviewsFor ? (
+        <Sheet title={`Hunter · ${reviewsFor.agent.name}`} onClose={() => setReviewsFor(null)}>
+          <HunterReviewsPanel scoutId={reviewsFor.agent.id} agentName={reviewsFor.agent.name} apiBase={apiBase} />
+        </Sheet>
+      ) : null}
       {requestOpen ? (
         <HouseRequestSheet apiBase={apiBase} defaults={{ unitType, area, maxRent }} onClose={() => setRequestOpen(false)} />
       ) : null}
@@ -351,7 +358,7 @@ function LightChip({ active, onClick, children }: { active: boolean; onClick: ()
   );
 }
 
-function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire: () => void }) {
+function ListingCard({ listing, onInquire, onReviews }: { listing: PublicListing; onInquire: () => void; onReviews: () => void }) {
   const available = listing.availabilityStatus === "available";
   const reserved = listing.availabilityStatus === "reserved";
   const agentPhone = listing.agent.phone.replace(/[^\d]/g, "");
@@ -419,6 +426,7 @@ function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire
         <span className="inline-flex items-center gap-1 rounded-full bg-black/50 px-2.5 py-1 text-[11px] font-semibold text-white/90 backdrop-blur">
           <Clock3 className="h-3 w-3" /> Last confirmed {relativeTime(listing.lastConfirmedAt)}
         </span>
+        <ManagedByBadge value={listing.managedBy} tone="dark" />
       </div>
 
       {/* Side actions */}
@@ -467,6 +475,9 @@ function ListingCard({ listing, onInquire }: { listing: PublicListing; onInquire
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 ring-1 ring-emerald-400/50">
             <BadgeCheck className="h-3.5 w-3.5" /> Verified Eldoret Agent
           </span>
+          <button type="button" onClick={onReviews} className="inline-flex items-center rounded-full bg-black/30 px-2 py-1 backdrop-blur" aria-label={`Hunter rating ${listing.agent.ratingAvg.toFixed(1)} from ${listing.agent.reviewCount} reviews. Open reviews`}>
+            <StarRating value={listing.agent.ratingAvg} count={listing.agent.reviewCount} tone="dark" />
+          </button>
           {listing.auditStatus === "clean" ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-1 text-[10px] font-bold text-sky-100 ring-1 ring-sky-300/40">
               <BadgeCheck className="h-3 w-3" /> Anti-Scam audited

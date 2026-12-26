@@ -712,6 +712,7 @@ export async function getWorkspacePayload(
         houseRules: plot.houseRules || "",
         announcements: plot.announcements || "",
         restrictedAgentIds: plot.restrictedAgentIds || "",
+        managedBy: plot.managedBy === "LANDLORD" ? "LANDLORD" : "AGENT",
         waterPaybillBusinessNo: plot.waterPaybillBusinessNo || "",
         waterPaybillAccountNo: plot.waterPaybillAccountNo || "",
         activeTenants: activeTenantsList.length,

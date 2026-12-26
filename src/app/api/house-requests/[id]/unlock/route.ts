@@ -19,6 +19,7 @@ import {
 } from "@/lib/marketplace/request-unlock";
 import { isPlatformOwnerActor, resolveMarketplaceActor } from "@/lib/marketplace/server";
 import { resolveActorContext } from "@/lib/rbac";
+import { clientCheckForPhone } from "@/lib/marketplace/trust-server";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -88,6 +89,16 @@ export async function POST(
   }
 
   const rawPhone = reqRow.requesterPhone || reqRow.clientPhone;
+  // Client blacklist: an ACTIVE flag hard-blocks scouts (admins may still act
+  // and see the warning). PENDING/DISPUTED flags add an amber banner only.
+  const clientCheck = await clientCheckForPhone(rawPhone);
+  const clientCheckPayload = { level: clientCheck.level, message: clientCheck.message };
+  if (clientCheck.blocking && !isAdmin) {
+    return Response.json(
+      { error: clientCheck.message, code: "CLIENT_BLACKLISTED", clientCheck: clientCheckPayload },
+      { status: 403, headers: NO_STORE }
+    );
+  }
   const targetArea = reqRow.area || reqRow.preferredAreas[0] || "";
   const targetBudget = reqRow.budgetMaxKes || reqRow.maxBudgetKes || 0;
   const scoutId = agent?.id ?? PRIMARY_AGENT_ID;
@@ -108,6 +119,7 @@ export async function POST(
         unlocked: true,
         method: "admin",
         requesterPhone: rawPhone,
+        clientCheck: clientCheckPayload,
       },
       { headers: NO_STORE }
     );
@@ -190,6 +202,7 @@ export async function POST(
         method: "matching_listing",
         listingCode: listing.listingCode,
         requesterPhone: rawPhone,
+        clientCheck: clientCheckPayload,
       },
       { headers: NO_STORE }
     );
@@ -302,6 +315,7 @@ export async function POST(
       activeClaimsCount: txResult.activeClaimsCount,
       maxActiveClaims: MAX_ACTIVE_CLAIMS_PER_REQUEST,
       requesterPhone: rawPhone,
+      clientCheck: clientCheckPayload,
     },
     { headers: NO_STORE }
   );

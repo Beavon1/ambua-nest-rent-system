@@ -20,6 +20,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { formatKESDecimal } from "@/lib/format";
+import { BlacklistBanner } from "@/components/marketplace/trust-ui";
 import { parseMpesaSms } from "@/lib/mpesa-parse";
 
 interface AlertRow {
@@ -170,6 +171,8 @@ export function Phase2OpsSection({
   const [scoutZone, setScoutZone] = useState("");
   const [scoutName, setScoutName] = useState("");
   const [scoutProspect, setScoutProspect] = useState("");
+  const [scoutClientPhone, setScoutClientPhone] = useState("");
+  const [scoutClientCheck, setScoutClientCheck] = useState<{ level: string; message: string } | null>(null);
   const [scoutBusy, setScoutBusy] = useState(false);
   const [scoutQuote, setScoutQuote] = useState<ScoutingQuote | null>(null);
 
@@ -390,11 +393,13 @@ export function Phase2OpsSection({
           zone: scoutZone,
           scoutName,
           prospectName: scoutProspect,
+          clientPhone: scoutClientPhone,
         }),
       });
       const data = (await response.json().catch(() => null)) as
-        | { quote?: ScoutingQuote; error?: string }
+        | { quote?: ScoutingQuote; error?: string; clientCheck?: { level: string; message: string } }
         | null;
+      if (data?.clientCheck) setScoutClientCheck(data.clientCheck);
       if (!response.ok || !data?.quote) {
         onToast("error", data?.error || "Could not compute the viewing fee.");
         return;
@@ -951,6 +956,19 @@ export function Phase2OpsSection({
               onChange={(event) => setScoutProspect(event.target.value)}
             />
           </div>
+          <div>
+            <p className={label}>Client phone</p>
+            <input
+              className={`${field} mt-1`}
+              value={scoutClientPhone}
+              placeholder="07XX XXX XXX"
+              inputMode="tel"
+              onChange={(event) => {
+                setScoutClientPhone(event.target.value);
+                setScoutClientCheck(null);
+              }}
+            />
+          </div>
           <label className="flex items-center gap-1.5 self-end text-[11px] font-semibold text-slate-600">
             <input
               type="checkbox"
@@ -968,6 +986,11 @@ export function Phase2OpsSection({
             {scoutBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Compute quote
           </button>
         </div>
+        {scoutClientCheck ? (
+          <div className="mt-2">
+            <BlacklistBanner level={scoutClientCheck.level} message={scoutClientCheck.message} />
+          </div>
+        ) : null}
         {scoutQuote && (
           <div className="mt-2 grid gap-1.5 sm:grid-cols-4">
             {[

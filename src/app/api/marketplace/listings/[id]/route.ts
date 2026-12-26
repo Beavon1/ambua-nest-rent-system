@@ -138,6 +138,7 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
           patch.availabilityStatus = data.availabilityStatus;
           patch.lastConfirmedAt = new Date();
         }
+        if (data.managedBy !== undefined) patch.managedBy = data.managedBy;
         if (data.amenities !== undefined) patch.amenities = data.amenities.map((item) => sanitizePlainLine(item, 40)).filter(Boolean);
 
         if (isScout && (data.videoUrl || data.thumbnailUrl || data.photoUrls?.length)) {

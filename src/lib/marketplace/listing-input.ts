@@ -1,6 +1,7 @@
 /** Shared listing payload validation for create + edit routes (server only). */
 import { z } from "zod";
 import { MAX_VIEWING_FEE_KES } from "./listing-copy";
+import { MANAGED_BY_VALUES } from "../property-management";
 import { getR2Config, headR2Object, isOurMediaUrl, keyFromPublicUrl, MAX_UPLOAD_BYTES } from "./r2";
 
 const httpsUrl = z.string().trim().url().max(600).refine((value) => value.startsWith("https://"), "Media links must be https");
@@ -33,6 +34,8 @@ export const listingInputSchema = z.object({
   photoUrls: z.array(httpsUrl).max(12).optional().default([]),
   amenities: z.array(z.string().trim().min(1).max(40)).max(20).optional().default([]),
   availabilityStatus: z.enum(["available", "reserved", "taken"]).optional().default("available"),
+  /** Who manages the property: `AGENT` (default) or `LANDLORD`. */
+  managedBy: z.enum(MANAGED_BY_VALUES).optional().default("AGENT"),
 });
 
 export type ListingInput = z.infer<typeof listingInputSchema>;
@@ -50,6 +53,8 @@ export const listingPatchSchema = listingInputSchema.partial().extend({
   photoUrls: listingInputSchema.shape.photoUrls.removeDefault().optional(),
   amenities: listingInputSchema.shape.amenities.removeDefault().optional(),
   availabilityStatus: listingInputSchema.shape.availabilityStatus.removeDefault().optional(),
+  /** Omitted means "keep the stored value"; without removeDefault() an edit would reset it to AGENT. */
+  managedBy: listingInputSchema.shape.managedBy.removeDefault().optional(),
 });
 
 /**

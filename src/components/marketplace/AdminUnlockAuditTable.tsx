@@ -113,7 +113,7 @@ export function AdminUnlockAuditTable({
                       {row.scoutName || row.scoutId}
                     </td>
                     <td className="py-2 pr-3">
-                      <Pill tone={row.method === "matching_listing" ? "emerald" : "amber"}>
+                      <Pill tone={row.method === "matching_listing" ? "good" : "warn"}>
                         {row.method}
                       </Pill>
                     </td>

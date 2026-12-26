@@ -232,7 +232,7 @@ export function ClientRequestsTab() {
                       <span className="font-mono text-xs font-semibold text-slate-500">
                         {req.requestCode || "REQ"}
                       </span>
-                      <Pill tone={req.isUnlocked ? "emerald" : "amber"}>
+                      <Pill tone={req.isUnlocked ? "good" : "warn"}>
                         {req.isUnlocked ? (
                           <span className="inline-flex items-center gap-1">
                             <Unlock className="h-3 w-3" /> Unlocked

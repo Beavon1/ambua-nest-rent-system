@@ -42,26 +42,26 @@ export type ScoutRegistrationParse =
 /** Normalize aliases used by the web form and API clients, then validate. */
 export function parseScoutRegistration(raw: unknown, now = new Date()): ScoutRegistrationParse {
   const parsed = scoutRegistrationSchema.safeParse(raw);
-  if (!parsed.success) return { success: false, error: parsed.error.issues[0]?.message ?? "Invalid scout registration" };
+  if (!parsed.success) return { success: false, error: parsed.error.issues[0]?.message || "Invalid registration details." };
   const data = parsed.data;
-  if (data.website) return { success: false, error: "Registration could not be completed.", code: "SPAM" };
+  if (data.website) return { success: false, error: "Registration could not be completed." };
   const callPhone = normalizeKenyanPhone(data.callPhone || data.phone || "");
-  if (!callPhone) return { success: false, error: "Enter a valid Kenyan call phone number (07XX XXX XXX).", code: "PHONE_INVALID" };
-  const whatsappPhone = normalizeKenyanPhone(data.whatsappPhone || data.whatsappNumber || data.callPhone || data.phone || "");
-  if (!whatsappPhone) return { success: false, error: "Enter a valid Kenyan WhatsApp number.", code: "WHATSAPP_INVALID" };
+  if (!callPhone) return { success: false, error: "Enter a valid Kenyan call phone number (07XX XXX XXX or 01XX XXX XXX)." };
+  const whatsappPhone = normalizeKenyanPhone(data.whatsappPhone || data.whatsappNumber || "");
+  if (!whatsappPhone) return { success: false, error: "Enter a valid Kenyan WhatsApp number (07XX XXX XXX or 01XX XXX XXX)." };
   const tiktokHandle = normalizeTikTokHandle(data.tiktokHandle);
-  if (!tiktokHandle) return { success: false, error: "Enter a valid TikTok handle (2–24 letters, numbers, dots or underscores).", code: "TIKTOK_HANDLE_INVALID" };
-  const accepted = data.termsAccepted === true || data.scoutTermsAccepted === true || Boolean(data.scoutTermsAcceptedAt);
-  if (!accepted) return { success: false, error: "You must accept the Scout Terms before registering.", code: "SCOUT_TERMS_REQUIRED" };
+  if (!tiktokHandle) return { success: false, error: "Enter a valid TikTok handle (2–24 letters, numbers, dots or underscores)." };
+  const accepted = data.termsAccepted === true || data.scoutTermsAccepted === true;
+  if (!accepted) return { success: false, error: "You must accept the Scout Terms to register." };
   let termsAcceptedAt = now;
   if (data.scoutTermsAcceptedAt) {
     const supplied = new Date(data.scoutTermsAcceptedAt);
-    if (!Number.isFinite(supplied.getTime()) || supplied.getTime() > now.getTime() + 5 * 60 * 1000) {
-      return { success: false, error: "The Scout Terms acceptance timestamp is invalid.", code: "SCOUT_TERMS_INVALID" };
+    if (!Number.isFinite(supplied.getTime()) || supplied.getTime() > now.getTime() + 5 * 60_000) {
+      return { success: false, error: "The Scout Terms acceptance timestamp is invalid." };
     }
     termsAcceptedAt = supplied;
   }
-  const rawEstates = data.operatingEstates?.length ? data.operatingEstates : data.estates ?? [];
+  const rawEstates = data.operatingEstates?.length ? data.operatingEstates : data.estates || [];
   const estates: string[] = [];
   const seen = new Set<string>();
   for (const value of rawEstates) {
@@ -72,15 +72,15 @@ export function parseScoutRegistration(raw: unknown, now = new Date()): ScoutReg
       estates.push(estate);
     }
   }
-  if (!estates.length) return { success: false, error: "Choose at least one operating estate.", code: "ESTATES_REQUIRED" };
+  if (!estates.length) return { success: false, error: "Choose at least one estate." };
   return {
     success: true,
     data: {
       fullName: sanitizePlainLine(data.fullName, 120),
       callPhone,
       whatsappPhone,
-      primaryCounty: sanitizePlainLine(data.primaryCounty || "Uasin Gishu", 80) || "Uasin Gishu",
-      primaryCity: sanitizePlainLine(data.city || data.primaryCity || "Eldoret", 80) || "Eldoret",
+      primaryCounty: sanitizePlainLine(data.primaryCounty || "Uasin Gishu", 80),
+      primaryCity: sanitizePlainLine(data.city || data.primaryCity || "Eldoret", 80),
       estates,
       tiktokHandle,
       termsAcceptedAt,

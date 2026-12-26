@@ -8,6 +8,7 @@ import { notFoundResponse } from "@/lib/rbac";
 import { writeAuditLog } from "@/lib/audit";
 import { sanitizePlainLine } from "@/lib/sanitize";
 import { requireMarketplaceAdmin } from "@/lib/marketplace/admin-guard";
+import { withStructuredErrors } from "@/lib/marketplace/admin-errors";
 import { PRIMARY_AGENT_ID } from "@/lib/marketplace/constants";
 import { normalizeTikTokHandle } from "@/lib/marketplace/tiktok";
 import { auditPatch, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
@@ -45,7 +46,7 @@ const schema = z.object({
  * may publish, review rows remain held unless trusted bypass suppresses them,
  * and hard blocks are always rejected.
  */
-export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) {
+export const PATCH = withStructuredErrors(async (request: NextRequest, context: { params: Promise<{ id: string }> }) => {
   return withDatabaseReady(async () => {
     const body = await request.json().catch(() => null);
     const { actor, denied } = await requireMarketplaceAdmin(request, body);
@@ -179,4 +180,4 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     });
     return Response.json({ agent: adminMarketplaceAgentDto(updated), listingsAffected });
   });
-}
+});

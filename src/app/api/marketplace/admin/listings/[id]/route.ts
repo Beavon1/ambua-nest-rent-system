@@ -8,6 +8,7 @@ import { notFoundResponse } from "@/lib/rbac";
 import { writeAuditLog } from "@/lib/audit";
 import { sanitizePlainLine } from "@/lib/sanitize";
 import { requireMarketplaceAdmin } from "@/lib/marketplace/admin-guard";
+import { withStructuredErrors } from "@/lib/marketplace/admin-errors";
 import { auditPatch, getListingPhoneHistory, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,7 @@ const schema = z.object({
 });
 
 /** PATCH /api/marketplace/admin/listings/[id] — moderation plus explicit audit re-checks. */
-export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) {
+export const PATCH = withStructuredErrors(async (request: NextRequest, context: { params: Promise<{ id: string }> }) => {
   return withDatabaseReady(async () => {
     const body = await request.json().catch(() => null);
     const { actor, denied } = await requireMarketplaceAdmin(request, body);
@@ -94,4 +95,4 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     });
     return Response.json({ listing: updated, audit, phoneHistory: await getListingPhoneHistory(id) });
   });
-}
+});

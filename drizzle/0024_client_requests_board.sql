@@ -22,7 +22,7 @@ WHERE "budget_max_kes" = 0 AND "max_budget_kes" > 0;
 
 UPDATE "house_requests"
 SET "area" = COALESCE("preferred_areas"[1], '')
-WHERE "area" = '' AND array_length("preferred_areas", 1) > 0;
+WHERE "area" = '' AND array_length("preferred_areas", 1) > 0 AND COALESCE("preferred_areas"[1], '') <> 'all';
 
 CREATE INDEX IF NOT EXISTS "idx_house_requests_status_area_unit"
   ON "house_requests" ("status", "area", "unit_type");

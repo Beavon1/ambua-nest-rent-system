@@ -48,6 +48,19 @@ export interface HouseAlertPreferences {
   alertUnitTags: HouseAlertUnitTag[];
 }
 
+/** Registration is optional: a provider or database error must never undo a house request. */
+export async function tryHouseAlertRegistration<T>(operation: () => Promise<T>, report: (code: string) => void = (code) => {
+  console.error("[house-alerts] Registration deferred:", code);
+}): Promise<T | null> {
+  try { return await operation(); }
+  catch (error) {
+    const value = error as { code?: unknown; cause?: { code?: unknown } } | null;
+    const code = value?.code ?? value?.cause?.code;
+    report(typeof code === "string" && /^[A-Z0-9]{2,8}$/.test(code) ? code : "registration_unavailable");
+    return null;
+  }
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }

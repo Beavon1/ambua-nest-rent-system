@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { withDatabaseReady } from "@/db/bootstrap";
+import { withHouseAlertDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
 import { houseRequests } from "@/db/schema";
 import { writeAuditLog } from "@/lib/audit";
@@ -20,7 +20,7 @@ import {
 } from "@/lib/marketplace/unit-categories";
 import { newId } from "@/lib/marketplace/server";
 import { containsSingleRoom, HOUSE_ALERT_MAX_AREAS, houseAlertInputFields, houseAlertOptInRequested, normalizeHouseAlertAreas, normalizeHouseAlertPreferences, normalizeHouseAlertTags } from "@/lib/marketplace/house-alerts";
-import { houseRequestIdempotencyKey, replayHouseAlertConsent, saveHouseAlertConsent } from "@/lib/marketplace/house-alert-server";
+import { houseRequestIdempotencyKey, replayHouseAlertConsentSafely, saveHouseAlertConsentSafely } from "@/lib/marketplace/house-alert-server";
 
 export const dynamic = "force-dynamic";
 
@@ -153,7 +153,7 @@ export async function POST(request: NextRequest) {
 
   const expiresAt = new Date(Date.now() + 30 * 86_400_000);
 
-  return withDatabaseReady(async () => {
+  return withHouseAlertDatabaseReady(async () => {
     if (idempotencyKey) {
       const [existing] = await db
         .select()
@@ -161,7 +161,7 @@ export async function POST(request: NextRequest) {
         .where(eq(houseRequests.idempotencyKey, idempotencyKey))
         .limit(1);
       if (existing) {
-        const consent = await replayHouseAlertConsent(existing);
+        const consent = await replayHouseAlertConsentSafely(existing);
         return publicJson(
           request,
           {
@@ -169,7 +169,7 @@ export async function POST(request: NextRequest) {
             id: existing.id,
             maskedPhone: maskPhoneForFeed(existing.requesterPhone || existing.clientPhone),
             idempotentReplay: true,
-            ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : {}),
+            ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : existing.alertOptIn ? { alertRegistrationPending: true } : {}),
             message: "Request received. A verified Ambua Nest Realty agent will contact you on WhatsApp.",
           },
           { status: 200, methods: METHODS }
@@ -178,9 +178,8 @@ export async function POST(request: NextRequest) {
     }
 
     const id = newId("hreq");
-    let consent: { token: string; manageUrl: string } | null = null;
     try {
-      consent = await db.transaction(async (tx) => {
+      await db.transaction(async (tx) => {
         await tx.insert(houseRequests).values({
           id, clientName: sanitizePlainLine(data.clientName, 120), clientPhone: phone, requesterPhone: phone,
           phoneHmac, unitType: storageUnitType, unitCategory, estate: areas[0] ?? "", area: areas[0] ?? "",
@@ -188,18 +187,22 @@ export async function POST(request: NextRequest) {
           notes: sanitizeMultilineText(data.notes, 1000), source: listingCode ? "availability_check" : "web",
           listingCode, status: "open", ...alerts.data,
         });
-        return alerts.data.alertOptIn ? saveHouseAlertConsent({ phone, requestId: id, channels: alerts.data.alertChannels }, tx) : null;
       });
     } catch (error) {
       if (idempotencyKey && ((error as { code?: string })?.code === "23505" || (error as { cause?: { code?: string } })?.cause?.code === "23505")) {
         const [existing] = await db.select().from(houseRequests).where(eq(houseRequests.idempotencyKey, idempotencyKey)).limit(1);
         if (existing) {
-          const replay = await replayHouseAlertConsent(existing);
-          return publicJson(request, { ok: true, id: existing.id, idempotentReplay: true, ...(replay ? { alertToken: replay.token, alertManageUrl: replay.manageUrl } : {}), message: "Request received. A verified Ambua Nest Realty agent will contact you on WhatsApp." }, { status: 200, methods: METHODS });
+          const replay = await replayHouseAlertConsentSafely(existing);
+          return publicJson(request, { ok: true, id: existing.id, idempotentReplay: true, ...(replay ? { alertToken: replay.token, alertManageUrl: replay.manageUrl } : existing.alertOptIn ? { alertRegistrationPending: true } : {}), message: "Request received. A verified Ambua Nest Realty agent will contact you on WhatsApp." }, { status: 200, methods: METHODS });
         }
       }
       throw error;
     }
+
+    // The request is already committed. A provider/key/consent failure must never roll it back.
+    const consent = alerts.data.alertOptIn
+      ? await saveHouseAlertConsentSafely({ phone, requestId: id, channels: alerts.data.alertChannels })
+      : null;
 
     // Append-only audit (masked phone + HMAC prefix only, never the raw number).
     try {
@@ -238,7 +241,7 @@ export async function POST(request: NextRequest) {
         unitCategory,
         budgetKes,
         expiresAt: expiresAt.toISOString(),
-        ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : {}),
+        ...(consent ? { alertToken: consent.token, alertManageUrl: consent.manageUrl } : alerts.data.alertOptIn ? { alertRegistrationPending: true } : {}),
         message: "Request received. A verified Ambua Nest Realty agent will contact you on WhatsApp.",
       },
       { status: 201, methods: METHODS }

@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
-import { withDatabaseReady } from "@/db/bootstrap";
+import { withHouseAlertDatabaseReady } from "@/db/bootstrap";
 import { preflight, publicJson } from "@/lib/marketplace/cors";
 import { checkRateLimit, clientIpFromRequest } from "@/lib/rate-limit";
 import { houseAlertVapidConfig } from "@/lib/marketplace/house-alert-delivery";
@@ -30,7 +30,7 @@ export async function GET(request: NextRequest) {
   const token = tokenOf(request);
   const vapid = houseAlertVapidConfig();
   if (!token) return publicJson(request, { webPushConfigured: vapid.configured, vapidPublicKey: vapid.publicKey }, { methods: METHODS });
-  return withDatabaseReady(async () => {
+  return withHouseAlertDatabaseReady(async () => {
     const preferences = await houseAlertPreferences(token);
     if (!preferences) return publicJson(request, { error: "Alert link is invalid or expired.", code: "ALERT_LINK_INVALID" }, { status: 404, methods: METHODS });
     return publicJson(request, { ...preferences, webPushConfigured: vapid.configured, vapidPublicKey: vapid.publicKey }, { methods: METHODS });
@@ -46,7 +46,7 @@ async function mutate(request: NextRequest, method: "status" | "push", provided?
   if (method === "status") {
     const parsed = statusSchema.safeParse(input);
     if (!parsed.success) return publicJson(request, { error: "Choose pause, unsubscribe or resume.", code: "ALERT_ACTION_INVALID" }, { status: 400, methods: METHODS });
-    return withDatabaseReady(async () => {
+    return withHouseAlertDatabaseReady(async () => {
       const status = parsed.data.action === "pause" ? "paused" : parsed.data.action === "unsubscribe" ? "unsubscribed" : parsed.data.action === "resume" ? "active" : parsed.data.action;
       if (!(HOUSE_ALERT_STATUSES as readonly string[]).includes(status)) return publicJson(request, { error: "Invalid alert status." }, { status: 400, methods: METHODS });
       const preferences = await setHouseAlertStatus(parsed.data.token, status as typeof HOUSE_ALERT_STATUSES[number]);
@@ -56,7 +56,7 @@ async function mutate(request: NextRequest, method: "status" | "push", provided?
   }
   const parsed = pushSchema.safeParse(input);
   if (!parsed.success) return publicJson(request, { error: "Invalid push subscription action." }, { status: 400, methods: METHODS });
-  return withDatabaseReady(async () => {
+  return withHouseAlertDatabaseReady(async () => {
     if (parsed.data.action === "unsubscribe_push") {
       const ok = await removeHouseAlertPush(parsed.data.token, parsed.data.endpoint);
       return publicJson(request, ok ? { ok: true } : { error: "Alert link or endpoint is invalid.", code: "ALERT_LINK_INVALID" }, { status: ok ? 200 : 404, methods: METHODS });

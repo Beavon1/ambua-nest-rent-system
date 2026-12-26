@@ -3833,7 +3833,7 @@ export const houseAlertTokens = pgTable("house_alert_tokens", {
 }, (table) => [index("idx_house_alert_tokens_client").on(table.clientKey, table.expiresAt)]);
 
 /** One endpoint belongs to one client; a shared browser can explicitly transfer ownership. */
-export const houseAlertPushSubscriptions = pgTable("house_alert_push_subscriptions", {
+export const houseAlertPushSubscriptions = pgTable("house_alert_subscriptions", {
   endpointHash: text("endpoint_hash").primaryKey(),
   clientKey: text("client_key").notNull().references(() => houseAlertClients.clientKey, { onDelete: "cascade" }),
   endpoint: text("endpoint").notNull(),
@@ -3842,10 +3842,13 @@ export const houseAlertPushSubscriptions = pgTable("house_alert_push_subscriptio
   disabledAt: timestamp("disabled_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-}, (table) => [index("idx_house_alert_push_client").on(table.clientKey, table.disabledAt)]);
+}, (table) => [index("idx_house_alert_subscriptions_client").on(table.clientKey, table.disabledAt)]);
+
+/** Canonical name; retain the old export for callers. */
+export const houseAlertSubscriptions = houseAlertPushSubscriptions;
 
 /** Durable publication outbox; triggers capture transitions even for direct SQL writes. */
-export const houseAlertListingEvents = pgTable("house_alert_listing_events", {
+export const houseAlertListingEvents = pgTable("house_alert_outbox", {
   id: text("id").primaryKey(),
   listingId: text("listing_id").notNull().references(() => propertyListings.id, { onDelete: "cascade" }),
   eventAt: timestamp("event_at", { withTimezone: true }).defaultNow().notNull(),
@@ -3854,9 +3857,12 @@ export const houseAlertListingEvents = pgTable("house_alert_listing_events", {
   attempts: integer("attempts").notNull().default(0),
   lastError: text("last_error").notNull().default(""),
 }, (table) => [
-  index("idx_house_alert_events_pending").on(table.processedAt, table.nextAttemptAt),
-  index("idx_house_alert_events_listing").on(table.listingId, table.eventAt),
+  index("idx_house_alert_outbox_pending").on(table.processedAt, table.nextAttemptAt),
+  index("idx_house_alert_outbox_listing").on(table.listingId, table.eventAt),
 ]);
+
+/** Canonical name; retain the old export for callers. */
+export const houseAlertOutbox = houseAlertListingEvents;
 
 /** One delivery per client/listing for its lifetime; retries reuse the same row/idempotency key. */
 export const houseAlertDeliveries = pgTable("house_alert_deliveries", {

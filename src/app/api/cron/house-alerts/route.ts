@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import type { NextRequest } from "next/server";
-import { withDatabaseReady } from "@/db/bootstrap";
+import { withHouseAlertDatabaseReady } from "@/db/bootstrap";
 import { runHouseAlertWorker } from "@/lib/marketplace/house-alert-worker";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +17,7 @@ function authorized(request: NextRequest): boolean {
 
 async function run(request: NextRequest) {
   if (!authorized(request)) return Response.json({ error: "Unauthorized." }, { status: 401, headers: NO_STORE });
-  return withDatabaseReady(async () => Response.json({ ok: true, ...await runHouseAlertWorker(25) }, { headers: NO_STORE }));
+  return withHouseAlertDatabaseReady(async () => Response.json({ ok: true, ...await runHouseAlertWorker(25) }, { headers: NO_STORE }));
 }
 
 export async function GET(request: NextRequest) { return run(request); }

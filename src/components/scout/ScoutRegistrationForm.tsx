@@ -1,21 +1,22 @@
 "use client";
 
 import React, { useState } from "react";
-import { useRouter } from "next/navigation";
 import { BadgeCheck, ShieldCheck } from "lucide-react";
 import { api, card, errorText, field, Field, primaryButton } from "@/components/ui-kit";
 import { ELDORET_AREAS } from "@/lib/marketplace/constants";
+import { ScoutVerificationForm } from "./ScoutVerificationForm";
 
 interface RegistrationResult {
-  accessCode: string;
   agent: { fullName: string; verificationStatus: string };
+  verificationRequired: boolean;
+  message?: string;
 }
 
 export function ScoutRegistrationForm() {
-  const router = useRouter();
   const [fullName, setFullName] = useState("");
   const [callPhone, setCallPhone] = useState("");
   const [whatsappPhone, setWhatsappPhone] = useState("");
+  const [password, setPassword] = useState("");
   const [primaryCounty, setPrimaryCounty] = useState("Uasin Gishu");
   const [primaryCity, setPrimaryCity] = useState("Eldoret");
   const [estates, setEstates] = useState<string[]>([]);
@@ -36,7 +37,9 @@ export function ScoutRegistrationForm() {
         body: JSON.stringify({
           fullName,
           callPhone,
-          whatsappPhone,
+          // One number is enough; an explicitly entered WhatsApp number wins.
+          whatsappPhone: whatsappPhone || callPhone,
+          password,
           primaryCounty,
           primaryCity,
           estates,
@@ -56,12 +59,15 @@ export function ScoutRegistrationForm() {
 
   if (result) {
     return (
-      <section className={`${card} space-y-4`} aria-live="polite">
-        <div className="flex items-center gap-2 text-emerald-800"><BadgeCheck className="h-6 w-6" /><h2 className="text-lg font-extrabold">Scout profile created</h2></div>
-        <p className="text-sm text-slate-600">Save this one-time sign-in code. It is not stored in plain text and will not be shown again.</p>
-        <code className="block select-all break-all rounded-xl bg-slate-900 p-4 text-center text-lg font-bold text-white">{result.accessCode}</code>
-        <p className="text-xs text-slate-500">{result.agent.fullName} · {result.agent.verificationStatus}. Ambua Nest Realty must verify your profile before ordinary listings can go live.</p>
-        <button type="button" className={primaryButton} onClick={() => router.push("/scout")}>Open Scout Portal</button>
+      <section className="space-y-4" aria-live="polite">
+        <div className={`${card} flex items-center gap-2 text-emerald-800`}>
+          <BadgeCheck className="h-6 w-6" />
+          <div>
+            <h2 className="text-lg font-extrabold">Scout profile created</h2>
+            <p className="mt-1 text-sm text-slate-600">{result.agent.fullName} · {result.agent.verificationStatus}. {result.message ?? "Check both SMS and WhatsApp for your code; it is never shown in this response."}</p>
+          </div>
+        </div>
+        <ScoutVerificationForm initialPhone={callPhone} />
       </section>
     );
   }
@@ -70,12 +76,13 @@ export function ScoutRegistrationForm() {
     <form onSubmit={submit} className={`${card} space-y-4`}>
       <div className="flex items-start gap-3">
         <ShieldCheck className="mt-0.5 h-6 w-6 shrink-0 text-forest" />
-        <div><h2 className="text-lg font-extrabold text-slate-900">Become an Ambua Nest Realty scout</h2><p className="mt-1 text-xs text-slate-500">Register your identity and TikTok page for an Anti-Scam Audit review.</p></div>
+        <div><h2 className="text-lg font-extrabold text-slate-900">Become an Ambua Nest Realty scout</h2><p className="mt-1 text-xs text-slate-500">Register your identity, choose a password and verify your phone by SMS and WhatsApp.</p></div>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Full name"><input className={field} required minLength={2} maxLength={120} value={fullName} onChange={(e) => setFullName(e.target.value)} autoComplete="name" /></Field>
         <Field label="Call phone"><input className={field} required inputMode="tel" placeholder="0712 345 678" value={callPhone} onChange={(e) => setCallPhone(e.target.value)} autoComplete="tel" /></Field>
-        <Field label="WhatsApp number"><input className={field} required inputMode="tel" placeholder="0712 345 678" value={whatsappPhone} onChange={(e) => setWhatsappPhone(e.target.value)} /></Field>
+        <Field label="Password"><input className={field} required type="password" minLength={8} maxLength={200} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" /></Field>
+        <Field label="WhatsApp number (optional)"><input className={field} inputMode="tel" placeholder="Defaults to call phone" value={whatsappPhone} onChange={(e) => setWhatsappPhone(e.target.value)} autoComplete="tel" /></Field>
         <Field label="TikTok handle"><input className={field} required maxLength={120} placeholder="@yourpage" value={tiktokHandle} onChange={(e) => setTiktokHandle(e.target.value)} /></Field>
         <Field label="Primary county"><input className={field} required maxLength={80} value={primaryCounty} onChange={(e) => setPrimaryCounty(e.target.value)} /></Field>
         <Field label="Primary city"><input className={field} required maxLength={80} value={primaryCity} onChange={(e) => setPrimaryCity(e.target.value)} /></Field>

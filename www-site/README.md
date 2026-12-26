@@ -4,9 +4,18 @@ The marketing site (`Beavon1/ambuanestrealty-site`) is a static GitHub Pages
 site, so the public video feed ships as plain HTML/JS that talks to the portal's
 CORS-locked public API (`https://portal.ambuanestrealty.co.ke/api/public/*`).
 
-Copy these files into the root of the `ambuanestrealty-site` repository:
+**Publication status:** the Scout Portal card in `index.html` is ready locally,
+but has not been pushed to the separate `ambuanestrealty-site` repository or
+made live by this branch. Publish that file to the site's `main` branch when
+the separate-site deployment is authorized; the diff only adds the card and its
+styles and retains the existing houses and Rent Management Portal sections.
+
+Copy these files into the root of the `ambuanestrealty-site` repository. `index.html`
+is the complete public landing bundle, including the existing houses and Rent
+Management Portal sections plus the emerald/white Scout Portal card:
 
 ```
+index.html               → /                      (public landing + Scout Portal actions)
 houses/index.html        → /houses              (the vertical video feed + filters + PWA install)
 manifest.webmanifest     → /manifest.webmanifest
 sw.js                    → /sw.js               (app-shell cache; API + videos stay network-only)
@@ -15,8 +24,8 @@ icons/*.png              → /icons/
 
 Then:
 
-1. Add `<link rel="manifest" href="/manifest.webmanifest">` to `index.html` and a
-   banner linking to `/houses` (e.g. "🎥 Watch houses in Eldoret"), and append
+1. The complete `index.html` already includes the manifest link and houses banner.
+   When updating an older landing page, retain those elements and append
    `https://www.ambuanestrealty.co.ke/houses` to `sitemap.xml`.
 2. GitHub Pages serves `houses/index.html` at both `/houses` and `/houses/`.
 3. Nothing else is required — CORS for `https://www.ambuanestrealty.co.ke` is

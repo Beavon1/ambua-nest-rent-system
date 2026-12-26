@@ -7,15 +7,17 @@ import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/ra
 import { writeAuditLog } from "@/lib/audit";
 import { canonicalArea } from "@/lib/marketplace/constants";
 import { isUniqueViolation, newId } from "@/lib/marketplace/server";
-import { parseScoutRegistration } from "@/lib/marketplace/scout-registration";
 import {
-  createScoutSession,
-  generateScoutAccessCode,
-  hashScoutAccessCode,
-  primaryAgencyForScout,
-  scoutAgentDto,
-} from "@/lib/marketplace/scout-server";
-import { withSessionCookie } from "@/lib/session";
+  parseScoutRegistration,
+  scoutPasswordSchema,
+} from "@/lib/marketplace/scout-registration";
+import {
+  hashScoutPassword,
+  issueScoutVerification,
+  publicScoutDelivery,
+  ScoutVerificationRateLimitError,
+} from "@/lib/marketplace/scout-auth";
+import { primaryAgencyForScout, scoutAgentDto } from "@/lib/marketplace/scout-server";
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +45,13 @@ export async function POST(request: NextRequest) {
       );
     }
     const data = parsed.data;
+    const password = scoutPasswordSchema.safeParse(data.password);
+    if (!password.success) {
+      return Response.json(
+        { error: password.error.issues[0]?.message ?? "Choose a valid password.", code: "PASSWORD_INVALID" },
+        { status: 422, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     const [existing] = await db.select({ id: marketplaceAgents.id }).from(marketplaceAgents).where(eq(marketplaceAgents.phone, data.callPhone)).limit(1);
     if (existing) {
       return Response.json(
@@ -53,7 +62,6 @@ export async function POST(request: NextRequest) {
 
     const agencyId = await primaryAgencyForScout();
     const id = newId("agent");
-    const accessCode = generateScoutAccessCode();
     const knownEstates = data.estates.map((estate) => canonicalArea(estate)).filter(Boolean);
     try {
       const [agent] = await db
@@ -80,10 +88,29 @@ export async function POST(request: NextRequest) {
           operatingEstates: data.estates,
           approvedListingsCount: 0,
           scoutTermsAcceptedAt: data.termsAcceptedAt,
-          scoutAccessCodeHash: hashScoutAccessCode(accessCode),
+          // The old access-code flow is no longer used for new accounts.
+          scoutAccessCodeHash: "",
+          passwordHash: hashScoutPassword(password.data),
+          phoneVerifiedAt: null,
+          registrationCodeHash: "",
+          registrationCodeExpiresAt: null,
+          registrationCodeConsumedAt: null,
           updatedAt: new Date(),
         })
         .returning();
+
+      // One code is generated here, hashed, and handed to both delivery
+      // channels. It is deliberately absent from the HTTP response.
+      const issued = await issueScoutVerification({
+        agent,
+        purpose: "registration",
+        idempotencyKey: `registration:${agent.id}`,
+      });
+      const [updatedAgent] = await db
+        .select()
+        .from(marketplaceAgents)
+        .where(eq(marketplaceAgents.id, agent.id))
+        .limit(1);
 
       await writeAuditLog({
         agencyId,
@@ -94,26 +121,31 @@ export async function POST(request: NextRequest) {
         action: "scout.registration",
         entityType: "marketplace_agent",
         entityId: agent.id,
-        summary: `Scout registered: ${agent.fullName} (${agent.verificationStatus})`,
+        summary: `Scout registered: ${agent.fullName} (${agent.verificationStatus}); phone verification required`,
         after: { county: agent.primaryCounty, city: agent.primaryCity, estates: agent.operatingEstates, tiktokHandle: agent.tiktokHandle },
         ip,
         userAgent: request.headers.get("user-agent") ?? "",
       });
 
-      const session = await createScoutSession(agent, { ip, userAgent: request.headers.get("user-agent") ?? "" });
-      const response = Response.json(
+      const delivery = publicScoutDelivery(issued.delivery);
+      const deliveryFailed = delivery.sms !== "sent" || delivery.whatsapp !== "sent";
+      return Response.json(
         {
           ok: true,
-          agent: scoutAgentDto(agent),
-          // Shown once so the scout can sign in from another device.
-          accessCode,
-          redirect: "/scout",
-          message: "Scout profile created. Ambua Nest Realty will verify it before listings go live.",
+          agent: scoutAgentDto(updatedAgent ?? agent),
+          verificationRequired: true,
+          delivery,
+          redirect: "/scout/verify",
+          message: deliveryFailed
+            ? "Your profile was created, but code delivery was not confirmed on both channels. Use Send a new code on the verification screen or contact Ambua Nest Realty support."
+            : "Check both SMS and WhatsApp for your one-time code, then enter it to verify your phone.",
         },
         { status: 201, headers: { "Cache-Control": "no-store" } }
       );
-      return withSessionCookie(response, session.token, session.session.expiresAt, session.refreshToken, session.refreshExpiresAt, session.session.role);
     } catch (error) {
+      if (error instanceof ScoutVerificationRateLimitError) {
+        return rateLimitResponse(error.retryAfterMs);
+      }
       if (isUniqueViolation(error)) {
         return Response.json({ error: "That phone number or scout identity is already registered.", code: "SCOUT_ALREADY_REGISTERED" }, { status: 409 });
       }

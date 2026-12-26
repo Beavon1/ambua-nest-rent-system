@@ -5,8 +5,16 @@ import { sanitizePlainLine } from "../sanitize";
 import { canonicalArea } from "./constants";
 import { normalizeTikTokHandle } from "./tiktok";
 
+/** Shared password policy for registration and phone-confirmed recovery. */
+export const scoutPasswordSchema = z
+  .string()
+  .min(8, "Use at least 8 characters for your password.")
+  .max(200, "Password must be 200 characters or fewer.");
+
 export const scoutRegistrationSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
+  /** Required by the register route; optional here for backwards-compatible profile validation. */
+  password: z.string().max(200).optional(),
   callPhone: z.string().trim().max(30).optional(),
   phone: z.string().trim().max(30).optional(),
   whatsappPhone: z.string().trim().max(30).optional(),
@@ -26,6 +34,8 @@ export const scoutRegistrationSchema = z.object({
 
 export interface ScoutRegistrationData {
   fullName: string;
+  /** Plaintext only for the immediate scrypt hash; never persisted or returned. */
+  password: string;
   callPhone: string;
   whatsappPhone: string;
   primaryCounty: string;
@@ -46,13 +56,16 @@ export function parseScoutRegistration(raw: unknown, now = new Date()): ScoutReg
   const data = parsed.data;
   if (data.website) return { success: false, error: "Registration could not be completed." };
   const callPhone = normalizeKenyanPhone(data.callPhone || data.phone || "");
-  if (!callPhone) return { success: false, error: "Enter a valid Kenyan call phone number (07XX XXX XXX or 01XX XXX XXX)." };
-  const whatsappPhone = normalizeKenyanPhone(data.whatsappPhone || data.whatsappNumber || "");
-  if (!whatsappPhone) return { success: false, error: "Enter a valid Kenyan WhatsApp number (07XX XXX XXX or 01XX XXX XXX)." };
+  if (!callPhone) return { success: false, error: "Enter a valid Kenyan call phone number (07XX XXX XXX or 01XX XXX XXX).", code: "PHONE_INVALID" };
+  // One number can be used for both channels. An explicitly supplied invalid
+  // WhatsApp number is still rejected rather than silently replaced.
+  const rawWhatsapp = data.whatsappPhone || data.whatsappNumber || callPhone;
+  const whatsappPhone = normalizeKenyanPhone(rawWhatsapp);
+  if (!whatsappPhone) return { success: false, error: "Enter a valid Kenyan WhatsApp number (07XX XXX XXX or 01XX XXX XXX).", code: "WHATSAPP_INVALID" };
   const tiktokHandle = normalizeTikTokHandle(data.tiktokHandle);
-  if (!tiktokHandle) return { success: false, error: "Enter a valid TikTok handle (2–24 letters, numbers, dots or underscores)." };
+  if (!tiktokHandle) return { success: false, error: "Enter a valid TikTok handle (2–24 letters, numbers, dots or underscores).", code: "TIKTOK_HANDLE_INVALID" };
   const accepted = data.termsAccepted === true || data.scoutTermsAccepted === true;
-  if (!accepted) return { success: false, error: "You must accept the Scout Terms to register." };
+  if (!accepted) return { success: false, error: "You must accept the Scout Terms to register.", code: "SCOUT_TERMS_REQUIRED" };
   let termsAcceptedAt = now;
   if (data.scoutTermsAcceptedAt) {
     const supplied = new Date(data.scoutTermsAcceptedAt);
@@ -77,6 +90,7 @@ export function parseScoutRegistration(raw: unknown, now = new Date()): ScoutReg
     success: true,
     data: {
       fullName: sanitizePlainLine(data.fullName, 120),
+      password: data.password ?? "",
       callPhone,
       whatsappPhone,
       primaryCounty: sanitizePlainLine(data.primaryCounty || "Uasin Gishu", 80),

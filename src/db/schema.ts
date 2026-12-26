@@ -3558,8 +3558,16 @@ export const marketplaceAgents = pgTable(
     approvedListingsCount: integer("approved_listings_count").notNull().default(0),
     /** Server-recorded acceptance of the scout terms during onboarding. */
     scoutTermsAcceptedAt: timestamp("scout_terms_accepted_at", { withTimezone: true }),
-    /** SHA-256 of the one-time scout sign-in code; plaintext is never stored. */
+    /** Legacy access-code hash. Retained for old rows; password login never uses it. */
     scoutAccessCodeHash: text("scout_access_code_hash").notNull().default(""),
+    /** scrypt password hash — empty for legacy agents until phone confirmation. */
+    passwordHash: text("password_hash").notNull().default(""),
+    /** Phone confirmation is independent from admin verification/trust. */
+    phoneVerifiedAt: timestamp("phone_verified_at", { withTimezone: true }),
+    /** SHA-256 of the current registration code; plaintext is never stored. */
+    registrationCodeHash: text("registration_code_hash").notNull().default(""),
+    registrationCodeExpiresAt: timestamp("registration_code_expires_at", { withTimezone: true }),
+    registrationCodeConsumedAt: timestamp("registration_code_consumed_at", { withTimezone: true }),
     verificationNote: text("verification_note").notNull().default(""),
     verifiedBy: text("verified_by").notNull().default(""),
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
@@ -3570,6 +3578,53 @@ export const marketplaceAgents = pgTable(
     uniqueIndex("uq_marketplace_agents_phone").on(table.phone),
     uniqueIndex("uq_marketplace_agents_identity").on(table.agencyId, table.userId),
     index("idx_marketplace_agents_status").on(table.verificationStatus),
+  ]
+);
+
+/**
+ * One-time Scout phone/password-recovery codes and their two delivery channels.
+ *
+ * Only a SHA-256 code hash is stored. The plaintext code is used solely for the
+ * immediate SMS/WhatsApp hand-off and is never returned by an API or written to
+ * a delivery log. A row is claimed per channel before sending, making retries
+ * idempotent even when a request is repeated.
+ */
+export const registrationVerifications = pgTable(
+  "registration_verifications",
+  {
+    id: text("id").primaryKey(),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+    /** Canonical call number used for SMS. */
+    phone: text("phone").notNull(),
+    /** Canonical WhatsApp number; falls back to phone when blank. */
+    whatsappPhone: text("whatsapp_phone").notNull().default(""),
+    /** registration | password_reset | set_password */
+    purpose: text("purpose").notNull().default("registration"),
+    codeHash: text("code_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    /** Stable key for replay-safe issuance; unique across all purposes. */
+    idempotencyKey: text("idempotency_key").notNull(),
+    /** pending | sending | sent | failed. Failed rows are not auto-retried. */
+    smsStatus: text("sms_status").notNull().default("pending"),
+    whatsappStatus: text("whatsapp_status").notNull().default("pending"),
+    smsProviderId: text("sms_provider_id").notNull().default(""),
+    whatsappProviderId: text("whatsapp_provider_id").notNull().default(""),
+    smsSentAt: timestamp("sms_sent_at", { withTimezone: true }),
+    whatsappSentAt: timestamp("whatsapp_sent_at", { withTimezone: true }),
+    smsError: text("sms_error").notNull().default(""),
+    whatsappError: text("whatsapp_error").notNull().default(""),
+    smsAttempts: integer("sms_attempts").notNull().default(0),
+    whatsappAttempts: integer("whatsapp_attempts").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_registration_verifications_idempotency").on(table.idempotencyKey),
+    index("idx_registration_verifications_agent_purpose").on(table.agentId, table.purpose, table.createdAt),
+    index("idx_registration_verifications_phone_purpose").on(table.phone, table.purpose, table.createdAt),
   ]
 );
 
@@ -3730,6 +3785,7 @@ export const whatsappInboundLog = pgTable(
 );
 
 export type MarketplaceAgentRow = typeof marketplaceAgents.$inferSelect;
+export type RegistrationVerificationRow = typeof registrationVerifications.$inferSelect;
 export type PropertyListingRow = typeof propertyListings.$inferSelect;
 export type ListingPhoneHistoryRow = typeof listingPhoneHistory.$inferSelect;
 export type MarketplaceAuditSettingsRow = typeof marketplaceAuditSettings.$inferSelect;

@@ -220,22 +220,21 @@ function ProfilePanel({ agent, onSaved }: { agent: ScoutAgent; onSaved: (agent: 
   const [tiktokHandle, setTiktokHandle] = useState(agent.tiktokHandle ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [accessCode, setAccessCode] = useState("");
+  const [verificationNotice, setVerificationNotice] = useState("");
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    setBusy(true); setError(""); setAccessCode("");
+    setBusy(true); setError("");
     try {
-      const result = await api<{ agent: ScoutAgent }>("/api/scout/profile", { method: "PATCH", body: JSON.stringify({ fullName, callPhone, whatsappPhone, primaryCounty, primaryCity, operatingEstates: estates, tiktokHandle }) });
+      const result = await api<{ agent: ScoutAgent; phoneVerificationRequired?: boolean; message?: string }>("/api/scout/profile", { method: "PATCH", body: JSON.stringify({ fullName, callPhone, whatsappPhone, primaryCounty, primaryCity, operatingEstates: estates, tiktokHandle }) });
       await onSaved(result.agent);
+      if (result.phoneVerificationRequired) {
+        setVerificationNotice(result.message ?? "Check SMS and WhatsApp for the new one-time phone verification code.");
+      } else {
+        setVerificationNotice("");
+      }
     } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   };
-  const rotate = async () => {
-    setBusy(true); setError("");
-    try { const result = await api<{ accessCode: string }>("/api/scout/profile", { method: "PATCH", body: JSON.stringify({ action: "rotate_access_code" }) }); setAccessCode(result.accessCode); }
-    catch (err) { setError(errorText(err)); } finally { setBusy(false); }
-  };
-
   return (
     <form onSubmit={submit} className={`${card} space-y-4`}>
       <div><h2 className="text-base font-extrabold text-slate-900">Profile &amp; TikTok Handle</h2><p className="mt-1 text-xs text-slate-500">Only you can edit this profile. Changing your identity or TikTok handle requires re-verification.</p></div>
@@ -248,9 +247,10 @@ function ProfilePanel({ agent, onSaved }: { agent: ScoutAgent; onSaved: (agent: 
         <Field label="Primary city"><input className={field} required value={primaryCity} onChange={(e) => setPrimaryCity(e.target.value)} /></Field>
       </div>
       <div><p className="mb-2 text-xs font-semibold text-slate-600">Operating estates</p><div className="flex flex-wrap gap-2">{ELDORET_AREAS.map((area) => { const active = estates.includes(area); return <button key={area} type="button" aria-pressed={active} onClick={() => setEstates((prev) => active ? prev.filter((item) => item !== area) : [...prev, area])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${active ? "border-forest bg-forest text-white" : "border-hairline-strong bg-white text-slate-700"}`}>{area}</button>; })}</div></div>
+      {verificationNotice ? <p role="status" className="rounded-xl bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">{verificationNotice}</p> : null}
       {error ? <p role="alert" className="text-sm font-semibold text-rose-700">{error}</p> : null}
-      {accessCode ? <div className="rounded-xl bg-slate-900 p-3 text-white"><p className="text-xs">New one-time sign-in code — save it now:</p><code className="mt-1 block select-all break-all font-bold">{accessCode}</code></div> : null}
-      <div className="flex flex-wrap gap-2"><button type="submit" disabled={busy || !estates.length} className={primaryButton}>{busy ? "Saving…" : "Save profile"}</button><button type="button" disabled={busy} onClick={() => void rotate()} className={quietButton}>Generate new sign-in code</button></div>
+      <div className="flex flex-wrap items-center gap-2"><button type="submit" disabled={busy || !estates.length} className={primaryButton}>{busy ? "Saving…" : "Save profile"}</button><a href="/scout/forgot-password" className={quietButton}>Reset password by SMS + WhatsApp</a></div>
+      {!agent.phoneVerifiedAt ? <p className="text-xs font-semibold text-amber-700">Confirm your phone with a one-time code before signing in again.</p> : null}
     </form>
   );
 }

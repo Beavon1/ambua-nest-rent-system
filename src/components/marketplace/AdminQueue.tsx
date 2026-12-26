@@ -7,14 +7,15 @@
  * agent, and sees house requests plus the WhatsApp auto-matcher log.
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { BadgeCheck, Ban, CheckCircle2, MessageSquareText, RotateCcw } from "lucide-react";
+import { BadgeCheck, Ban, CheckCircle2, KeyRound, MessageSquareText, RotateCcw } from "lucide-react";
 import { api, card, errorText, Pill, primaryButton, quietButton } from "@/components/ui-kit";
 import { UNIT_TYPE_LABELS, type UnitType } from "@/lib/marketplace/constants";
-import type { HouseRequestRow, ListingPhoneHistoryRow, MarketplaceAgentRow, PropertyListingRow, WhatsappInboundLogRow } from "@/db/schema";
+import type { HouseRequestRow, ListingPhoneHistoryRow, PropertyListingRow, WhatsappInboundLogRow } from "@/db/schema";
+import type { AdminMarketplaceAgentDto } from "@/lib/marketplace/dto";
 import { AvailabilityPill, ModerationPill, StatusPill } from "./AgentWorkspace";
 
 interface AgentsResponse {
-  agents: Array<{ agent: Omit<MarketplaceAgentRow, "scoutAccessCodeHash">; workspaceName: string | null; listingCount: number; liveCount: number }>;
+  agents: Array<{ agent: AdminMarketplaceAgentDto; workspaceName: string | null; listingCount: number; liveCount: number }>;
   counts: { pending: number; verified: number; suspended: number };
   listingCounts: { pending: number; live: number };
 }
@@ -61,9 +62,10 @@ export function AdminQueue() {
     void refresh();
   }, [refresh]);
 
-  const agentAction = async (id: string, action: "verify" | "suspend" | "reset_pending" | "grant_trusted_bypass" | "revoke_trusted_bypass") => {
+  const agentAction = async (id: string, action: "verify" | "suspend" | "reset_pending" | "grant_trusted_bypass" | "revoke_trusted_bypass" | "reset_password") => {
     const note = action === "suspend" ? prompt("Reason for suspension (shown to the agent):") ?? "" : "";
     if (action === "suspend" && note === null) return;
+    if (action === "reset_password" && !window.confirm("Send a one-time password reset code to this agent's SMS and WhatsApp?")) return;
     setBusy(id);
     try {
       await api(`/api/marketplace/admin/agents/${id}`, { method: "PATCH", body: JSON.stringify({ action, note }) });
@@ -145,6 +147,7 @@ export function AdminQueue() {
                 <p className="text-[11px] text-slate-500">Estates: {(agent.operatingEstates?.length ? agent.operatingEstates : agent.eldoretAreas).join(", ") || "—"} · {agent.primaryCounty}/{agent.primaryCity} · {listingCount} listing(s), {liveCount} live · registered {fmt(agent.createdAt)}</p>
                 {agent.accountType === "scout_only" ? <p className="text-[11px] text-slate-500">TikTok: {agent.tiktokHandle ? `@${agent.tiktokHandle}` : "—"} · Allowed secondary pages: {agent.allowedSecondaryHandles.join(", ") || "—"}</p> : null}
                 {agent.verifiedAt ? <p className="text-[11px] text-slate-500">Verified by {agent.verifiedBy} on {fmt(agent.verifiedAt)}</p> : null}
+                {agent.phoneVerifiedAt ? <p className="text-[11px] text-emerald-700">Phone confirmed {fmt(agent.phoneVerifiedAt)}</p> : <p className="text-[11px] text-amber-700">Phone not confirmed yet</p>}
                 {agent.verificationNote ? <p className="text-[11px] italic text-amber-800">{agent.verificationNote}</p> : null}
               </div>
               <div className="flex shrink-0 flex-wrap gap-2">
@@ -153,6 +156,9 @@ export function AdminQueue() {
                 ) : null}
                 {agent.accountType === "scout_only" && agent.verificationStatus === "verified" ? (
                   <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, agent.trustedBypass ? "revoke_trusted_bypass" : "grant_trusted_bypass")} className={agent.trustedBypass ? quietButton : primaryButton}><BadgeCheck className="h-4 w-4" /> {agent.trustedBypass ? "Revoke Bypass" : "Trusted Bypass"}</button>
+                ) : null}
+                {agent.accountType === "scout_only" ? (
+                  <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, "reset_password")} className={quietButton}><KeyRound className="h-4 w-4" /> Reset Password Link / Code</button>
                 ) : null}
                 {agent.verificationStatus !== "suspended" && agent.id !== "ambua-nest-primary-agent" ? (
                   <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, "suspend")} className={`${quietButton} text-rose-700`}><Ban className="h-4 w-4" /> Suspend</button>

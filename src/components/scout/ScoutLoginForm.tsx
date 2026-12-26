@@ -6,7 +6,7 @@ import { api, card, errorText, field, Field, primaryButton } from "@/components/
 
 export function ScoutLoginForm() {
   const [phone, setPhone] = useState("");
-  const [accessCode, setAccessCode] = useState("");
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -15,7 +15,7 @@ export function ScoutLoginForm() {
     setBusy(true);
     setError("");
     try {
-      await api("/api/scout/login", { method: "POST", body: JSON.stringify({ phone, accessCode }) });
+      await api("/api/scout/login", { method: "POST", body: JSON.stringify({ phone, password }) });
       // Keep any "Share from TikTok" params (?shared=1&url=…&text=…) so the
       // portal can still open the pre-filled listing form after sign-in.
       window.location.href = `/scout${window.location.search}`;
@@ -25,14 +25,32 @@ export function ScoutLoginForm() {
     }
   };
 
+  const phoneQuery = phone ? `?phone=${encodeURIComponent(phone)}` : "";
+  const needsVerification = /confirm your phone|verification code/i.test(error);
+  const needsPasswordSetup = /verified account|does not have a password/i.test(error);
+
   return (
     <form onSubmit={submit} className={`${card} w-full max-w-md space-y-4`}>
-      <div><p className="text-[11px] font-bold uppercase tracking-[0.18em] text-forest">Ambua Nest Realty</p><h1 className="mt-1 text-xl font-extrabold text-slate-900">Scout sign in</h1><p className="mt-1 text-xs text-slate-500">Use your registered phone and the one-time code from registration.</p></div>
-      <Field label="Call phone"><input className={field} required inputMode="tel" placeholder="0712 345 678" value={phone} onChange={(e) => setPhone(e.target.value)} autoComplete="tel" /></Field>
-      <Field label="Scout access code"><input className={field} required minLength={8} maxLength={80} value={accessCode} onChange={(e) => setAccessCode(e.target.value)} autoComplete="off" /></Field>
+      <div>
+        <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-forest">Ambua Nest Realty</p>
+        <h1 className="mt-1 text-xl font-extrabold text-slate-900">Scout sign in</h1>
+        <p className="mt-1 text-xs text-slate-500">Use your registered call phone and password. The registration code is only for first-time phone verification.</p>
+      </div>
+      <Field label="Call phone">
+        <input className={field} required inputMode="tel" placeholder="0712 345 678" value={phone} onChange={(e) => setPhone(e.target.value)} autoComplete="tel" />
+      </Field>
+      <Field label="Password">
+        <input className={field} required type="password" maxLength={200} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+      </Field>
       {error ? <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-700">{error}</p> : null}
       <button type="submit" disabled={busy} className={primaryButton}>{busy ? "Signing in…" : "Sign in to Scout Portal"}</button>
-      <p className="text-xs text-slate-500">New scout? <Link href="/scout/register" className="font-bold text-forest underline">Register here</Link>.</p>
+      <div className="flex flex-wrap gap-x-3 gap-y-2 text-xs">
+        <Link href={`/scout/forgot-password${phoneQuery}`} className="font-bold text-forest underline">Forgot password?</Link>
+        <Link href={`/scout/set-password${phoneQuery}`} className="font-bold text-forest underline">Set password for verified account</Link>
+        {needsVerification ? <Link href={`/scout/verify${phoneQuery}`} className="font-bold text-forest underline">Enter registration code</Link> : null}
+      </div>
+      {needsPasswordSetup ? <p className="rounded-lg bg-amber-50 p-3 text-xs font-semibold text-amber-800">Your verified status and Trusted bypass will stay unchanged when you set a password.</p> : null}
+      <p className="text-xs text-slate-500">New scout? <Link href="/scout/register" className="font-bold text-forest underline">Register as Scout</Link>.</p>
     </form>
   );
 }

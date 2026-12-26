@@ -126,6 +126,18 @@ const AREA_ALIASES: Record<string, EldoretArea> = {
   towncbd: "Town/CBD",
   eldoretcbd: "Town/CBD",
   eldorettown: "Town/CBD",
+  // Common client/agent spellings that must never be stored as free text.
+  capsoya: "Kapsoya",
+  kapsoyaeldoret: "Kapsoya",
+  kapsoiya: "Kapsoya",
+  dupawa: "Ndupawa",
+  ndupawa: "Ndupawa",
+  ndupawaeldoret: "Ndupawa",
+  marura: "Marura",
+  televeiw: "Teleview",
+  televieweldoret: "Teleview",
+  racecource: "Racecourse",
+  racecouse: "Racecourse",
   westindies: "West Indies",
   westindie: "West Indies",
   elgonview: "Elgon View",
@@ -165,6 +177,104 @@ export function canonicalArea(raw: string | null | undefined): EldoretArea | "" 
 
 export function normalizeAreaKey(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Area-selection contract shared by the request form, the Scout filter and the
+ * alert matcher.
+ *
+ * A client's `selectedAreas` is either an explicit list of canonical labels
+ * (`["Kapsoya", "Marura", "Ndupawa", "Teleview"]`) or the single sentinel
+ * `["all"]` meaning "All Eldoret Areas". The two are mutually exclusive: the
+ * chips auto-clear "All Areas" as soon as a specific area is picked, and the
+ * "All Areas" chip clears every individual pick.
+ */
+export const ALL_AREAS_SELECTION = "all";
+/** What the UI shows for the `["all"]` selection. */
+export const ALL_AREAS_LABEL = "All Eldoret Areas";
+
+const ALL_AREA_KEYS = new Set([
+  "all", "allareas", "allarea", "alleldoretareas", "allestates", "allcorridors",
+  "anyarea", "anyareas", "anywhere", "any",
+]);
+
+/** True for the `["all"]` sentinel in any spelling (`all`, `All Areas`, `Anywhere`…). */
+export function isAllAreasSelection(value: unknown): boolean {
+  return typeof value === "string" && ALL_AREA_KEYS.has(normalizeAreaKey(value));
+}
+
+export interface SelectedAreasParse {
+  /** `true` when the sentinel was present — every Eldoret area matches. */
+  all: boolean;
+  /** Canonical labels, de-duplicated and in input order. */
+  areas: EldoretArea[];
+  /** Values that are neither the sentinel nor a known area. */
+  invalid: string[];
+}
+
+/**
+ * Parses any `selectedAreas`-shaped input (array entries may also be a single
+ * comma-separated string) into the sentinel flag plus canonical labels.
+ * Spelling aliases are normalized, so `Capsoya` -> `Kapsoya` and
+ * `Dupawa` -> `Ndupawa`.
+ */
+export function parseSelectedAreas(values: readonly unknown[]): SelectedAreasParse {
+  const areas = new Set<EldoretArea>();
+  const invalid: string[] = [];
+  let all = false;
+  for (const value of values) {
+    if (typeof value !== "string") {
+      if (value !== null && value !== undefined) invalid.push("invalid area");
+      continue;
+    }
+    for (const part of value.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      if (isAllAreasSelection(trimmed)) { all = true; continue; }
+      const area = canonicalArea(trimmed);
+      if (area) areas.add(area);
+      else invalid.push(trimmed);
+    }
+  }
+  return { all, areas: [...areas], invalid };
+}
+
+/** True when `area` is covered by an explicit list or by the `["all"]` sentinel. */
+export function selectedAreasInclude(selection: readonly unknown[], area: string | null | undefined): boolean {
+  const canonical = canonicalArea(area ?? "");
+  if (!canonical) return false;
+  const parsed = parseSelectedAreas(selection);
+  return parsed.all || parsed.areas.includes(canonical);
+}
+
+/** Exactly what gets stored on the request record: `["all"]` or canonical labels. */
+export function storedSelectedAreas(selection: readonly unknown[]): string[] {
+  const parsed = parseSelectedAreas(selection);
+  return parsed.all ? [ALL_AREAS_SELECTION] : parsed.areas;
+}
+
+/** Compact pill labels for a request card; `["all"]` collapses to one badge. */
+export function selectedAreaLabels(selection: readonly unknown[]): string[] {
+  const parsed = parseSelectedAreas(selection);
+  if (parsed.all) return [ALL_AREAS_LABEL];
+  return parsed.areas;
+}
+
+/**
+ * Additive chip toggle. Tapping an active chip removes it; picking a specific
+ * area drops the `all` sentinel; tapping `all` clears every individual pick.
+ */
+export function toggleAreaSelection(current: readonly string[], area: string): string[] {
+  if (isAllAreasSelection(area)) {
+    return parseSelectedAreas(current).all ? [] : [ALL_AREAS_SELECTION];
+  }
+  const picked = storedSelectedAreas(current).filter((value) => !isAllAreasSelection(value));
+  return picked.includes(area) ? picked.filter((value) => value !== area) : [...picked, area];
+}
+
+/** `true` when the chip group is showing "All Areas" as active. */
+export function isAllAreasActive(current: readonly string[]): boolean {
+  return parseSelectedAreas(current).all;
 }
 
 /** `ANR-ELD-001`, `ANR-ELD-042`, `ANR-ELD-1234` (never shorter than 3 digits). */

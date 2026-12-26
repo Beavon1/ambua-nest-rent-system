@@ -12,9 +12,13 @@ import {
   quietButton,
 } from "@/components/ui-kit";
 import {
-  ELDORET_AREAS,
+  ALL_AREAS_LABEL,
+  ALL_AREAS_SELECTION,
   HOUSE_REQUEST_AREA_OPTIONS,
   formatKesShort,
+  isAllAreasActive,
+  selectedAreaLabels,
+  toggleAreaSelection,
   UNIT_TYPE_LABELS,
   type UnitType,
 } from "@/lib/marketplace/constants";
@@ -32,6 +36,9 @@ export interface ClientRequestItem {
   statusUpper?: string;
   clientCheck?: { level: "clear" | "warning" | "blocked"; blocking: boolean; message: string };
   area: string;
+  /** `["all"]` for All Eldoret Areas, else canonical labels. */
+  selectedAreas?: string[];
+  selectedAreaLabels?: string[];
   preferredAreas: string[];
   budgetMaxKes: number;
   notes: string;
@@ -59,7 +66,9 @@ async function fetchOpenRequests(
   unitTypeFilter: string
 ): Promise<ClientRequestItem[]> {
   const params = new URLSearchParams({ status: "open" });
-  if (areaFilters.length && areaFilters.length < ELDORET_AREAS.length) areaFilters.forEach((area) => params.append("area", area));
+  // An empty filter (or the `all` sentinel) means "every area" — send no
+  // area params so the API returns the whole open board.
+  areaFilters.filter((area) => area && !isAllAreasActive([area])).forEach((area) => params.append("area", area));
   if (unitTypeFilter) params.set("unitType", unitTypeFilter);
   const res = await api<ListResponse>(`/api/house-requests?${params.toString()}`);
   return res.requests ?? [];
@@ -218,6 +227,12 @@ export function ClientRequestsTab() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800"
+              aria-label="Live open requests"
+            >
+              {loading ? "Loading…" : `${requests.length} live`}
+            </span>
             <select
               value={unitTypeFilter}
               onChange={(e) => setUnitTypeFilter(e.target.value)}
@@ -236,9 +251,25 @@ export function ClientRequestsTab() {
         <fieldset className="mt-3">
           <legend className="mb-1 text-xs font-bold text-slate-600">Filter by Eldoret area (choose one or more)</legend>
           <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto" role="group" aria-label="Filter by Eldoret area">
-            <button type="button" aria-label="All Eldoret Areas" aria-pressed={!areaFilters.length || areaFilters.length === ELDORET_AREAS.length} onClick={() => setAreaFilters((current) => current.length === ELDORET_AREAS.length ? [] : [...ELDORET_AREAS])} className={`rounded-full border px-2.5 py-1 text-xs font-bold ${!areaFilters.length || areaFilters.length === ELDORET_AREAS.length ? "border-forest bg-forest text-white" : "border-slate-300 bg-white text-slate-700"}`}>All Areas</button>
+            <button
+              type="button"
+              aria-label={ALL_AREAS_LABEL}
+              aria-pressed={!areaFilters.length || isAllAreasActive(areaFilters)}
+              onClick={() => setAreaFilters([])}
+              className={`rounded-full border px-2.5 py-1 text-xs font-bold ${!areaFilters.length || isAllAreasActive(areaFilters) ? "border-forest bg-forest text-white" : "border-slate-300 bg-white text-slate-700"}`}
+            >
+              All Areas
+            </button>
             {HOUSE_REQUEST_AREA_OPTIONS.map((area) => (
-              <button type="button" key={area} aria-pressed={areaFilters.includes(area)} onClick={() => setAreaFilters((current) => current.includes(area) ? current.filter((value) => value !== area) : [...current, area])} className={`rounded-full border px-2.5 py-1 text-xs font-bold ${areaFilters.includes(area) ? "border-forest bg-forest text-white" : "border-slate-300 bg-white text-slate-700"}`}>{area}</button>
+              <button
+                type="button"
+                key={area}
+                aria-pressed={!isAllAreasActive(areaFilters) && areaFilters.includes(area)}
+                onClick={() => setAreaFilters((current) => toggleAreaSelection(current, area))}
+                className={`rounded-full border px-2.5 py-1 text-xs font-bold ${!isAllAreasActive(areaFilters) && areaFilters.includes(area) ? "border-forest bg-forest text-white" : "border-slate-300 bg-white text-slate-700"}`}
+              >
+                {area}
+              </button>
             ))}
           </div>
         </fieldset>
@@ -295,7 +326,7 @@ export function ClientRequestsTab() {
               req.activeClaimsCount >= req.maxActiveClaims && !req.hasActiveClaim;
             const waUrl = phone
               ? `https://wa.me/${phone.replace(/^\+/, "")}?text=${encodeURIComponent(
-                  `Hello ${req.clientName || "there"}, I saw your ${label} request (${req.requestCode}) in ${req.area} on Ambua Nest Realty.`
+                  `Hello ${req.clientName || "there"}, I saw your ${label} request (${req.requestCode}) in ${req.area || "Eldoret"} on Ambua Nest Realty.`
                 )}`
               : "";
 
@@ -331,11 +362,27 @@ export function ClientRequestsTab() {
                     <p className="text-xs font-medium text-emerald-700">
                       Budget up to {formatKesShort(req.budgetMaxKes)}/mo
                     </p>
-                    <div className="mt-1 flex flex-wrap gap-1" aria-label="Preferred areas">
-                      {[...new Set(req.preferredAreas?.length ? req.preferredAreas : [req.area || req.estate || ""])].filter(Boolean).map((area) => (
-                        <span key={area} className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">{area}</span>
-                      ))}
-                    </div>
+                    {(() => {
+                      // One badge for `["all"]`, otherwise one compact pill per
+                      // area so multi-corridor demand reads at a glance.
+                      const selection = req.selectedAreas ?? req.preferredAreas ?? [];
+                      const labels = req.selectedAreaLabels?.length
+                        ? req.selectedAreaLabels
+                        : selectedAreaLabels(selection.length ? selection : [req.area || req.estate || ""]);
+                      const isAll = labels.length === 1 && labels[0] === ALL_AREAS_LABEL;
+                      return (
+                        <div className="mt-1 flex flex-wrap gap-1" aria-label="Selected areas">
+                          {labels.map((label) => (
+                            <span
+                              key={label}
+                              className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${isAll ? "border-slate-800 bg-slate-900 text-white" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}
+                            >
+                              {label}
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {req.notes ? (

@@ -10,7 +10,11 @@ import {
   publicHouseAlertListing, shouldQueueHouseAlerts, type HouseAlertListing, type HouseAlertRequest,
 } from "../src/lib/marketplace/house-alerts";
 import { normalizeHouseRequestInput, parseHouseRequestAreaFilter } from "../src/lib/marketplace/house-requests";
-import { ELDORET_AREAS, HOUSE_REQUEST_AREA_OPTIONS, HOUSE_REQUEST_FEATURED_AREAS } from "../src/lib/marketplace/constants";
+import {
+  ALL_AREAS_LABEL, ALL_AREAS_SELECTION, ELDORET_AREAS, HOUSE_REQUEST_AREA_OPTIONS, HOUSE_REQUEST_FEATURED_AREAS,
+  canonicalArea, isAllAreasActive, parseSelectedAreas, selectedAreaLabels, selectedAreasInclude,
+  storedSelectedAreas, toggleAreaSelection,
+} from "../src/lib/marketplace/constants";
 import { sanitizePublicListingText } from "../src/lib/marketplace/listing-copy";
 import { validateUnitType } from "../src/lib/marketplace/policy";
 import { buildListingShareText } from "../src/lib/marketplace/share";
@@ -86,6 +90,9 @@ test("featured multi-area chips and Scout filters share canonical locations", ()
   assert.deepEqual(parseHouseRequestAreaFilter(["Kapsoya,Marura", "Ndupawa", "kisumu rd eldoret", "Marura"]), { areas: ["Kapsoya", "Marura", "Ndupawa", "Kisumu Road"], invalid: false });
   assert.deepEqual(parseHouseRequestAreaFilter(["Unknown"]), { areas: [], invalid: true });
   assert.deepEqual(parseHouseRequestAreaFilter(["Unknown", "Teleview"]), { areas: ["Teleview"], invalid: true });
+  // The `all` sentinel is "no area constraint", not an unknown area.
+  assert.deepEqual(parseHouseRequestAreaFilter(["all"]), { areas: [], invalid: false });
+  assert.deepEqual(parseHouseRequestAreaFilter(["All Areas", "Langas"]), { areas: ["Langas"], invalid: false });
   const all = normalize({ alertOptIn: true, alertChannels: ["sms"], preferredAreas: [...ELDORET_AREAS] });
   assert.equal(all.ok, true);
   if (all.ok) assert.equal(all.data.preferredAreas.length, ELDORET_AREAS.length);
@@ -96,7 +103,8 @@ test("featured multi-area chips and Scout filters share canonical locations", ()
   assert.match(portal, /60_000/);
   assert.match(board, /HOUSE_REQUEST_AREA_OPTIONS\.map/);
   assert.match(board, /All Areas/);
-  assert.match(board, /Preferred areas/);
+  assert.match(board, /Selected areas/);
+  assert.match(board, /All Eldoret Areas|ALL_AREAS_LABEL/);
   assert.match(board, /params\.append\("area", area\)/);
   const registration = readFileSync("src/components/scout/ScoutRegistrationForm.tsx", "utf8");
   assert.match(registration, /HOUSE_REQUEST_AREA_OPTIONS\.map/);
@@ -105,6 +113,126 @@ test("featured multi-area chips and Scout filters share canonical locations", ()
   assert.match(portal, /All Areas/);
   const profile = readFileSync("src/app/api/scout/profile/route.ts", "utf8");
   assert.match(profile, /operatingEstates: z\.array\(z\.string\(\)\.trim\(\)\.max\(40\)\)\.min\(1\)\.max\(60\)/);
+});
+
+test("spelling aliases normalize to canonical Eldoret areas", () => {
+  // The two aliases the brief calls out explicitly, plus case/spacing variants.
+  assert.equal(canonicalArea("Capsoya"), "Kapsoya");
+  assert.equal(canonicalArea("capsoya"), "Kapsoya");
+  assert.equal(canonicalArea("  CAPSOYA  "), "Kapsoya");
+  assert.equal(canonicalArea("Dupawa"), "Ndupawa");
+  assert.equal(canonicalArea("dupawa"), "Ndupawa");
+  assert.equal(canonicalArea("NdUpAwA"), "Ndupawa");
+  assert.equal(canonicalArea("Kisumu Rd Eldoret"), "Kisumu Road");
+  const normalized = normalize({ selectedAreas: ["Capsoya", "Dupawa", "Marura", "Teleview"] });
+  assert.equal(normalized.ok, true);
+  if (normalized.ok) {
+    assert.deepEqual(normalized.data.selectedAreas, ["Kapsoya", "Ndupawa", "Marura", "Teleview"]);
+    assert.deepEqual(normalized.data.preferredAreas, ["Kapsoya", "Ndupawa", "Marura", "Teleview"]);
+    assert.equal(normalized.data.area, "Kapsoya");
+  }
+});
+
+test("location chips are strictly additive with a mutually exclusive All Areas toggle", () => {
+  // Selecting in sequence keeps every pick active.
+  let selection = toggleAreaSelection([], "Kapsoya");
+  selection = toggleAreaSelection(selection, "Marura");
+  selection = toggleAreaSelection(selection, "Ndupawa");
+  selection = toggleAreaSelection(selection, "Teleview");
+  assert.deepEqual(selection, ["Kapsoya", "Marura", "Ndupawa", "Teleview"]);
+  assert.equal(isAllAreasActive(selection), false);
+  // Tapping an active chip removes it and leaves the others untouched.
+  assert.deepEqual(toggleAreaSelection(selection, "Marura"), ["Kapsoya", "Ndupawa", "Teleview"]);
+  // All Areas clears every individual pick.
+  assert.deepEqual(toggleAreaSelection(selection, ALL_AREAS_SELECTION), [ALL_AREAS_SELECTION]);
+  assert.equal(isAllAreasActive([ALL_AREAS_SELECTION]), true);
+  // Picking a specific area auto-clears All Areas.
+  assert.deepEqual(toggleAreaSelection([ALL_AREAS_SELECTION], "Langas"), ["Langas"]);
+  assert.deepEqual(toggleAreaSelection([ALL_AREAS_SELECTION], "All Areas"), []);
+  // Storage is the sentinel or canonical labels, never both.
+  assert.deepEqual(storedSelectedAreas([ALL_AREAS_SELECTION]), [ALL_AREAS_SELECTION]);
+  assert.deepEqual(storedSelectedAreas(["Capsoya", "Dupawa"]), ["Kapsoya", "Ndupawa"]);
+  assert.deepEqual(parseSelectedAreas(["all"]), { all: true, areas: [], invalid: [] });
+  assert.deepEqual(parseSelectedAreas(["All Areas", "Kapsoya"]), { all: true, areas: ["Kapsoya"], invalid: [] });
+  assert.deepEqual(parseSelectedAreas(["Capsoya", "Nowhere"]), { all: false, areas: ["Kapsoya"], invalid: ["Nowhere"] });
+  // Scout card pills: one badge for ["all"], compact pills otherwise.
+  assert.deepEqual(selectedAreaLabels([ALL_AREAS_SELECTION]), [ALL_AREAS_LABEL]);
+  assert.deepEqual(selectedAreaLabels(["Kapsoya", "Marura", "Ndupawa"]), ["Kapsoya", "Marura", "Ndupawa"]);
+  assert.equal(selectedAreasInclude([ALL_AREAS_SELECTION], "Racecourse"), true);
+  assert.equal(selectedAreasInclude(["Kapsoya", "Marura"], "Marura"), true);
+  assert.equal(selectedAreasInclude(["Kapsoya", "Marura"], "Langas"), false);
+});
+
+test("requests store selectedAreas as ['all'] or canonical labels, never both", () => {
+  const all = normalize({ selectedAreas: [ALL_AREAS_SELECTION] });
+  assert.equal(all.ok, true);
+  if (all.ok) {
+    assert.deepEqual(all.data.selectedAreas, [ALL_AREAS_SELECTION]);
+    assert.deepEqual(all.data.preferredAreas, []);
+    assert.equal(all.data.area, "");
+  }
+  const allSpelledOut = normalize({ selectedAreas: ["All Areas"] });
+  assert.equal(allSpelledOut.ok, true);
+  if (allSpelledOut.ok) assert.deepEqual(allSpelledOut.data.selectedAreas, [ALL_AREAS_SELECTION]);
+  // All Areas is a valid alert criterion without enumerating every estate.
+  const allAlerts = normalize({ selectedAreas: [ALL_AREAS_SELECTION], alertOptIn: true, alertChannels: ["web_push"], maxBudgetKes: "15k" });
+  assert.equal(allAlerts.ok, true);
+  if (allAlerts.ok) assert.equal(allAlerts.data.alertOptIn, true);
+  // The chip state wins over a stale legacy `area` value riding along.
+  const stale = normalize({ area: "Action", selectedAreas: ["Marura", "Teleview"] });
+  assert.equal(stale.ok, true);
+  if (stale.ok) {
+    assert.deepEqual(stale.data.selectedAreas, ["Marura", "Teleview"]);
+    assert.equal(stale.data.area, "Marura");
+  }
+  // Unknown areas are still rejected; single rooms stay impossible.
+  assert.equal(normalize({ selectedAreas: ["Nowhere"] }).ok, false);
+  assert.equal(normalize({ selectedAreas: [ALL_AREAS_SELECTION], unitCategory: "SINGLE_ROOM" }).ok, false);
+});
+
+test("matcher honors selectedAreas ['all'] and multi-corridor selections", () => {
+  const multi = { ...request, selectedAreas: ["Kapsoya", "Marura", "Ndupawa", "Teleview"], preferredAreas: [] };
+  assert.equal(matchesHouseAlertRequest({ ...listing, eldoretArea: "Marura" }, multi), true);
+  assert.equal(matchesHouseAlertRequest({ ...listing, eldoretArea: "Teleview" }, multi), true);
+  assert.equal(matchesHouseAlertRequest({ ...listing, eldoretArea: "Langas" }, multi), false);
+  const everything = { ...request, selectedAreas: [ALL_AREAS_SELECTION], preferredAreas: [] };
+  for (const area of ["Kapsoya", "Marura", "Langas", "Racecourse", "Town/CBD"]) {
+    assert.equal(matchesHouseAlertRequest({ ...listing, eldoretArea: area }, everything), true, area);
+  }
+  // Unit tag and budget rules still apply to an All Areas request.
+  assert.equal(matchesHouseAlertRequest({ ...listing, eldoretArea: "Langas", monthlyRentKes: 18001 }, everything), false);
+  assert.equal(matchesHouseAlertRequest({ ...listing, eldoretArea: "Langas" }, { ...everything, alertUnitTags: ["5BR"] }), false);
+  // A stored ['all'] row (as it comes back from the database) matches too.
+  assert.equal(matchesHouseAlertRequest({ ...listing, eldoretArea: "Kapsoya" }, { ...request, preferredAreas: [ALL_AREAS_SELECTION], selectedAreas: undefined }), true);
+});
+
+test("Scout board and intake routes share the selectedAreas contract", () => {
+  const boardRoute = readFileSync("src/app/api/house-requests/route.ts", "utf8");
+  const publicRoute = readFileSync("src/app/api/public/house-requests/route.ts", "utf8");
+  const board = readFileSync("src/components/marketplace/ClientRequestsTab.tsx", "utf8");
+  const form = readFileSync("src/components/marketplace/PublicHouseRequestForm.tsx", "utf8");
+  // Rows expose selectedAreas; All Areas requests survive any area filter.
+  assert.match(boardRoute, /selectedAreas: row\.preferredAreas/);
+  assert.match(boardRoute, /ALL_AREAS_SELECTION} = ANY\(\$\{houseRequests\.preferredAreas\}\)/);
+  assert.match(boardRoute, /preferredAreas: selectedAreas/);
+  // Public intake accepts and stores the sentinel.
+  assert.match(publicRoute, /selectedAreas: z\.array/);
+  assert.match(publicRoute, /preferredAreas: selectedAreas/);
+  assert.match(publicRoute, /allAreas: areaInput\.all/);
+  // Scout cards render one badge for ["all"] and compact pills otherwise.
+  assert.match(board, /selectedAreaLabels\(/);
+  assert.match(board, /toggleAreaSelection\(current, area\)/);
+  // The public form is additive and sends selectedAreas.
+  assert.match(form, /toggleAreaSelection\(current, option\)/);
+  assert.match(form, /selectedAreas/);
+  assert.equal(/preferredAreas: \[\.\.\.ELDORET_AREAS\]/.test(form), false);
+});
+
+test("www bundle mirrors the selectedAreas sentinel", () => {
+  const html = readFileSync("www-site/houses/index.html", "utf8");
+  assert.match(html, /sel\.all = !sel\.all/);
+  assert.match(html, /selectedAreas: sel\.all \? \['all'\] : sel\.areas\.slice\(\)/);
+  assert.match(html, /if \(sel\.all\) sel\.areas = \[\]/);
 });
 
 test("matcher uses public state, normalized area, listingTags and inclusive monthly budget", () => {

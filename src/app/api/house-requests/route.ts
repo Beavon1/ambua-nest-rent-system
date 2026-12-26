@@ -9,8 +9,11 @@ import {
   houseRequests,
 } from "@/db/schema";
 import {
+  ALL_AREAS_SELECTION,
   HOUSE_REQUEST_STATUSES,
   PRIMARY_AGENT_ID,
+  isAllAreasActive,
+  selectedAreaLabels,
   type HouseRequestStatus,
 } from "@/lib/marketplace/constants";
 import {
@@ -80,6 +83,7 @@ export async function POST(request: NextRequest) {
     unitType,
     unitCategory,
     area,
+    selectedAreas,
     preferredAreas,
     budgetMaxKes,
     notes,
@@ -116,6 +120,7 @@ export async function POST(request: NextRequest) {
           statusUpper: existing.status.toUpperCase(),
           area: existing.area,
           estate: existing.estate || existing.area,
+          selectedAreas: existing.preferredAreas,
           unitType: existing.unitType,
           unitCategory: existing.unitCategory,
           budgetMaxKes: existing.budgetMaxKes,
@@ -144,7 +149,9 @@ export async function POST(request: NextRequest) {
     const result = await db.transaction(async (tx) => {
       const [row] = await tx.insert(houseRequests).values({
         id, requestCode, clientName, clientPhone: requesterPhone, requesterPhone, phoneHmac, unitType, unitCategory,
-        estate: area, budgetKes: budgetMaxKes, expiresAt, idempotencyKey, area, preferredAreas, maxBudgetKes: budgetMaxKes,
+        // The chip state (`selectedAreas`) is what the record stores: either
+        // canonical labels or `["all"]` for All Eldoret Areas.
+        estate: area, budgetKes: budgetMaxKes, expiresAt, idempotencyKey, area, preferredAreas: selectedAreas, maxBudgetKes: budgetMaxKes,
         budgetMaxKes, notes, source, listingCode, status: "open", alertOptIn: parsed.data.alertOptIn,
         alertChannels: parsed.data.alertChannels, alertUnitTags: parsed.data.alertUnitTags,
       }).returning();
@@ -196,6 +203,7 @@ export async function POST(request: NextRequest) {
       statusUpper: created.status.toUpperCase(),
       area: created.area,
       estate: created.estate || created.area,
+      selectedAreas: created.preferredAreas,
       unitType: created.unitType,
       unitCategory: created.unitCategory,
       budgetMaxKes: created.budgetMaxKes,
@@ -260,7 +268,11 @@ export async function GET(request: NextRequest) {
   }
 
   if (areaFilter.areas.length) {
+    // A request that picked "All Eldoret Areas" (`selectedAreas: ["all"]`)
+    // matches every area filter — that is the multi-corridor demand scouts
+    // must see without clicking through each chip.
     conditions.push(or(
+      sql`${ALL_AREAS_SELECTION} = ANY(${houseRequests.preferredAreas})`,
       inArray(houseRequests.area, areaFilter.areas),
       ...areaFilter.areas.map((area) => sql`${area} = ANY(${houseRequests.preferredAreas})`),
     ));
@@ -383,8 +395,11 @@ export async function GET(request: NextRequest) {
       clientName: row.clientName || "Tenant",
       unitType: row.unitType,
       unitCategory: row.unitCategory,
-      area: row.area || row.preferredAreas[0] || "",
-      estate: row.estate || row.area || row.preferredAreas[0] || "",
+      area: row.area || (isAllAreasActive(row.preferredAreas) ? "" : row.preferredAreas[0] || ""),
+      estate: row.estate || row.area || (isAllAreasActive(row.preferredAreas) ? "" : row.preferredAreas[0] || ""),
+      /** `["all"]` or canonical labels — rendered as one badge or compact pills. */
+      selectedAreas: row.preferredAreas,
+      selectedAreaLabels: selectedAreaLabels(row.preferredAreas),
       preferredAreas: row.preferredAreas,
       budgetMaxKes: row.budgetMaxKes || row.maxBudgetKes || 0,
       budgetKes: row.budgetKes || row.budgetMaxKes || row.maxBudgetKes || 0,

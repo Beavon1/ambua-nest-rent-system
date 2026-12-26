@@ -3,7 +3,13 @@
 import React, { useRef, useState } from "react";
 import { CheckCircle2, Send } from "lucide-react";
 import { api, card, errorText, field, Field, primaryButton } from "@/components/ui-kit";
-import { ELDORET_AREAS, HOUSE_REQUEST_AREA_OPTIONS, type EldoretArea } from "@/lib/marketplace/constants";
+import {
+  ALL_AREAS_LABEL,
+  ALL_AREAS_SELECTION,
+  HOUSE_REQUEST_AREA_OPTIONS,
+  isAllAreasActive,
+  toggleAreaSelection,
+} from "@/lib/marketplace/constants";
 import { HOUSE_ALERT_UNIT_TAGS, type HouseAlertChannel } from "@/lib/marketplace/house-alerts";
 import { UNIT_CATEGORIES, UNIT_CATEGORY_LABELS, type UnitCategory } from "@/lib/marketplace/unit-categories";
 import { HouseAlertOptIn } from "@/components/marketplace/HouseAlertControls";
@@ -22,8 +28,11 @@ interface SubmitResponse {
 export function PublicHouseRequestForm() {
   const [clientName, setClientName] = useState("");
   const [requesterPhone, setRequesterPhone] = useState("");
-  const [preferredAreas, setPreferredAreas] = useState<EldoretArea[]>([ELDORET_AREAS[0]]);
-  const area = preferredAreas[0] || "";
+  // Additive multi-select: several areas stay active together, and `["all"]`
+  // is the mutually-exclusive "All Eldoret Areas" sentinel.
+  const [selectedAreas, setSelectedAreas] = useState<string[]>([]);
+  const allAreas = isAllAreasActive(selectedAreas);
+  const area = allAreas ? "" : selectedAreas[0] || "";
   const [unitTags, setUnitTags] = useState<UnitCategory[]>(["BEDSITTER"]);
   const [alertOptIn, setAlertOptIn] = useState(false);
   const [alertChannels, setAlertChannels] = useState<HouseAlertChannel[]>([]);
@@ -38,8 +47,9 @@ export function PublicHouseRequestForm() {
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!unitTags.length) { setError("Choose at least one unit type."); return; }
+    if (!selectedAreas.length) { setError("Choose at least one Eldoret area, or tap All Areas."); return; }
     if (alertOptIn && !alertChannels.length) { setError("Choose at least one alert channel: Web Push, WhatsApp or SMS."); return; }
-    const signature = JSON.stringify([clientName, requesterPhone, preferredAreas, unitTags, budgetMaxKes, notes, alertOptIn, alertOptIn ? alertChannels : []]);
+    const signature = JSON.stringify([clientName, requesterPhone, selectedAreas, unitTags, budgetMaxKes, notes, alertOptIn, alertOptIn ? alertChannels : []]);
     if (submissionKey.current.signature !== signature) submissionKey.current = { signature, key: typeof globalThis.crypto?.randomUUID === "function" ? globalThis.crypto.randomUUID() : `hreq_${Date.now()}_${Math.random().toString(36).slice(2)}` };
     setBusy(true);
     setError("");
@@ -50,7 +60,7 @@ export function PublicHouseRequestForm() {
           clientName,
           requesterPhone,
           area,
-          preferredAreas,
+          selectedAreas,
           unitType,
           unitCategory: unitType,
           ...(unitTags.every((tag) => (HOUSE_ALERT_UNIT_TAGS as readonly string[]).includes(tag)) ? { unitTags } : {}),
@@ -131,13 +141,36 @@ export function PublicHouseRequestForm() {
           />
         </Field>
         <div className="sm:col-span-2">
-          <p className="mb-1 text-xs font-semibold text-slate-600">Preferred Estates / Corridors (choose one or more)</p>
-          <div className="flex max-h-40 flex-wrap gap-2 overflow-y-auto" role="group" aria-label="Preferred estates and corridors">
-            <button type="button" aria-pressed={preferredAreas.length === ELDORET_AREAS.length} onClick={() => setPreferredAreas((current) => current.length === ELDORET_AREAS.length ? [] : [...ELDORET_AREAS])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${preferredAreas.length === ELDORET_AREAS.length ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}>All Areas</button>
-            {HOUSE_REQUEST_AREA_OPTIONS.map((area) => (
-              <button type="button" key={area} aria-pressed={preferredAreas.includes(area)} onClick={() => setPreferredAreas((current) => current.includes(area) ? current.filter((value) => value !== area) : [...current, area])} className={`rounded-full border px-3 py-1.5 text-xs font-bold ${preferredAreas.includes(area) ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}>{area}</button>
+          <p className="mb-1 text-xs font-semibold text-slate-600">Eldoret areas / corridors (choose one or more)</p>
+          <div className="flex max-h-40 flex-wrap gap-2 overflow-y-auto" role="group" aria-label="Eldoret areas and corridors">
+            <button
+              type="button"
+              aria-pressed={allAreas}
+              aria-label={ALL_AREAS_LABEL}
+              onClick={() => setSelectedAreas((current) => toggleAreaSelection(current, ALL_AREAS_SELECTION))}
+              className={`rounded-full border px-3 py-1.5 text-xs font-bold ${allAreas ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}
+            >
+              All Areas
+            </button>
+            {HOUSE_REQUEST_AREA_OPTIONS.map((option) => (
+              <button
+                type="button"
+                key={option}
+                aria-pressed={!allAreas && selectedAreas.includes(option)}
+                onClick={() => setSelectedAreas((current) => toggleAreaSelection(current, option))}
+                className={`rounded-full border px-3 py-1.5 text-xs font-bold ${!allAreas && selectedAreas.includes(option) ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}
+              >
+                {option}
+              </button>
             ))}
           </div>
+          <p className="mt-1 text-[11px] text-slate-500">
+            {allAreas
+              ? "All Eldoret areas are included — tap a specific area to narrow it."
+              : selectedAreas.length
+                ? `${selectedAreas.length} area${selectedAreas.length === 1 ? "" : "s"} selected — tap an active chip to remove it.`
+                : "Pick one or more areas, or tap All Areas."}
+          </p>
         </div>
         <div className="sm:col-span-2">
           <p className="mb-1 text-xs font-semibold text-slate-600">Unit types (choose one or more)</p>

@@ -9,7 +9,7 @@ import {
   propertyListings,
   scoutLeadPenalties,
 } from "@/db/schema";
-import { PRIMARY_AGENT_ID } from "@/lib/marketplace/constants";
+import { PRIMARY_AGENT_ID, isAllAreasActive } from "@/lib/marketplace/constants";
 import {
   canScoutClaimRequest,
   computeClaimExpiry,
@@ -99,7 +99,9 @@ export async function POST(
       { status: 403, headers: NO_STORE }
     );
   }
-  const targetArea = reqRow.area || reqRow.preferredAreas[0] || "";
+  // A client who picked All Eldoret Areas (`["all"]`) has no single area; the
+  // listing's own area decides the match instead.
+  const targetArea = reqRow.area || (isAllAreasActive(reqRow.preferredAreas) ? "" : reqRow.preferredAreas[0] || "");
   const targetBudget = reqRow.budgetMaxKes || reqRow.maxBudgetKes || 0;
   const scoutId = agent?.id ?? PRIMARY_AGENT_ID;
   const listingCode =
@@ -173,6 +175,7 @@ export async function POST(
       scoutId,
       {
         area: targetArea,
+        areas: reqRow.preferredAreas,
         unitType: reqRow.unitType,
         budgetMaxKes: targetBudget,
       }

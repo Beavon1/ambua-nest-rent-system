@@ -9,7 +9,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { BadgeCheck, Ban, CheckCircle2, Copy, KeyRound, MessageSquareText, RotateCcw } from "lucide-react";
 import { api, apiErrorDetail, card, errorText, Pill, primaryButton, quietButton, type ApiErrorDetail } from "@/components/ui-kit";
-import { UNIT_TYPE_LABELS, type UnitType } from "@/lib/marketplace/constants";
+import { UNIT_TYPE_LABELS, selectedAreaLabels, type UnitType } from "@/lib/marketplace/constants";
 import type { HouseRequestRow, ListingPhoneHistoryRow, PropertyListingRow, WhatsappInboundLogRow } from "@/db/schema";
 import type { AdminMarketplaceAgentDto } from "@/lib/marketplace/dto";
 import { AvailabilityPill, ModerationPill, StatusPill } from "./AgentWorkspace";
@@ -382,7 +382,7 @@ export function AdminQueue() {
                     {request.clientName || "Tenant"} · <a className="text-forest" href={`https://wa.me/${request.clientPhone}`} target="_blank" rel="noopener noreferrer">+{request.clientPhone}</a>
                   </p>
                   <p className="text-xs text-slate-600">
-                    {request.unitType ? UNIT_TYPE_LABELS[request.unitType as UnitType] ?? request.unitType : "Any unit"} · {request.preferredAreas.length ? request.preferredAreas.join(", ") : "anywhere in Eldoret"}
+                    {request.unitType ? UNIT_TYPE_LABELS[request.unitType as UnitType] ?? request.unitType : "Any unit"} · {(selectedAreaLabels(request.preferredAreas).join(", ") || "anywhere in Eldoret")}
                     {request.maxBudgetKes ? ` · ≤ KES ${request.maxBudgetKes.toLocaleString("en-KE")}` : ""}
                   </p>
                   {request.notes ? <p className="text-xs italic text-slate-500">“{request.notes}”</p> : null}

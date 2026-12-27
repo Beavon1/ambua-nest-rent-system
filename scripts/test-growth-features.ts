@@ -128,17 +128,31 @@ test("category storage mapping stays backwards compatible with legacy values", (
 // 3. Video-first gate
 // ---------------------------------------------------------------------------
 
-test("video-first gate blocks TikTok-only publishing but allows drafts", async () => {
+test("video-first gate allows direct TikTok publishing (and drafts), blocks no-walkthrough publishing", async () => {
   const tiktokOnly = { videoUrl: "", tiktokVideoId: VALID_TIKTOK_ID, tiktokVideoUrl: `https://www.tiktok.com/@user/video/${VALID_TIKTOK_ID}` };
-  assert.equal(evaluateVideoFirstGate({ ...tiktokOnly, uploadedVideoVerified: false }).allowed, false);
+  // A valid TikTok link alone satisfies the gate for every account — no
+  // uploaded MP4 and no R2 storage are required.
+  assert.deepEqual(evaluateVideoFirstGate({ ...tiktokOnly, uploadedVideoVerified: false }), { allowed: true, mode: "publish" });
   assert.deepEqual(evaluateVideoFirstGate({ ...tiktokOnly, draft: true }), { allowed: true, mode: "draft" });
   assert.equal(evaluateVideoFirstGate({ videoUrl: "https://media.example/v.mp4", uploadedVideoVerified: true }).allowed, true);
   assert.equal(evaluateVideoFirstGate({ videoUrl: "https://media.example/v.mp4", uploadedVideoVerified: false }).allowed, false);
   assert.equal(evaluateVideoFirstGate({}).allowed, false);
 
-  const blocked = await planListingMedia(
+  const tiktokDirect = await planListingMedia(
     { videoUrl: "", tiktokVideoId: null, tiktokVideoUrl: null },
     { videoUrl: "", tiktokVideoUrl: `https://www.tiktok.com/@user/video/${VALID_TIKTOK_ID}` },
+    fetch,
+    { requireUploadedVideo: true }
+  );
+  assert.equal(tiktokDirect.ok, true, "TikTok-only media passes even with the legacy gate flag set");
+  if (tiktokDirect.ok) {
+    assert.equal(tiktokDirect.patch.videoUrl, "", "videoUrl stays empty for a direct TikTok walkthrough");
+    assert.equal(tiktokDirect.patch.tiktokVideoId, VALID_TIKTOK_ID);
+  }
+
+  const blocked = await planListingMedia(
+    { videoUrl: "", tiktokVideoId: null, tiktokVideoUrl: null },
+    { videoUrl: "", tiktokVideoUrl: "" },
     fetch,
     { requireUploadedVideo: true }
   );

@@ -137,9 +137,10 @@ export async function POST(request: NextRequest) {
     // receives tiktokOnly for scouts, preserving the 0021 mutual-exclusivity rule.
     // The single exception is a verified platform-imported TikTok video, which
     // keeps the stored MP4 *and* the canonical link (attribution + audit).
-    // Video-first gate (0026): R2-capable manager/admin accounts must publish
-    // with a verified uploaded video; TikTok-only saves are drafts. scout_only
-    // accounts keep their TikTok-only pathway (R2 is disabled for them).
+    // Direct TikTok publishing: a valid TikTok walkthrough link satisfies the
+    // video-first gate for every account (manager/admin included) — the
+    // planner resolves it to `tiktokVideoId` with `videoUrl` left empty, so
+    // no R2 storage and no uploaded MP4 are ever required.
     if (tiktokInput && data.tiktokUrl && !data.tiktokVideoUrl) {
       const strict = validateTikTokUrlStrict(tiktokInput);
       if (!strict.ok) return Response.json({ error: strict.error, code: "TIKTOK_LINK_INVALID" }, { status: 400 });
@@ -151,7 +152,6 @@ export async function POST(request: NextRequest) {
       fetch,
       {
         tiktokOnly: isScout,
-        requireUploadedVideo: !isScout && !isDraft,
         allowDraft: isDraft,
         platformImportedVideo: Boolean(importedVideoUrl) && (!isScout || scoutImportedVideoVerified),
       }
@@ -209,7 +209,7 @@ export async function POST(request: NextRequest) {
     const moderationNote = audit.auditStatus === "blocked"
       ? audit.reasons.join("; ") || "Blocked by the Anti-Scam Audit Gate."
       : isDraft
-        ? "Draft saved — add a verified uploaded walkthrough video to publish."
+        ? "Draft saved — add a walkthrough video or a valid TikTok link to publish."
         : publish.allowed ? "" : publish.reason;
 
     const values = {
@@ -301,7 +301,7 @@ export async function POST(request: NextRequest) {
     });
 
     const message = isDraft
-      ? `${created.listingCode} saved as a draft. Add a verified uploaded walkthrough video to publish.`
+      ? `${created.listingCode} saved as a draft. Add a walkthrough video or a valid TikTok link to publish.`
       : created.moderationStatus === "live"
       ? `${created.listingCode} is live on www.ambuanestrealty.co.ke/houses.`
       : created.auditStatus === "blocked"

@@ -193,8 +193,9 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
             { videoUrl: data.videoUrl, tiktokVideoUrl: tiktokInput },
             fetch,
             {
+              // A valid TikTok link alone satisfies the walkthrough gate for
+              // every account; no uploaded video (or R2 storage) is required.
               tiktokOnly: isScout,
-              requireUploadedVideo: !isScout && data.draft !== true && data.publish !== false,
               allowDraft: data.draft === true || data.publish === false,
               platformImportedVideo: Boolean(importedVideoUrl) && (!isScout || scoutImportedVideoVerified),
             }

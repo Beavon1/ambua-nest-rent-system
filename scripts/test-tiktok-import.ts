@@ -558,10 +558,16 @@ test("media planner: an imported walkthrough keeps the stored MP4 *and* the TikT
   assert.equal(scoutArbitrary.ok, false);
   if (!scoutArbitrary.ok) assert.equal(scoutArbitrary.code, "SCOUT_R2_UPLOADS_DISABLED");
 
-  // A TikTok link alone still fails video-first for R2-capable accounts.
+  // Direct TikTok publishing: a TikTok link alone satisfies the gate for
+  // every account (no MP4 uploaded, no R2 required), keeping `videoUrl`
+  // empty and `tiktokVideoId` populated for the single-media constraint.
   const linkOnly = await planListingMedia(none, { videoUrl: "", tiktokVideoUrl: VIDEO_URL }, fetch, { requireUploadedVideo: true });
-  assert.equal(linkOnly.ok, false);
-  if (!linkOnly.ok) assert.equal(linkOnly.code, "VIDEO_FIRST_REQUIRED");
+  assert.equal(linkOnly.ok, true);
+  if (linkOnly.ok) {
+    assert.equal(linkOnly.patch.videoUrl, "");
+    assert.equal(linkOnly.patch.tiktokVideoId, VIDEO_ID);
+    assert.equal(linkOnly.patch.tiktokVideoUrl, VIDEO_URL);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -592,7 +598,7 @@ test("both import routes exist and share the authenticated, save-free handler", 
   assert.match(read("src/app/api/marketplace/parse-tiktok/route.ts"), /handleParseTikTok/);
 });
 
-test("both listing forms import the MP4, show the progress state and submit it like an upload", () => {
+test("scout form imports the MP4; agent form auto-fills from the caption and publishes the TikTok link directly", () => {
   assert.equal(TIKTOK_IMPORT_BUTTON, "Auto-fill & import video");
   assert.equal(TIKTOK_IMPORT_PROGRESS, "Extracting and importing video...");
   assert.equal(CAPTION_AUTOFILL_BUTTON, TIKTOK_IMPORT_BUTTON, "one label for one button");
@@ -600,7 +606,7 @@ test("both listing forms import the MP4, show the progress state and submit it l
   const hook = read("src/components/marketplace/TikTokAutoFill.tsx");
   assert.match(hook, /importEndpoint/);
   assert.match(hook, /TIKTOK_IMPORT_PROGRESS/, "progress state while extracting");
-  assert.match(hook, /onVideoImported/, "the stored MP4 is attached to the form");
+  assert.match(hook, /onVideoImported/, "the stored MP4 is attached to the scout form");
   assert.match(hook, /withoutViewingFee/, "viewing fees are never auto-filled from TikTok");
 
   const scout = read("src/components/scout/ScoutPortal.tsx");
@@ -610,13 +616,16 @@ test("both listing forms import the MP4, show the progress state and submit it l
   assert.match(scout, /tiktokImport: Boolean\(videoUrl && tiktokUrl\.trim\(\)\)/);
   assert.match(scout, /onVideoImported/);
 
+  // Agent Workspace (manager/admin included): caption auto-fill only — no
+  // import endpoint, no stored MP4, no R2-configured blocker, and the
+  // TikTok link publishes directly with `videoUrl` left empty.
   const agent = read("src/components/marketplace/AgentWorkspace.tsx");
-  assert.match(agent, /TIKTOK_IMPORT_ENDPOINTS\.marketplace/);
-  assert.match(agent, /\/api\/marketplace\/parse-tiktok/, "the caption preview endpoint stays wired");
-  assert.match(agent, /videoUrl: importedVideo\?\.videoUrl \?\? ""/);
-  assert.match(agent, /tiktokImport: Boolean\(importedVideo\?\.videoUrl\)/);
-  assert.match(agent, /onVideoImported/);
-  assert.match(agent, /importPending/, "publishing waits for the import (or a draft)");
+  assert.equal(/TIKTOK_IMPORT_ENDPOINTS\.marketplace|import-tiktok/.test(agent), false, "agent form never calls the MP4 import");
+  assert.match(agent, /\/api\/marketplace\/parse-tiktok/, "the caption preview endpoint drives auto-fill");
+  assert.match(agent, /Auto-fill from TikTok caption/);
+  assert.match(agent, /videoUrl: "", tiktokVideoUrl: tiktokUrl\.trim\(\)/);
+  assert.equal(/importedVideo|importPending|tiktokImport/.test(agent), false, "no imported-MP4 state gates publishing");
+  assert.equal(/Media storage is not configured|Video storage \(R2\) is not configured/.test(agent), false, "no storage-configured blocker");
 });
 
 test("listing routes re-verify imported media before unlocking the flag", () => {
@@ -625,12 +634,14 @@ test("listing routes re-verify imported media before unlocking the flag", () => 
   assert.match(create, /platformImportedVideo/);
   assert.match(create, /SCOUT_R2_UPLOADS_DISABLED/, "scouts still cannot use arbitrary R2 media");
   assert.match(create, /SCOUT_MEDIA_REJECTED/);
+  assert.equal(/requireUploadedVideo/.test(create), false, "direct TikTok publishing needs no uploaded video");
   assert.match(create, /validateUnitType\(data\.unitType\)/, "single-room rejection stays in the create path");
 
   const edit = read("src/app/api/marketplace/listings/[id]/route.ts");
   assert.match(edit, /verifyPlatformImportedMedia/);
   assert.match(edit, /platformImportedVideo/);
   assert.match(edit, /SCOUT_R2_UPLOADS_DISABLED/);
+  assert.equal(/requireUploadedVideo/.test(edit), false, "direct TikTok editing needs no uploaded video");
   assert.match(edit, /validateUnitType\(data\.unitType\)/, "single-room rejection stays in the edit path");
 });
 

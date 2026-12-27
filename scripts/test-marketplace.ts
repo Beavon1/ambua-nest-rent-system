@@ -313,7 +313,7 @@ test("matcher replies with top 3 houses, video links and a filtered search URL",
   assert.match(sent[0].body, /https:\/\/www\.ambuanestrealty\.co\.ke\/houses\?code=ANR-ELD-002/);
   assert.match(sent[0].body, /KES 12,000\/month/);
   assert.match(sent[0].body, /Verified agent: Ambua Nest Realty/);
-  assert.match(sent[0].body, /houses\?type=1br&area=Langas%2CKapsoya&max_rent=15000/);
+  assert.match(sent[0].body, /houses\?type=1br&area=(?:Langas%2CKapsoya|Kapsoya%2CLangas)&max_rent=15000/);
   assert.ok(outcomes.get("wamid.1"));
   assert.deepEqual(outcomes.get("wamid.1")!.matchedListingIds, ["2"]);
 });

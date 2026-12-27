@@ -1,23 +1,25 @@
 /**
  * Video-first publish gate + upload integrity helpers (growth spec §2).
  *
- * Publishing (or linking TikTok to a listing that will go live) requires a
- * *verified uploaded* walkthrough video: an R2 object URL that passed the
- * server-side existence/size/content-type/magic-byte checks and whose object
- * key is owned by the publishing scout (`listings/<agentId>/…`). A TikTok
- * link alone never satisfies the gate for R2-capable (manager/admin)
- * accounts — it may be saved on an incomplete draft and linked once the
- * uploaded video exists. `scout_only` accounts keep their existing
- * TikTok-only pathway because R2 uploads are disabled for them server-side
- * (`SCOUT_R2_UPLOADS_DISABLED` in `listing-media.ts`); routes therefore pass
- * `requireUploadedVideo` only for non-scout accounts.
+ * Publishing a listing requires a walkthrough video. Either pathway
+ * satisfies the gate for every account — manager, admin and scout alike:
+ *
+ *   * a *verified uploaded* walkthrough (an R2 object URL that passed the
+ *     server-side existence/size/content-type/magic-byte checks and whose
+ *     object key is owned by the publisher, `listings/<agentId>/…`), or
+ *   * a valid TikTok walkthrough link (`tiktok.com`, `vm.tiktok.com` or
+ *     `vt.tiktok.com`) resolved server-side to a `tiktokVideoId`. The
+ *     listing then stores `videoUrl: ""` with `tiktokVideoId` populated, so
+ *     the DB single-media constraint stays valid and the public feed plays
+ *     TikTok's embed player. No R2 storage and no uploaded MP4 are required
+ *     for the TikTok pathway.
  */
 
 /** Longest accepted declared walkthrough duration (phones shoot ~60–90 s). */
 export const MAX_WALKTHROUGH_SECONDS = 300;
 
 export const VIDEO_FIRST_REQUIRED_MESSAGE =
-  "Video-first: upload and verify a walkthrough video first, then publish or link TikTok. You can save this as a draft and finish the video later.";
+  "Video-first: add a walkthrough before publishing — paste a valid TikTok video link or upload a walkthrough video. You can save this as a draft and finish the video later.";
 
 export interface VideoFirstGateInput {
   /** Save as an incomplete draft instead of publishing. */
@@ -40,33 +42,33 @@ export type VideoFirstGateDecision =
   | { allowed: true; mode: "draft" }
   | { allowed: false; code: "VIDEO_FIRST_REQUIRED"; error: string };
 
-/** Pure publish gate. Drafts always pass; publishing needs a verified upload. */
+/**
+ * Pure publish gate. Drafts always pass. Publishing needs a walkthrough:
+ * either a verified upload, or a valid TikTok link/id on its own (with no
+ * uploaded MP4 and no R2 storage involved).
+ */
 export function evaluateVideoFirstGate(input: VideoFirstGateInput): VideoFirstGateDecision {
   if (input.draft || input.publish === false) return { allowed: true, mode: "draft" };
   const hasUpload = Boolean((input.videoUrl ?? "").trim());
   const hasTikTok = Boolean(input.tiktokVideoId || (input.tiktokVideoUrl ?? "").trim());
-  if (hasUpload && input.uploadedVideoVerified === true) return { allowed: true, mode: "publish" };
   if (hasUpload && hasTikTok) {
+    if (input.uploadedVideoVerified === true) return { allowed: true, mode: "publish" };
     return {
       allowed: false,
       code: "VIDEO_FIRST_REQUIRED",
       error: "Use either the verified uploaded video or the TikTok link for this listing, not both.",
     };
   }
+  if (hasUpload && input.uploadedVideoVerified === true) return { allowed: true, mode: "publish" };
+  // Direct TikTok publishing: a resolved TikTok video satisfies the gate on
+  // its own for every account, with `videoUrl` left empty.
+  if (hasTikTok) return { allowed: true, mode: "publish" };
   if (hasUpload) {
     return {
       allowed: false,
       code: "VIDEO_FIRST_REQUIRED",
       error:
         "That uploaded video could not be verified (ownership, size or file-type check failed). Upload it again through the portal, then publish.",
-    };
-  }
-  if (hasTikTok) {
-    return {
-      allowed: false,
-      code: "VIDEO_FIRST_REQUIRED",
-      error:
-        "TikTok can only be linked after a verified uploaded walkthrough video exists. Upload the video first, or save this as a draft.",
     };
   }
   return { allowed: false, code: "VIDEO_FIRST_REQUIRED", error: VIDEO_FIRST_REQUIRED_MESSAGE };

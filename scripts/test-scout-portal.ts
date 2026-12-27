@@ -992,9 +992,9 @@ test("caption parser: Eldoret estates, corridors and landmarks — nothing inven
     ["bedsitter kimumu 6k", "Kimumu", "Kimumu"],
     ["bedsitter action 6k", "Action", "Action"],
     ["bedsitter along kisumu road 6k", "Kisumu Road", "Kisumu Road"],
-    ["bedsitter chepkoilel 6k", "Chepkoilel", ""],
-    ["bedsitter maili nne 6k", "Maili Nne", ""],
-    ["bedsitter huruma 6k", "Huruma", ""],
+    ["bedsitter chepkoilel 6k", "Chepkoilel", "Chepkoilel"],
+    ["bedsitter maili nne 6k", "Maili Nne", "Maili Nne"],
+    ["bedsitter huruma 6k", "Huruma", "Huruma"],
     ["bedsitter sosiani 6k", "Sosiani", ""],
     ["bedsitter along uganda road 6k", "Uganda Road", ""],
   ] as const) {

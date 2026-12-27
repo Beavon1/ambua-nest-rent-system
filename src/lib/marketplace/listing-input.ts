@@ -50,6 +50,14 @@ export const listingInputSchema = z.object({
   publish: z.boolean().optional(),
   /** Save an incomplete draft (may lack a verified uploaded video). */
   draft: z.boolean().optional(),
+  /**
+   * `true` when `videoUrl` is the MP4 that `/api/(scout|marketplace)/import-tiktok`
+   * downloaded from this listing's own TikTok link into the caller's bucket
+   * namespace. The routes re-verify the object (our bucket, the caller's
+   * `listings/<agentId>/…` key, existence, size, MP4 magic bytes) before the
+   * flag unlocks anything, so it only ever permits a walkthrough we stored.
+   */
+  tiktokImport: z.boolean().optional(),
   /** Declared walkthrough duration in seconds; validated against the 300 s cap. */
   videoDurationSeconds: z.coerce.number().optional(),
 });
@@ -141,4 +149,39 @@ export async function verifyMediaUrl(
     return "The uploaded file could not be verified. Upload it again.";
   }
   return null;
+}
+
+/**
+ * Strict verification for a **platform-imported** walkthrough/cover.
+ *
+ * Stricter than `verifyMediaUrl` in one important way: storage must be
+ * configured. `verifyMediaUrl` deliberately accepts any https URL in local/dev
+ * when R2 is unset (so the portal still works before the bucket exists); that
+ * leniency must never let a scout-only account claim a random URL as an
+ * "imported" video, because the TikTok importer itself cannot run without a
+ * configured bucket.
+ *
+ * Returns an error message, or null when the object is ours, in the caller's
+ * namespace, exists, and passes the MIME/size/magic-byte checks.
+ */
+export async function verifyPlatformImportedMedia(
+  url: string,
+  kind: "video" | "image",
+  agentId: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<string | null> {
+  const value = (url ?? "").trim();
+  if (!value) return null;
+  const config = getR2Config();
+  if (!config.configured) {
+    return "Imported media storage is not configured on this server yet. Paste the TikTok link and upload the video manually.";
+  }
+  if (!isOurMediaUrl(value, config)) {
+    return "Imported media must be stored by Ambua Nest Realty. Tap Auto-fill & import video again, or upload the video manually.";
+  }
+  const key = keyFromPublicUrl(value, config);
+  if (!isOwnedMediaKey(key, agentId)) {
+    return "That imported file belongs to another scout account. Import your own TikTok video again.";
+  }
+  return verifyMediaUrl(value, kind, agentId, fetchImpl);
 }

@@ -4,6 +4,15 @@
  * A walkthrough is EITHER an uploaded R2 video OR a TikTok video — never both,
  * never neither. Both the create and edit routes call this so the rule lives in
  * one place. Input `undefined` means "leave unchanged" (PATCH semantics).
+ *
+ * The one exception is a **platform-imported TikTok video**
+ * (`platformImportedVideo: true`): `/api/(scout|marketplace)/import-tiktok`
+ * downloads the post's clean MP4 into the agent's own bucket namespace, so the
+ * listing carries BOTH the stored `videoUrl` (which the website player streams
+ * natively) AND the canonical TikTok link (attribution + Anti-Scam Audit). The
+ * routes only set that flag after re-verifying the object (our bucket, the
+ * agent's namespace, exists, MP4 magic bytes), so it can never smuggle in an
+ * arbitrary URL. Manual uploads keep the strict one-or-the-other rule.
  */
 import { resolveTikTokVideo } from "./tiktok";
 
@@ -39,6 +48,13 @@ export interface ListingMediaOptions {
   requireUploadedVideo?: boolean;
   /** Allow saving an incomplete draft with no walkthrough at all. */
   allowDraft?: boolean;
+  /**
+   * `videoUrl` is a walkthrough the platform imported from this listing's own
+   * TikTok post into the agent's namespace (verified by the route). Permits
+   * that stored MP4 to coexist with the canonical TikTok link, and lets
+   * scout_only accounts publish an imported walkthrough.
+   */
+  platformImportedVideo?: boolean;
 }
 
 export const VIDEO_FIRST_REQUIRED_MESSAGE =
@@ -60,13 +76,16 @@ export async function planListingMedia(
 ): Promise<ListingMediaPlan> {
   const r2Input = (input.videoUrl ?? "").trim();
   const tiktokInput = (input.tiktokVideoUrl ?? "").trim();
-  if (options.tiktokOnly && r2Input) {
+  const importedVideo = options.platformImportedVideo === true && Boolean(r2Input);
+  if (options.tiktokOnly && r2Input && !importedVideo) {
     return { ok: false, code: "SCOUT_R2_UPLOADS_DISABLED", error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE };
   }
-  if (options.tiktokOnly && current.videoUrl && input.tiktokVideoUrl === undefined) {
+  if (options.tiktokOnly && current.videoUrl && input.tiktokVideoUrl === undefined && !importedVideo) {
     return { ok: false, code: "SCOUT_R2_UPLOADS_DISABLED", error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE };
   }
-  if (r2Input && tiktokInput) return { ok: false, code: "MEDIA_CONFLICT", error: MEDIA_CONFLICT_MESSAGE };
+  if (r2Input && tiktokInput && !importedVideo) {
+    return { ok: false, code: "MEDIA_CONFLICT", error: MEDIA_CONFLICT_MESSAGE };
+  }
 
   let videoUrl = current.videoUrl;
   let tiktokVideoId = current.tiktokVideoId;
@@ -74,7 +93,7 @@ export async function planListingMedia(
 
   if (input.videoUrl !== undefined) {
     videoUrl = r2Input;
-    if (r2Input) {
+    if (r2Input && !importedVideo) {
       tiktokVideoId = null;
       tiktokVideoUrl = null;
     }
@@ -85,7 +104,9 @@ export async function planListingMedia(
       if (!resolved.ok) return { ok: false, code: "TIKTOK_LINK_INVALID", error: resolved.error };
       tiktokVideoId = resolved.videoId;
       tiktokVideoUrl = resolved.videoUrl;
-      videoUrl = "";
+      // An imported walkthrough keeps its stored MP4; a plain TikTok link
+      // still clears any R2 video (one walkthrough per listing).
+      if (!importedVideo) videoUrl = "";
     } else {
       tiktokVideoId = null;
       tiktokVideoUrl = null;

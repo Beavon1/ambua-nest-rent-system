@@ -9,7 +9,7 @@ import { writeAuditLog } from "@/lib/audit";
 import { normalizeKenyanPhone } from "@/lib/phone";
 import { canonicalArea } from "@/lib/marketplace/constants";
 import { decideAuditedPublish, validateUnitType } from "@/lib/marketplace/policy";
-import { listingInputSchema, verifyMediaUrl } from "@/lib/marketplace/listing-input";
+import { listingInputSchema, verifyMediaUrl, verifyPlatformImportedMedia } from "@/lib/marketplace/listing-input";
 import { parseViewingFeeKes, VIEWING_FEE_FIELD } from "@/lib/marketplace/listing-copy";
 import { planListingMedia, SCOUT_R2_UPLOADS_DISABLED_MESSAGE } from "@/lib/marketplace/listing-media";
 import { isUniqueViolation, newId, nextListingCode, resolveMarketplaceActor } from "@/lib/marketplace/server";
@@ -103,16 +103,43 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (isScout && (data.videoUrl || data.thumbnailUrl || data.photoUrls.length)) {
-      return Response.json({ error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE, code: "SCOUT_R2_UPLOADS_DISABLED" }, { status: 400 });
+    const tiktokInput = data.tiktokVideoUrl || data.tiktokUrl || "";
+
+    // A TikTok import stores the post's clean MP4 in the caller's own bucket
+    // namespace (`/api/(scout|marketplace)/import-tiktok`). The client flag
+    // alone unlocks nothing: for scouts the object is re-verified here
+    // (our bucket, listings/<agentId>/… key, existence, size, MP4 magic
+    // bytes), and for agents `verifyMediaUrl` runs below. Anything else keeps
+    // the existing scout_only rule: no arbitrary R2 media.
+    const wantsTikTokImport = data.tiktokImport === true && Boolean(tiktokInput.trim());
+    const importedVideoUrl = wantsTikTokImport ? (data.videoUrl ?? "").trim() : "";
+    let scoutImportedVideoVerified = false;
+    let scoutCoverUrl = "";
+    if (isScout) {
+      if (data.photoUrls.length) {
+        return Response.json({ error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE, code: "SCOUT_R2_UPLOADS_DISABLED" }, { status: 400 });
+      }
+      if (importedVideoUrl) {
+        const videoProblem = await verifyPlatformImportedMedia(importedVideoUrl, "video", resolved.agent.id);
+        if (videoProblem) return Response.json({ error: videoProblem, code: "SCOUT_MEDIA_REJECTED" }, { status: 400 });
+        scoutImportedVideoVerified = true;
+      } else if (data.videoUrl) {
+        return Response.json({ error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE, code: "SCOUT_R2_UPLOADS_DISABLED" }, { status: 400 });
+      }
+      if (data.thumbnailUrl) {
+        const coverProblem = await verifyPlatformImportedMedia(data.thumbnailUrl, "image", resolved.agent.id);
+        if (coverProblem) return Response.json({ error: coverProblem, code: "SCOUT_MEDIA_REJECTED" }, { status: 400 });
+        scoutCoverUrl = data.thumbnailUrl;
+      }
     }
 
     // One walkthrough per listing: an R2 upload OR a TikTok link. The planner
     // receives tiktokOnly for scouts, preserving the 0021 mutual-exclusivity rule.
+    // The single exception is a verified platform-imported TikTok video, which
+    // keeps the stored MP4 *and* the canonical link (attribution + audit).
     // Video-first gate (0026): R2-capable manager/admin accounts must publish
     // with a verified uploaded video; TikTok-only saves are drafts. scout_only
-    // accounts keep the TikTok-only pathway (R2 is disabled for them).
-    const tiktokInput = data.tiktokVideoUrl || data.tiktokUrl || "";
+    // accounts keep their TikTok-only pathway (R2 is disabled for them).
     if (tiktokInput && data.tiktokUrl && !data.tiktokVideoUrl) {
       const strict = validateTikTokUrlStrict(tiktokInput);
       if (!strict.ok) return Response.json({ error: strict.error, code: "TIKTOK_LINK_INVALID" }, { status: 400 });
@@ -122,7 +149,12 @@ export async function POST(request: NextRequest) {
       { videoUrl: "", tiktokVideoId: null, tiktokVideoUrl: null },
       { videoUrl: data.videoUrl ?? "", tiktokVideoUrl: tiktokInput },
       fetch,
-      { tiktokOnly: isScout, requireUploadedVideo: !isScout && !isDraft, allowDraft: isDraft }
+      {
+        tiktokOnly: isScout,
+        requireUploadedVideo: !isScout && !isDraft,
+        allowDraft: isDraft,
+        platformImportedVideo: Boolean(importedVideoUrl) && (!isScout || scoutImportedVideoVerified),
+      }
     );
     if (!media.ok) return Response.json({ error: media.error, code: media.code }, { status: 400 });
 
@@ -200,7 +232,8 @@ export async function POST(request: NextRequest) {
       tiktokUrl: media.patch.tiktokVideoUrl,
       unitCategory: normalizeUnitCategory(data.unitCategory ?? "") || unit.unitCategory,
       visibilityScope: normalizeVisibilityScope(data.visibilityScope),
-      thumbnailUrl: isScout ? "" : data.thumbnailUrl,
+      // Scouts get their cover from the import (verified above), never an upload.
+      thumbnailUrl: isScout ? scoutCoverUrl : data.thumbnailUrl,
       photoUrls: isScout ? [] : data.photoUrls,
       amenities,
       availabilityStatus: data.availabilityStatus,

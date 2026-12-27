@@ -11,7 +11,7 @@ import { normalizeKenyanPhone } from "@/lib/phone";
 import { canonicalArea } from "@/lib/marketplace/constants";
 import { canManageListing, decideAuditedPublish, decidePublish, validateUnitType } from "@/lib/marketplace/policy";
 import { resolveMarketplaceActor } from "@/lib/marketplace/server";
-import { listingPatchSchema, verifyMediaUrl } from "@/lib/marketplace/listing-input";
+import { listingPatchSchema, verifyMediaUrl, verifyPlatformImportedMedia } from "@/lib/marketplace/listing-input";
 import { parseViewingFeeKes, VIEWING_FEE_FIELD } from "@/lib/marketplace/listing-copy";
 import { planListingMedia, SCOUT_R2_UPLOADS_DISABLED_MESSAGE } from "@/lib/marketplace/listing-media";
 import { auditPatch, getListingPhoneHistory, recordListingPhoneChanges, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
@@ -156,11 +156,37 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
         if (data.managedBy !== undefined) patch.managedBy = data.managedBy;
         if (data.amenities !== undefined) patch.amenities = data.amenities.map((item) => sanitizePlainLine(item, 40)).filter(Boolean);
 
-        if (isScout && (data.videoUrl || data.thumbnailUrl || data.photoUrls?.length)) {
-          return Response.json({ error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE, code: "SCOUT_R2_UPLOADS_DISABLED" }, { status: 400 });
-        }
         const mediaChecks: Array<Promise<string | null>> = [];
         const tiktokInput = data.tiktokVideoUrl ?? data.tiktokUrl;
+        // Same import rule as create: the stored MP4 from
+        // /api/(scout|marketplace)/import-tiktok may live alongside the
+        // canonical TikTok link, and scout_only accounts may keep a verified
+        // imported walkthrough. The flag never substitutes for verification.
+        const wantsTikTokImport = data.tiktokImport === true && Boolean((tiktokInput ?? "").trim());
+        // Re-sending the exact object already stored on this listing (e.g. an
+        // old import whose TikTok link was later cleared) is not "new R2 media".
+        const resendOfStoredVideo = Boolean(data.videoUrl) && data.videoUrl === listing.videoUrl;
+        const importedVideoUrl =
+          wantsTikTokImport || resendOfStoredVideo ? (data.videoUrl ?? listing.videoUrl ?? "").trim() : "";
+        let scoutImportedVideoVerified = false;
+        let scoutCoverUrl = "";
+        if (isScout) {
+          if (data.photoUrls?.length) {
+            return Response.json({ error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE, code: "SCOUT_R2_UPLOADS_DISABLED" }, { status: 400 });
+          }
+          if (importedVideoUrl) {
+            const videoProblem = await verifyPlatformImportedMedia(importedVideoUrl, "video", listing.agentId);
+            if (videoProblem) return Response.json({ error: videoProblem, code: "SCOUT_MEDIA_REJECTED" }, { status: 400 });
+            scoutImportedVideoVerified = true;
+          } else if (data.videoUrl) {
+            return Response.json({ error: SCOUT_R2_UPLOADS_DISABLED_MESSAGE, code: "SCOUT_R2_UPLOADS_DISABLED" }, { status: 400 });
+          }
+          if (data.thumbnailUrl) {
+            const coverProblem = await verifyPlatformImportedMedia(data.thumbnailUrl, "image", listing.agentId);
+            if (coverProblem) return Response.json({ error: coverProblem, code: "SCOUT_MEDIA_REJECTED" }, { status: 400 });
+            scoutCoverUrl = data.thumbnailUrl;
+          }
+        }
         if (data.videoUrl !== undefined || tiktokInput !== undefined || data.draft !== undefined) {
           const media = await planListingMedia(
             { videoUrl: listing.videoUrl, tiktokVideoId: listing.tiktokVideoId, tiktokVideoUrl: listing.tiktokVideoUrl },
@@ -170,6 +196,7 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
               tiktokOnly: isScout,
               requireUploadedVideo: !isScout && data.draft !== true && data.publish !== false,
               allowDraft: data.draft === true || data.publish === false,
+              platformImportedVideo: Boolean(importedVideoUrl) && (!isScout || scoutImportedVideoVerified),
             }
           );
           if (!media.ok) return Response.json({ error: media.error, code: media.code }, { status: 400 });
@@ -181,7 +208,8 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
           if (!isScout) mediaChecks.push(verifyMediaUrl(media.patch.videoUrl, "video", listing.agentId));
         }
         if (data.thumbnailUrl !== undefined) {
-          patch.thumbnailUrl = isScout ? "" : data.thumbnailUrl;
+          // Scouts may only carry the cover the platform imported for them.
+          patch.thumbnailUrl = isScout ? scoutCoverUrl : data.thumbnailUrl;
           if (!isScout) mediaChecks.push(verifyMediaUrl(data.thumbnailUrl, "image", listing.agentId));
         }
         if (data.photoUrls !== undefined) {

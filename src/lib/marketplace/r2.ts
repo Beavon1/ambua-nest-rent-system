@@ -46,7 +46,7 @@ export interface R2Config {
   configured: boolean;
 }
 
-export function getR2Config(env: NodeJS.ProcessEnv = process.env): R2Config {
+export function getR2Config(env: Record<string, string | undefined> = process.env): R2Config {
   const accountId = (env.R2_ACCOUNT_ID ?? "").trim();
   const accessKeyId = (env.R2_ACCESS_KEY_ID ?? "").trim();
   const secretAccessKey = (env.R2_SECRET_ACCESS_KEY ?? "").trim();
@@ -235,6 +235,68 @@ export function presignR2Upload(config: R2Config, key: string, contentType: stri
     expiresInSeconds: PRESIGN_TTL_SECONDS,
     maxBytes: MAX_UPLOAD_BYTES[kind],
   };
+}
+
+export interface PutObjectResult {
+  ok: boolean;
+  key: string;
+  publicUrl: string;
+  error?: string;
+}
+
+/**
+ * Server-side PUT of one validated object (used by the TikTok importer).
+ *
+ * Reuses the same presigned-PUT machinery the browser uses, so the stored
+ * object is byte-for-byte what a manual upload would have produced: same
+ * bucket, same `listings/<agentId>/<yyyy>/<mm>/<kind>-<random>.<ext>` key
+ * shape, same MIME allowlist and same size cap. Returns an error instead of
+ * throwing so the route can answer with a helpful message.
+ */
+export async function putR2Object(
+  config: R2Config,
+  key: string,
+  body: Uint8Array,
+  contentType: string,
+  kind: UploadKind,
+  fetchImpl: typeof fetch = fetch,
+  now = new Date()
+): Promise<PutObjectResult> {
+  if (!config.configured) {
+    return { ok: false, key, publicUrl: "", error: "Media storage is not configured." };
+  }
+  const normalizedType = (contentType ?? "").trim().toLowerCase().split(";")[0];
+  const validation = validateUpload({ kind, contentType: normalizedType, sizeBytes: body.byteLength });
+  if (!validation.ok) {
+    return { ok: false, key, publicUrl: "", error: validation.error ?? "Upload rejected." };
+  }
+  const presigned = presignR2Upload(config, key, normalizedType, kind, now);
+  // Copy into a plain ArrayBuffer-backed view so the bytes are a valid
+  // `BodyInit` for every fetch implementation (Node, undici, edge runtime).
+  const payload = new Uint8Array(new ArrayBuffer(body.byteLength));
+  payload.set(body);
+  let response: Response;
+  try {
+    response = await fetchImpl(presigned.uploadUrl, {
+      method: "PUT",
+      headers: presigned.headers,
+      body: payload,
+      signal: AbortSignal.timeout(120_000),
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      key,
+      publicUrl: "",
+      error: error instanceof Error ? error.message : "Storage upload failed.",
+    };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false, key, publicUrl: "", error: `Storage answered HTTP ${response.status}.` };
+  }
+  await response.body?.cancel().catch(() => undefined);
+  return { ok: true, key, publicUrl: presigned.publicUrl };
 }
 
 /** TRUE when `url` points inside our public bucket (prevents hot-linking arbitrary URLs). */

@@ -38,6 +38,13 @@ import {
 } from "@/lib/marketplace/caption-parser";
 import { TikTokAutoFillBanner, TikTokAutoFillButton, useTikTokAutoFill } from "@/components/marketplace/TikTokAutoFill";
 import { normalizeTikTokHandle, parseTikTokVideoLink, tiktokProfileUrl } from "@/lib/marketplace/tiktok";
+import {
+  TIKTOK_IMPORT_ENDPOINTS,
+  TIKTOK_IMPORT_FEE_NOTE,
+  TIKTOK_IMPORT_PROGRESS,
+  TIKTOK_IMPORT_SUCCESS,
+  type ImportedTikTokMedia,
+} from "@/lib/marketplace/tiktok-import-contract";
 import type { MarketplaceAgentRow, PropertyListingRow } from "@/db/schema";
 
 interface AgentResponse {
@@ -303,6 +310,9 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
   const [videoUrl, setVideoUrl] = useState("");
   const [source, setSource] = useState<"upload" | "tiktok">(sharedTikTokUrl ? "tiktok" : "upload");
   const [tiktokUrl, setTiktokUrl] = useState(sharedTikTokUrl);
+  // The clean MP4 the import endpoint stored for this listing. It is attached
+  // exactly like a manual upload, so the public feed plays our native player.
+  const [importedVideo, setImportedVideo] = useState<ImportedTikTokMedia | null>(null);
   const [thumbnailUrl, setThumbnailUrl] = useState("");
   const [videoPct, setVideoPct] = useState<number | null>(null);
   const [thumbPct, setThumbPct] = useState<number | null>(null);
@@ -315,6 +325,7 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
   // exactly as it was; the patch only fills fields not yet edited.
   const autoFill = useTikTokAutoFill({
     endpoint: "/api/marketplace/parse-tiktok",
+    importEndpoint: TIKTOK_IMPORT_ENDPOINTS.marketplace,
     getCurrent: () => ({
       title,
       description,
@@ -334,6 +345,13 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
       if (patch.description !== undefined) setDescription(patch.description);
     },
     isEmptyForm: () => !title.trim() && !rent.trim() && !viewingFee.trim(),
+    onVideoImported: (media) => {
+      setImportedVideo(media);
+      // Use the imported cover as the poster unless a photo was uploaded.
+      if (media.coverUrl) setThumbnailUrl((current) => current || media.coverUrl);
+    },
+    // A different/cleared link must not keep this post's MP4 on the listing.
+    onVideoCleared: () => setImportedVideo(null),
   });
   const rentMissingAfterAutoFill = autoFill.autoFilled && autoFill.missingFields.includes(CAPTION_MISSING_RENT_LABEL);
   const sharedHandledRef = useRef(false);
@@ -393,7 +411,15 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
           monthlyRentKes: Number(rent),
           depositKes: Number(deposit) || 0,
           viewingFeeKes: fee.value ?? null,
-          ...(source === "tiktok" ? { videoUrl: "", tiktokVideoUrl: tiktokUrl.trim() } : { videoUrl, tiktokVideoUrl: "" }),
+          // The imported TikTok MP4 rides along exactly like a manual upload,
+          // plus the canonical link for attribution and the Anti-Scam Audit.
+          ...(source === "tiktok"
+            ? {
+                videoUrl: importedVideo?.videoUrl ?? "",
+                tiktokVideoUrl: tiktokUrl.trim(),
+                tiktokImport: Boolean(importedVideo?.videoUrl),
+              }
+            : { videoUrl, tiktokVideoUrl: "" }),
           thumbnailUrl,
           amenities,
         }),
@@ -407,8 +433,14 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
     }
   };
 
-  const hasWalkthrough = source === "tiktok" ? tiktokUrl.trim().length > 0 : Boolean(videoUrl);
+  // Video-first: adding a TikTok link alone is not a published walkthrough any
+  // more — the MP4 has to be imported (or the listing saved as a draft).
+  const hasTikTokLink = tiktokUrl.trim().length > 0;
+  const hasImportedWalkthrough = Boolean(importedVideo?.videoUrl);
+  const hasWalkthrough =
+    source === "tiktok" ? hasTikTokLink && (hasImportedWalkthrough || draft) : Boolean(videoUrl);
   const canSubmit = Boolean(hasWalkthrough && title.length >= 4 && Number(rent) >= 1000);
+  const importPending = source === "tiktok" && hasTikTokLink && !hasImportedWalkthrough;
 
   return (
     <form onSubmit={submit} className={`${card} space-y-3`}>
@@ -430,11 +462,24 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
             <input type="file" accept="video/mp4,video/webm,video/quicktime" className="hidden" onChange={(e) => void handleFile(e.target.files?.[0], "video")} />
           </label>
         ) : (
-          <TikTokLinkField value={tiktokUrl} onChange={(value) => autoFill.handleUrlChange(value, setTiktokUrl)} onAutoFill={() => void autoFill.runAutoFill(tiktokUrl)} autoFillBusy={autoFill.autoFillBusy} />
+          <TikTokLinkField
+            value={tiktokUrl}
+            onChange={(value) => autoFill.handleUrlChange(value, setTiktokUrl)}
+            onAutoFill={() => void autoFill.runAutoFill(tiktokUrl)}
+            autoFillBusy={autoFill.autoFillBusy}
+            importing={autoFill.importState === "importing"}
+            importedVideo={importedVideo}
+          />
         )}
         <label className={`${card} flex cursor-pointer flex-col items-center justify-center gap-2 border-dashed p-6 text-center hover:bg-group`}>
           <Upload className="h-7 w-7 text-forest" />
-          <span className="text-sm font-bold text-slate-800">{thumbnailUrl ? "Cover photo uploaded ✓" : "Cover photo (optional)"}</span>
+          <span className="text-sm font-bold text-slate-800">
+            {importedVideo?.coverUrl && thumbnailUrl === importedVideo.coverUrl
+              ? "Cover imported from TikTok ✓"
+              : thumbnailUrl
+                ? "Cover photo uploaded ✓"
+                : "Cover photo (optional)"}
+          </span>
           <span className="text-[11px] text-slate-500">JPG / WebP · up to 8 MB</span>
           {thumbPct !== null && thumbPct < 100 ? <Progress pct={thumbPct} /> : null}
           <input type="file" accept="image/jpeg,image/webp" className="hidden" onChange={(e) => void handleFile(e.target.files?.[0], "image")} />
@@ -447,7 +492,20 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
           <input className={`${field} mt-2`} value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} placeholder="https://…/walkthrough.mp4" />
         </div>
       ) : null}
-      <TikTokAutoFillBanner show={autoFill.autoFilled} missingFields={autoFill.missingFields} estateNote={autoFill.estateNote} warning={autoFill.autoFillWarning} error={autoFill.autoFillError} />
+      <TikTokAutoFillBanner
+        show={autoFill.autoFilled}
+        missingFields={autoFill.missingFields}
+        estateNote={autoFill.estateNote}
+        warning={autoFill.autoFillWarning}
+        error={autoFill.autoFillError}
+        importState={autoFill.importState}
+      />
+      {importPending && autoFill.importState !== "error" ? (
+        <p className="rounded-xl bg-sky-50 p-3 text-xs font-semibold text-sky-900">
+          {TIKTOK_IMPORT_PROGRESS} Tap <span className="font-bold">Auto-fill &amp; import video</span> so this walkthrough plays in our own player
+          instead of a TikTok frame.
+        </p>
+      ) : null}
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label={LISTING_TITLE_LABEL}><input className={field} value={title} onChange={(e) => { autoFill.markTouched("title"); setTitle(e.target.value); }} placeholder={LISTING_TITLE_PLACEHOLDER} required minLength={4} maxLength={140} /></Field>
@@ -465,7 +523,7 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
         </Field>
         <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 sm:col-span-2">
           <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />
-          Save as draft for now (video-first: publishing needs a verified uploaded video; TikTok-only listings save as drafts)
+          Save as draft for now (video-first: publishing needs the imported or uploaded walkthrough video; a TikTok link alone saves as a draft)
         </label>
         <Field label={LISTING_LANDMARK_LABEL}>
           <select className={field} value={area} onChange={(e) => { autoFill.markTouched("eldoretArea"); setArea(e.target.value); }}>
@@ -519,8 +577,27 @@ function NewListingForm({ onCreated, sharedTikTokUrl = "", sharedText = "" }: { 
   );
 }
 
-/** Paste-a-link alternative to the R2 upload. Format is checked live; the server re-validates and resolves share links. */
-function TikTokLinkField({ value, onChange, onAutoFill, autoFillBusy }: { value: string; onChange: (value: string) => void; onAutoFill?: () => void; autoFillBusy?: boolean }) {
+/**
+ * Paste-a-link alternative to the R2 upload. Format is checked live; the server
+ * re-validates the link, downloads the clean MP4, stores it in our bucket and
+ * returns the native `videoUrl` the form attaches — so the walkthrough plays in
+ * the website player and never in a TikTok iframe.
+ */
+function TikTokLinkField({
+  value,
+  onChange,
+  onAutoFill,
+  autoFillBusy,
+  importing,
+  importedVideo,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  onAutoFill?: () => void;
+  autoFillBusy?: boolean;
+  importing?: boolean;
+  importedVideo?: ImportedTikTokMedia | null;
+}) {
   const parsed = value.trim() ? parseTikTokVideoLink(value) : null;
   return (
     <div className={`${card} flex flex-col gap-2 p-4`}>
@@ -535,12 +612,31 @@ function TikTokLinkField({ value, onChange, onAutoFill, autoFillBusy }: { value:
         spellCheck={false}
       />
       <span className="text-[11px] text-slate-500">
-        Post the walkthrough on TikTok, tap Share → Copy link and paste it here. Short links (vm.tiktok.com) work too. The video plays in the feed through TikTok&apos;s player.
+        Post the walkthrough on TikTok, tap Share → Copy link and paste it here. Short links (vm.tiktok.com / vt.tiktok.com) work too — we download the clean MP4
+        and the video plays in our own player, with no TikTok frame.
       </span>
       {onAutoFill ? (
         <div>
-          <TikTokAutoFillButton onClick={onAutoFill} disabled={!value.trim()} busy={autoFillBusy} />
-          <p className="mt-1 text-[11px] text-slate-500">Reads the TikTok caption and fills Title, unit type, rent, area, landmark and viewing fee. Fields you already edited are kept.</p>
+          <TikTokAutoFillButton onClick={onAutoFill} disabled={!value.trim()} busy={autoFillBusy} importing={importing} />
+          <p className="mt-1 text-[11px] text-slate-500">
+            Extracts the watermark-free MP4, stores it for this listing and fills Title, unit type, rent, area and landmark. Fields you already edited are kept.
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500">{TIKTOK_IMPORT_FEE_NOTE}</p>
+        </div>
+      ) : null}
+      {importing ? <Progress pct={70} /> : null}
+      {importedVideo?.videoUrl ? (
+        <div className="space-y-1 rounded-xl bg-emerald-50 p-2 ring-1 ring-emerald-200">
+          <p className="text-[11px] font-bold text-emerald-900">✓ {TIKTOK_IMPORT_SUCCESS}</p>
+          <video
+            src={importedVideo.videoUrl}
+            poster={importedVideo.coverUrl || undefined}
+            muted
+            playsInline
+            controls
+            preload="metadata"
+            className="h-40 w-full rounded-lg bg-black object-contain"
+          />
         </div>
       ) : null}
       {parsed?.kind === "invalid" ? <span className="text-[11px] font-semibold text-rose-600">{parsed.error}</span> : null}

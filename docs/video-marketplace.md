@@ -24,8 +24,48 @@ Beavon Atambo (`Ambua Nest Realty`, `+254 722 712 935`) is seeded as `ambua-nest
 * **Agents:** a verified Eldoret agent (or platform admin) connects a TikTok username on their profile. The handle is stored without `@`; `""` disconnects. Unverified agents get `403 TIKTOK_REQUIRES_VERIFICATION`; malformed handles get `400 TIKTOK_HANDLE_INVALID`.
 * **Listings:** media is either an uploaded R2 `video_url` or a TikTok video, never both and never neither (`MEDIA_CONFLICT` / `MEDIA_REQUIRED`). The client never supplies `tiktok_video_id`. The server parses the link (`https://www.tiktok.com/@user/video/{id}` or a `vm.tiktok.com` share link) and stores the canonical `videoId`, handle, and URL.
 * **Share links:** `vm.tiktok.com` is resolved with manual redirect hops, limited to TikTok hosts, at most 3 hops, with a 5 s timeout (`resolveTikTokShortLink`). Failures return `TIKTOK_LINK_INVALID`.
-* **Public feed:** TikTok-only listings render `https://www.tiktok.com/player/v1/{id}?controls=1&rel=0` in a lazily loaded iframe (`frame-src https://www.tiktok.com` is allowed in both CSPs). Cards show a TikTok profile button and an "Open on TikTok" link next to Call and WhatsApp.
+* **Public feed:** a listing with a stored `video_url` always plays the native `<video>` player — never a TikTok iframe. Only TikTok-only listings (no stored MP4) render `https://www.tiktok.com/player/v1/{id}?controls=1&rel=0` in a lazily loaded iframe (`frame-src https://www.tiktok.com` is allowed in both CSPs). Cards show a TikTok profile button and an "Open on TikTok" link next to Call and WhatsApp.
 * **Deep links:** `/houses?code=ANR-ELD-001` focuses one house and `/houses?agent=ambuanestrealty` focuses one agent's feed. The agent key matches agency name, TikTok handle, or agent id after lowercasing and stripping non-alphanumerics. `generateMetadata` sets `og:title`, `og:description`, and `og:image` from the listing or agent summary. Phone numbers are never included in metadata.
+
+## TikTok → native MP4 import (TikTok link import)
+
+Posting the walkthrough on TikTok no longer means embedding TikTok. Pasting a
+link in the New Video Listing form (Agent Workspace) or Post Unit form (Scout
+Portal) and tapping **Auto-fill & import video** extracts the clean,
+watermark-free MP4, stores it in the marketplace bucket and attaches it to the
+listing exactly like a manual upload — so the public feed plays our own player.
+
+| Step | Detail |
+| --- | --- |
+| Endpoints | `POST /api/marketplace/import-tiktok` (agents) and `POST /api/scout/import-tiktok` (scouts — the edge keeps scout-only sessions off `/api/marketplace/*`). Both share `handleImportTikTok`, which requires the same signed-in scout/agent scope as publishing and is rate limited (12 / 15 min per agent, 24 / 15 min per IP). |
+| Links | `tiktok.com`, `www.tiktok.com`, `m.tiktok.com`, `vm.tiktok.com`, `vt.tiktok.com`, `/t/{code}`, `/video/{id}`, `/v/{id}.html` — short links are resolved with the existing manual-hop resolver. |
+| Extractor | `TIKTOK_EXTRACTOR_API_URL`, default `https://www.tikwm.com/api/` (called as `?url=<link>`; a `{url}` template is also accepted). https only. `play`/`hdplay` are used; the watermarked `wmplay` stream never is. |
+| Download | https only, host allowlist (`*.tiktokcdn.com`, `*.tiktokv.com`, `*.tiktokv.us`, `*.tikwm.com`, `*.byteoversea.com`, `*.ibytedtos.com`, `*.muscdn.com`, `*.douyinpic.com`, plus the extractor's own host), every redirect hop re-validated, `Content-Type` must be `video/mp4`, and the body is streamed with a hard 200 MB cap (`Content-Length` checked first). Nothing else is stored. |
+| Storage | Same backend as `POST /api/marketplace/uploads/presign`: same bucket, same `listings/<agentId>/<yyyy>/<mm>/video-<random>.mp4` key shape, same MIME allowlist and size caps (`putR2Object` reuses the presigned-PUT signer). The cover is stored as `image/jpeg` / `image/webp` (≤ 8 MB) and returned as `coverUrl`, so a listing with no manual cover photo still has a poster. |
+| Response | `{ videoUrl, videoKey, coverUrl, coverKey, tiktokVideoUrl, tiktokVideoId, parsed, fields, warnings, message }` — the same flat field set the caption preview returns, with `viewingFeeKes: null`. |
+| Failures | Typed + actionable, so the form can offer the manual **Upload video** fallback: `TIKTOK_PRIVATE` (private / region-locked / removed), `TIKTOK_SLIDESHOW` (photo post, no MP4), `TIKTOK_NO_VIDEO`, `TIKTOK_VIDEO_TOO_LARGE`, `TIKTOK_VIDEO_NOT_MP4`, `TIKTOK_MEDIA_UNREACHABLE`, `TIKTOK_EXTRACTOR_UNREACHABLE`, `STORAGE_NOT_CONFIGURED` (503), `TIKTOK_UPLOAD_FAILED`. |
+
+Publishing stays `POST /api/marketplace/listings` (or `/api/scout/listings`).
+The form submits the imported `videoUrl` **plus** the canonical
+`tiktokVideoUrl` **plus** `tiktokImport: true`:
+
+* `planListingMedia` accepts that pair only via `platformImportedVideo`, and
+  keeps both the stored MP4 (native player) and the TikTok link (attribution,
+  "Open on TikTok", Anti-Scam Audit handle/denylist checks). Any other
+  video + TikTok combination still answers `MEDIA_CONFLICT`, and a TikTok link
+  alone still answers `VIDEO_FIRST_REQUIRED` for R2-capable accounts.
+* `scout_only` accounts still cannot upload media (presign stays admin-only),
+  but they **may** publish a walkthrough the platform imported for them: the
+  route re-verifies storage is configured, the URL is inside `R2_PUBLIC_URL`,
+  the object key is inside `listings/<agentId>/`, and the bytes are really an
+  MP4 before `platformImportedVideo` unlocks. Everything else keeps
+  `SCOUT_R2_UPLOADS_DISABLED`.
+* Guardrails unchanged: single-room listings are still rejected
+  (`validateUnitType`), the viewing fee is **never** auto-filled from a TikTok
+  caption (`TIKTOK_IMPORT_FEE_NOTE`) and public cards only show a figure the
+  scout entered themselves, and no M-Pesa Till / personal payment details are
+  ever part of an import response, share message, alert or booking flow. The
+  agency desk line stays `0722712935`.
 
 ## Viewing fee + approximate locations (migration `0023`)
 
@@ -115,6 +155,7 @@ Reply = top 3 available houses (title, unit, estate, rent, deposit, verified age
 
 ```bash
 npm run test:marketplace   # DDL idempotency, publishing block, ownership, filters, parser, HMAC, replay protection, R2 presign vector, CORS, TikTok parsing and short links, media planner, agent key, CSP, /houses metadata
+npm run test:tiktok-import # TikTok → MP4 import: extractor payload shapes, host allowlist, MP4/Content-Type/size guards, storage upload, typed failures, import-aware media planner, both forms + routes wired, native-player precedence
 npm run test:scout         # Scout Portal + Anti-Scam gate: viewing fee (null/500/422), public feed notices, approximate Eldoret locations, patch↔bundle sync
 npm run check:ddl          # repository-wide DDL guard (includes 0020, 0021, 0022 and 0023)
 ```

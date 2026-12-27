@@ -1301,3 +1301,51 @@ test("edge scope: scout preview API allowed, agent preview API stays scout-isola
   assert.notEqual(middleware(scoutReq("/scout?shared=1&url=https://vm.tiktok.com/ZMabc/")).status, 403);
 });
 
+
+test("scout activation links: hashed single-use 24h tokens, desk contact, no OTP for activation, no payment text", () => {
+  const activation = readFileSync(path.join(ROOT, "src/lib/marketplace/scout-activation.ts"), "utf8");
+  const activate = readFileSync(path.join(ROOT, "src/app/api/scout/activate/route.ts"), "utf8");
+  const register = readFileSync(path.join(ROOT, "src/app/api/scout/register/route.ts"), "utf8");
+  const login = readFileSync(path.join(ROOT, "src/app/api/scout/login/route.ts"), "utf8");
+  const admin = readFileSync(path.join(ROOT, "src/app/api/marketplace/admin/agents/[id]/route.ts"), "utf8");
+  const queue = readFileSync(path.join(ROOT, "src/components/marketplace/AdminQueue.tsx"), "utf8");
+  const registrationForm = readFileSync(path.join(ROOT, "src/components/scout/ScoutRegistrationForm.tsx"), "utf8");
+  const desk = readFileSync(path.join(ROOT, "src/lib/marketplace/scout-desk.ts"), "utf8");
+
+  // 32-byte random token, hash-only storage, 24h expiry.
+  assert.match(activation, /crypto\.randomBytes\(32\)\.toString\("hex"\)/);
+  assert.match(activation, /createHash\("sha256"\)/);
+  assert.match(activation, /24 \* 60 \* 60 \* 1000/);
+  assert.match(activation, /\/scout\/activate\/\$\{rawToken\}/);
+  // Strictly single-use: the consume is one conditional UPDATE that clears the hash.
+  assert.match(activation, /activationTokenHash: null,\s*activationExpiresAt: null/);
+  assert.match(activation, /gt\(marketplaceAgents\.activationExpiresAt, now\)/);
+  assert.equal(/Date\.now\(\)|findFirst/.test(activation), false, "consume must be a single atomic UPDATE");
+
+  // Activation is POST-only (prefetchers must not burn the token) and never signs in.
+  assert.match(activate, /export async function POST/);
+  assert.equal(/export async function GET/.test(activate), false);
+  assert.match(activate, /redirect: "\/scout\/login\?activated=1"/);
+
+  // Registration: no OTP, the raw link is never returned to the public caller.
+  assert.match(register, /issueScoutActivation\(/);
+  assert.equal(/issueScoutVerification|rawToken|activationUrl/.test(register), false);
+  assert.match(register, /activationRequired: true/);
+  assert.match(registrationForm, /Waiting for your activation link/);
+
+  // Login: unactivated scouts get the desk contact, SKIP bypass still honoured.
+  assert.match(login, /ACTIVATION_REQUIRED/);
+  assert.match(login, /loginBypassActive/);
+
+  // Admin: fresh link per action, session-gated, audit excludes the raw token.
+  assert.match(admin, /action === "activation_link"/);
+  assert.match(admin, /requireMarketplaceAdmin/);
+  assert.match(queue, /Copy Activation Link/);
+  assert.match(queue, /Awaiting activation/);
+
+  // Guardrails: desk line exact; no Till or viewing-fee text in the new scout surfaces.
+  assert.equal(desk.includes('"0722712935"'), true);
+  for (const source of [activation, activate, admin, queue, registrationForm]) {
+    assert.equal(/9597373|Beavon Atambo|viewing fee/i.test(source), false);
+  }
+});

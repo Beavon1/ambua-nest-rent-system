@@ -11,13 +11,9 @@ import {
   parseScoutRegistration,
   scoutPasswordSchema,
 } from "@/lib/marketplace/scout-registration";
-import {
-  hashScoutPassword,
-  issueScoutVerification,
-  publicScoutDelivery,
-  scoutDeliveryNotice,
-  ScoutVerificationRateLimitError,
-} from "@/lib/marketplace/scout-auth";
+import { hashScoutPassword } from "@/lib/marketplace/scout-auth";
+import { issueScoutActivation, SCOUT_DESK_PHONE } from "@/lib/marketplace/scout-activation";
+import { appBaseUrl } from "@/lib/app-url";
 import { primaryAgencyForScout, scoutAgentDto } from "@/lib/marketplace/scout-server";
 
 export const dynamic = "force-dynamic";
@@ -100,13 +96,10 @@ export async function POST(request: NextRequest) {
         })
         .returning();
 
-      // One code is generated here, hashed, and handed to both delivery
-      // channels. It is deliberately absent from the HTTP response.
-      const issued = await issueScoutVerification({
-        agent,
-        purpose: "registration",
-        idempotencyKey: `registration:${agent.id}`,
-      });
+      // Mint the first one-time activation link (hash stored, 24h expiry). The
+      // raw link is deliberately NOT returned: this endpoint is public, and the
+      // desk hands the link to the scout out-of-band from the admin console.
+      await issueScoutActivation({ agent, baseUrl: appBaseUrl(request) });
       const [updatedAgent] = await db
         .select()
         .from(marketplaceAgents)
@@ -122,28 +115,24 @@ export async function POST(request: NextRequest) {
         action: "scout.registration",
         entityType: "marketplace_agent",
         entityId: agent.id,
-        summary: `Scout registered: ${agent.fullName} (${agent.verificationStatus}); phone verification required`,
+        summary: `Scout registered: ${agent.fullName} (${agent.verificationStatus}); activation link issued (awaiting desk delivery)`,
         after: { county: agent.primaryCounty, city: agent.primaryCity, estates: agent.operatingEstates, tiktokHandle: agent.tiktokHandle },
         ip,
         userAgent: request.headers.get("user-agent") ?? "",
       });
 
-      const delivery = publicScoutDelivery(issued.delivery);
       return Response.json(
         {
           ok: true,
           agent: scoutAgentDto(updatedAgent ?? agent),
-          verificationRequired: true,
-          delivery,
-          redirect: "/scout/verify",
-          message: `Your profile was created. ${scoutDeliveryNotice(delivery)}`,
+          activationRequired: true,
+          deskPhone: SCOUT_DESK_PHONE,
+          redirect: "/scout/login",
+          message: `Your profile is created. Ambua Nest Realty will send your one-time activation link. For help, call ${SCOUT_DESK_PHONE}.`,
         },
         { status: 201, headers: { "Cache-Control": "no-store" } }
       );
     } catch (error) {
-      if (error instanceof ScoutVerificationRateLimitError) {
-        return rateLimitResponse(error.retryAfterMs);
-      }
       if (isUniqueViolation(error)) {
         return Response.json({ error: "That phone number or scout identity is already registered.", code: "SCOUT_ALREADY_REGISTERED" }, { status: 409 });
       }

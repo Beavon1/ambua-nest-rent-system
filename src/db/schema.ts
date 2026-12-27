@@ -3577,6 +3577,10 @@ export const marketplaceAgents = pgTable(
     registrationCodeHash: text("registration_code_hash").notNull().default(""),
     registrationCodeExpiresAt: timestamp("registration_code_expires_at", { withTimezone: true }),
     registrationCodeConsumedAt: timestamp("registration_code_consumed_at", { withTimezone: true }),
+    /** SHA-256 of the current one-time activation link token; plaintext is never stored. */
+    activationTokenHash: text("activation_token_hash"),
+    /** Activation links are valid for 24 hours and are cleared once used. */
+    activationExpiresAt: timestamp("activation_expires_at", { withTimezone: true }),
     verificationNote: text("verification_note").notNull().default(""),
     verifiedBy: text("verified_by").notNull().default(""),
     verifiedAt: timestamp("verified_at", { withTimezone: true }),

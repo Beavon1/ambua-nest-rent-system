@@ -15,6 +15,7 @@ import {
 } from "@/lib/rate-limit";
 import { createScoutSession, scoutAgentDto } from "@/lib/marketplace/scout-server";
 import { scoutLoginOtpBypassEnabled, verifyScoutPassword } from "@/lib/marketplace/scout-auth";
+import { SCOUT_DESK_PHONE } from "@/lib/marketplace/scout-activation";
 import { withSessionCookie } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -83,8 +84,14 @@ export async function POST(request: NextRequest) {
       !agent.phoneVerifiedAt &&
       (agent.verificationStatus !== "verified" || Boolean(agent.registrationCodeHash))
     ) {
+      // No SMS/WhatsApp code is sent for activation any more: the desk issues a
+      // one-time activation link from the admin console and sends it to the scout.
       return Response.json(
-        { error: "Confirm your phone with the one-time registration or recovery code first.", code: "PHONE_VERIFICATION_REQUIRED" },
+        {
+          error: `Your Scout account is awaiting its activation link from Ambua Nest Realty. Call ${SCOUT_DESK_PHONE} if you have not received it.`,
+          code: "ACTIVATION_REQUIRED",
+          deskPhone: SCOUT_DESK_PHONE,
+        },
         { status: 403, headers: { "Cache-Control": "no-store" } }
       );
     }

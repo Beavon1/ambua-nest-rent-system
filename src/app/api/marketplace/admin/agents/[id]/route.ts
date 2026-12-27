@@ -21,6 +21,7 @@ import {
   scoutLoginOtpBypassEnabled,
 } from "@/lib/marketplace/scout-auth";
 import { appBaseUrl } from "@/lib/app-url";
+import { issueScoutActivation, SCOUT_DESK_PHONE } from "@/lib/marketplace/scout-activation";
 import { rateLimitResponse } from "@/lib/rate-limit";
 import { shouldQueueHouseAlerts } from "@/lib/marketplace/house-alerts";
 import { queueHouseAlertMatchesSafely } from "@/lib/marketplace/house-alert-queue";
@@ -37,6 +38,7 @@ const schema = z.object({
     "reset_password",
     "reset_password_link",
     "reset_password_code",
+    "activation_link",
   ]),
   note: z.string().trim().max(300).optional().default(""),
   allowedSecondaryHandles: z.array(z.string().trim().max(120)).max(20).optional(),
@@ -68,6 +70,41 @@ export const PATCH = withStructuredErrors(async (request: NextRequest, context: 
     const { id } = await context.params;
     const [agent] = await db.select().from(marketplaceAgents).where(eq(marketplaceAgents.id, id)).limit(1);
     if (!agent) return notFoundResponse("Agent not found");
+    if (parsed.data.action === "activation_link") {
+      // Mints a fresh 24h single-use link. Any previous link stops working at
+      // once because only the newest hash is stored.
+      if (agent.accountType !== "scout_only") {
+        return Response.json({ error: "Activation links apply only to Scout profiles.", code: "SCOUT_REQUIRED" }, { status: 400 });
+      }
+      if (agent.verificationStatus === "suspended") {
+        return Response.json({ error: "Restore the scout to pending or verified before issuing an activation link.", code: "SCOUT_SUSPENDED" }, { status: 409 });
+      }
+      const issued = await issueScoutActivation({ agent, baseUrl: appBaseUrl(request) });
+      await writeAuditLog({
+        agencyId: actor.agencyId,
+        actor,
+        action: "marketplace.agent.activation_link",
+        entityType: "marketplace_agent",
+        entityId: id,
+        // The raw link is deliberately NOT written to the audit row.
+        summary: `${agent.fullName} activation link issued by support (24h, single use); verification and trust unchanged`,
+        before: { verificationStatus: agent.verificationStatus, phoneVerified: Boolean(agent.phoneVerifiedAt) },
+        after: { verificationStatus: agent.verificationStatus, expiresAt: issued.expiresAt.toISOString() },
+        ip: request.headers.get("x-forwarded-for") ?? "",
+        userAgent: request.headers.get("user-agent") ?? "",
+      });
+      return Response.json(
+        {
+          ok: true,
+          agent: adminMarketplaceAgentDto(agent),
+          activationUrl: issued.url,
+          activationExpiresAt: issued.expiresAt.toISOString(),
+          deskPhone: SCOUT_DESK_PHONE,
+          message: "Activation link ready. Copy it and send it to the scout; it works once and expires in 24 hours.",
+        },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
     const isResetPasswordAction = ["reset_password", "reset_password_link", "reset_password_code"].includes(parsed.data.action);
     if (isResetPasswordAction) {
       if (agent.accountType !== "scout_only") {

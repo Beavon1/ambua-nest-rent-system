@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { marketplaceAgents } from "@/db/schema";
 import { normalizeKenyanPhone } from "@/lib/phone";
 import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/rate-limit";
+import { SCOUT_DESK_PHONE } from "@/lib/marketplace/scout-activation";
 import {
   issueScoutVerification,
   publicScoutDelivery,
@@ -50,6 +51,18 @@ export async function POST(request: NextRequest) {
     }
     if (agent.verificationStatus === "suspended") {
       return Response.json({ error: "This Scout account is suspended. Contact Ambua Nest Realty.", code: "SCOUT_SUSPENDED" }, { status: 403 });
+    }
+    // Pending scouts who have never been activated get no code: the desk sends
+    // them a one-time activation link instead (no SMS/WhatsApp cost).
+    if (agent.verificationStatus === "pending" && !agent.phoneVerifiedAt) {
+      return Response.json(
+        {
+          error: `Your Scout account is awaiting its activation link from Ambua Nest Realty. Call ${SCOUT_DESK_PHONE} if you have not received it.`,
+          code: "ACTIVATION_REQUIRED",
+          deskPhone: SCOUT_DESK_PHONE,
+        },
+        { status: 409, headers: { "Cache-Control": "no-store" } }
+      );
     }
 
     let purpose: ScoutRecoveryPurpose = parsed.data.purpose === "set_password"

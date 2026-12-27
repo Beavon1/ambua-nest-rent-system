@@ -1,14 +1,16 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { BadgeCheck, ShieldCheck } from "lucide-react";
 import { api, card, errorText, field, Field, primaryButton } from "@/components/ui-kit";
 import { ELDORET_AREAS, HOUSE_REQUEST_AREA_OPTIONS } from "@/lib/marketplace/constants";
-import { ScoutVerificationForm } from "./ScoutVerificationForm";
+import { SCOUT_DESK_PHONE } from "@/lib/marketplace/scout-desk";
 
 interface RegistrationResult {
   agent: { fullName: string; verificationStatus: string };
-  verificationRequired: boolean;
+  activationRequired: boolean;
+  deskPhone?: string;
   message?: string;
 }
 
@@ -64,10 +66,15 @@ export function ScoutRegistrationForm() {
           <BadgeCheck className="h-6 w-6" />
           <div>
             <h2 className="text-lg font-extrabold">Scout profile created</h2>
-            <p className="mt-1 text-sm text-slate-600">{result.agent.fullName} · {result.agent.verificationStatus}. {result.message ?? "Check both SMS and WhatsApp for your code; it is never shown in this response."}</p>
+            <p className="mt-1 text-sm text-slate-600">{result.agent.fullName} · {result.agent.verificationStatus}.</p>
           </div>
         </div>
-        <ScoutVerificationForm initialPhone={callPhone} />
+        <div className={`${card} space-y-2 text-sm text-slate-700`}>
+          <p className="font-extrabold text-slate-900">Waiting for your activation link</p>
+          <p>{result.message ?? `Your account awaits its one-time activation link from Ambua Nest Realty. No SMS or WhatsApp code is needed.`}</p>
+          <p>The link works once and expires 24 hours after it is sent. If you have not received it, call the desk on <span className="font-bold">{result.deskPhone ?? SCOUT_DESK_PHONE}</span>.</p>
+          <p className="text-xs text-slate-500">Once activated, <Link href="/scout/login" className="font-bold text-forest underline">sign in with your password</Link>.</p>
+        </div>
       </section>
     );
   }
@@ -76,7 +83,7 @@ export function ScoutRegistrationForm() {
     <form onSubmit={submit} className={`${card} space-y-4`}>
       <div className="flex items-start gap-3">
         <ShieldCheck className="mt-0.5 h-6 w-6 shrink-0 text-forest" />
-        <div><h2 className="text-lg font-extrabold text-slate-900">Become an Ambua Nest Realty scout</h2><p className="mt-1 text-xs text-slate-500">Register your identity, choose a password and verify your phone by SMS and WhatsApp.</p></div>
+        <div><h2 className="text-lg font-extrabold text-slate-900">Become an Ambua Nest Realty scout</h2><p className="mt-1 text-xs text-slate-500">Register your identity and choose a password. Ambua Nest Realty then sends a one-time activation link to confirm your phone.</p></div>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Full name"><input className={field} required minLength={2} maxLength={120} value={fullName} onChange={(e) => setFullName(e.target.value)} autoComplete="name" /></Field>

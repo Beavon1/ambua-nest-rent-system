@@ -5,11 +5,11 @@ Subject: [PATCH] Houses feed: dark media placeholder + 4:5 frame, readable
  filter chips
 
 ---
- houses/index.html | 792 +++++++++++++++++++++++++++++++++++++++++-----
- 1 file changed, 706 insertions(+), 86 deletions(-)
+ houses/index.html | 797 ++++++++++++++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 711 insertions(+), 86 deletions(-)
 
 diff --git a/houses/index.html b/houses/index.html
-index 9933364..acca70d 100644
+index 9933364..d7c6106 100644
 --- a/houses/index.html
 +++ b/houses/index.html
 @@ -3,7 +3,8 @@
@@ -113,7 +113,7 @@ index 9933364..acca70d 100644
      .empty { height:100dvh; scroll-snap-align:start; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:0 32px; text-align:center; }
      .empty h2 { margin:0; font-size:20px; font-weight:800; } .empty p { margin:0; font-size:14px; color:rgba(255,255,255,.7); }
      .btn-green { border:0; border-radius:999px; padding:12px 20px; font-size:14px; font-weight:800; color:#000; background:#10b981; cursor:pointer; }
-@@ -81,8 +103,57 @@
+@@ -81,8 +103,62 @@
      .ok { border-radius:12px; background:#ecfdf5; color:#065f46; padding:12px; font-size:14px; font-weight:600; }
      .err { color:#e11d48; font-size:12px; font-weight:600; margin:0 0 8px; }
      .honey { position:absolute; left:-9999px; }
@@ -150,8 +150,13 @@ index 9933364..acca70d 100644
 +    .partner-card .actions .call { background:var(--forest); color:#fff; border-color:var(--forest); }
 +    .partner-card .partner-disclosure { font-size:10px; font-style:italic; color:#94a3b8; margin-top:8px; }
 +    .verified-badge { display:inline-flex; align-items:center; gap:3px; border-radius:999px; background:#ecfdf5; color:#065f46; padding:2px 8px; font-size:10px; font-weight:700; }
-+    .rating-badge { display:inline-flex; align-items:center; gap:4px; border-radius:999px; background:#fef3c7; color:#92400e; padding:2px 8px; font-size:11px; font-weight:700; cursor:pointer; border:none; }
-+    .rating-badge.empty { background:#f1f5f9; color:#64748b; }
++    /* Compact inline rating pill. The unrated button carries the modifier class
++       "empty", which collides with the full-height .empty feed placeholder rule
++       above — so every box property is pinned here (height/width auto, position
++       static, row direction, scroll-snap-align none). This keeps the badge a
++       small inline chip beside "New hunter" instead of a 100dvh white pill. */
++    .rating-badge { display:inline-flex; flex-direction:row; align-items:center; justify-content:center; gap:4px; height:auto; width:auto; min-height:0; min-width:0; position:static; flex:0 0 auto; overflow:hidden; white-space:nowrap; border-radius:999px; background:#fef3c7; color:#92400e; padding:2px 8px; font-size:11px; font-weight:700; line-height:1.4; text-align:center; scroll-snap-align:none; cursor:pointer; border:none; }
++    .rating-badge.empty { height:auto; width:auto; padding:2px 8px; background:#f1f5f9; color:#64748b; }
 +    .commitment-note { display:block; margin-top:6px; border-radius:8px; background:#f8fafc; border:1px solid #e2e8f0; padding:8px 10px; font-size:11px; color:#475569; }
 +    .commitment-note strong { color:#1e293b; }
 +    .rating-modal-bg { position:fixed; inset:0; z-index:50; display:flex; align-items:flex-end; justify-content:center; background:rgba(0,0,0,.6); }
@@ -171,7 +176,7 @@ index 9933364..acca70d 100644
    </style>
  </head>
  <body>
-@@ -90,10 +161,11 @@
+@@ -90,10 +166,11 @@
      <header class="top">
        <div class="brand">
          <small>Ambua Nest Realty</small>
@@ -184,7 +189,7 @@ index 9933364..acca70d 100644
          <button id="codeClear" class="pill hidden"></button>
          <button id="openFilters" class="pill">⚙ Filters</button>
        </div>
-@@ -102,37 +174,111 @@
+@@ -102,37 +179,111 @@
      <main id="feed" class="feed"></main>
    </div>
  
@@ -303,7 +308,7 @@ index 9933364..acca70d 100644
        if (state.type) q.set('type', state.type);
        if (state.area) q.set('area', state.area);
        if (state.maxRent) q.set('max_rent', String(state.maxRent));
-@@ -144,43 +290,82 @@
+@@ -144,43 +295,82 @@
        var html = '<button class="chip' + (!state.type ? ' active' : '') + '" data-type="">All</button>';
        TYPES.forEach(function (t) { html += '<button class="chip' + (state.type === t[0] ? ' active' : '') + '" data-type="' + t[0] + '">' + t[1] + '</button>'; });
        chips.innerHTML = html;
@@ -408,7 +413,7 @@ index 9933364..acca70d 100644
        }
        if (state.loading) html += '<div class="empty"><div class="spin"></div></div>';
        if (state.hasMore && !state.loading) html += '<div class="more"><button class="pill" data-more>Load more houses</button></div>';
-@@ -189,24 +374,50 @@
+@@ -189,24 +379,50 @@
        count.textContent = state.total ? state.total + ' verified ' + (state.total === 1 ? 'listing' : 'listings') : 'Verified video walkthroughs';
        renderChips();
        observeVideos();
@@ -464,7 +469,7 @@ index 9933364..acca70d 100644
      }
  
      function load(offset) {
-@@ -214,8 +425,10 @@
+@@ -214,8 +430,10 @@
        if (offset === 0) { state.items = []; }
        syncUrl(); render();
        var q = new URLSearchParams();
@@ -477,7 +482,7 @@ index 9933364..acca70d 100644
        if (state.area) q.set('area', state.area);
        if (state.maxRent) q.set('max_rent', String(state.maxRent));
        q.set('limit', '20'); q.set('offset', String(offset));
-@@ -223,19 +436,45 @@
+@@ -223,19 +441,45 @@
          .then(function (r) { if (!r.ok) throw new Error('Feed unavailable (' + r.status + ')'); return r.json(); })
          .then(function (d) { state.items = offset === 0 ? d.items : state.items.concat(d.items); state.total = d.total; state.hasMore = d.page.hasMore; })
          .catch(function (e) { state.error = e.message || 'Could not load houses.'; })
@@ -528,7 +533,7 @@ index 9933364..acca70d 100644
          return;
        }
        if (t.hasAttribute('data-inquire')) { var c2 = t.getAttribute('data-inquire'); openInquiry(state.items.find(function (x) { return x.listingCode === c2; })); }
-@@ -249,65 +488,443 @@
+@@ -249,65 +493,443 @@
      }
      function closeSheet() { sheets.innerHTML = ''; }
      function lchips(name, items, selected, multi) {
@@ -991,7 +996,7 @@ index 9933364..acca70d 100644
        });
      }
  
-@@ -318,7 +935,10 @@
+@@ -318,7 +940,10 @@
      if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
  
      if (location.hash === '#request') setTimeout(openRequest, 300);
@@ -1002,6 +1007,3 @@ index 9933364..acca70d 100644
    })();
    </script>
  </body>
--- 
-2.39.5
-

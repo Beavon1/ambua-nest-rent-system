@@ -98,7 +98,7 @@ npm run test:houses-update    # tags, share text, ?listing=, scout edge scope
 npm run test:scout            # incl. patch byte-identity vs this bundle
 ```
 
-`www-site/sw.js` is versioned (`anr-www-v6`): bump the `CACHE` suffix
+`www-site/sw.js` is versioned (`anr-www-v7`): bump the `CACHE` suffix
 whenever `houses/index.html` changes so returning visitors bust the old
 app shell. The patch (`ambuanestrealty-site.patch`, base blob `9933364`)
 must be regenerated against that base whenever the bundle changes —

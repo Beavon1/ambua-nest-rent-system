@@ -124,3 +124,38 @@ The houses filter bar now uses these categories (no single-room option):
 ### Deployment paths:
 - **Portal** (`portal.ambuanestrealty.co.ke/houses`): Next.js server-rendered, uses the DB-backed API
 - **GitHub Pages** (`www.ambuanestrealty.co.ke/houses/`): Static HTML with JS that calls the portal API (CORS-enabled), with localStorage fallback for offline/portal-down scenarios
+
+---
+
+## 2026-12-27 — Mobile rating-badge overflow fix (/houses)
+
+**Bug:** On mobile, `<button class="rating-badge empty">No ratings yet</button>` rendered as a tall
+vertical white pill stretching from the top-right behind **Filters** down through the badge itself.
+
+**Root cause:** The unrated badge's modifier class `empty` collided with the generic
+`.empty { height:100dvh; flex-direction:column; padding:0 32px; scroll-snap-align:start; … }`
+feed-placeholder rule in `www-site/houses/index.html`. The badge inherited `height:100dvh`
+(and the other box properties) because `.rating-badge` did not pin them.
+
+**Fix (`www-site/houses/index.html`):** `.rating-badge` is now a fully pinned compact inline pill —
+`display:inline-flex; flex-direction:row; align-items:center; height:auto; width:auto;
+min-height:0; min-width:0; position:static; flex:0 0 auto; overflow:hidden; white-space:nowrap;
+border-radius:999px; padding:2px 8px; scroll-snap-align:none;` — and `.rating-badge.empty`
+(higher specificity) re-pins `height/width/padding` so the collision can never resurface.
+The badge now sits inline beside **New hunter** with zero vertical overflow (covers listing
+strips and Move-In partner cards alike).
+
+**Also:** `www-site/sw.js` cache bumped `anr-www-v6` → `anr-www-v7` (stale app-shell bust);
+`www-site/ambuanestrealty-site.patch` regenerated so its post-image blob (`d7c6106`) matches the
+bundled `houses/index.html` byte-for-byte.
+
+**Verification:**
+```
+✅ npm run verify:github-pages — all checks pass
+✅ npm run typecheck — clean
+✅ npm run build — successful (with build-time DATABASE_URL placeholder)
+```
+
+**Preserved:** readable filter chips (All, Bedsitter, 1–5 Bedroom, Own Compound, Commercial Shop),
+single rooms excluded, desk line 0722 712 935 intact, Till 9597373 still redacted from public
+listings/alerts via `publicText()`.

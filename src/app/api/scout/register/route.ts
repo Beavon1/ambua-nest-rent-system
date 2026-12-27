@@ -15,6 +15,7 @@ import {
   hashScoutPassword,
   issueScoutVerification,
   publicScoutDelivery,
+  scoutDeliveryNotice,
   ScoutVerificationRateLimitError,
 } from "@/lib/marketplace/scout-auth";
 import { primaryAgencyForScout, scoutAgentDto } from "@/lib/marketplace/scout-server";
@@ -128,7 +129,6 @@ export async function POST(request: NextRequest) {
       });
 
       const delivery = publicScoutDelivery(issued.delivery);
-      const deliveryFailed = delivery.sms !== "sent" || delivery.whatsapp !== "sent";
       return Response.json(
         {
           ok: true,
@@ -136,9 +136,7 @@ export async function POST(request: NextRequest) {
           verificationRequired: true,
           delivery,
           redirect: "/scout/verify",
-          message: deliveryFailed
-            ? "Your profile was created, but code delivery was not confirmed on both channels. Use Send a new code on the verification screen or contact Ambua Nest Realty support."
-            : "Check both SMS and WhatsApp for your one-time code, then enter it to verify your phone.",
+          message: `Your profile was created. ${scoutDeliveryNotice(delivery)}`,
         },
         { status: 201, headers: { "Cache-Control": "no-store" } }
       );

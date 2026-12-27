@@ -92,6 +92,10 @@ export interface SendWhatsAppTextResult {
   error: string;
   /** Meta's numeric error code (0 when the call succeeded or never happened). */
   errorCode: number;
+  /** Graph HTTP status on a cloud failure (0 when no HTTP response). */
+  httpStatus?: number;
+  /** Meta support trace id on a cloud failure. */
+  fbtraceId?: string;
   provider: "cloud" | "manual";
   waLinkTo: string;
   /** Body actually handed to WhatsApp (text mode). */
@@ -107,6 +111,12 @@ export interface SendWhatsAppTemplateInput {
   languageCode?: string;
   /** Ordered `{{1}}`, `{{2}}` … body parameters. */
   bodyParameters: string[];
+  /**
+   * Meta Authentication templates: when set, a `button` component with
+   * `sub_type: "url"` and index 0 carries the code as the copy-code parameter.
+   * Required whenever the approved template includes a copy-code button.
+   */
+  copyCodeButton?: { code: string };
   relatedType?: WhatsAppRelatedType;
   relatedId?: string;
   /** Rendered text kept in the delivery log so the log stays human-readable. */
@@ -119,6 +129,10 @@ export interface SendWhatsAppTemplateResult {
   logId: string;
   error: string;
   errorCode: number;
+  /** Graph HTTP status on a cloud failure (0 when no HTTP response). */
+  httpStatus?: number;
+  /** Meta support trace id on a cloud failure. */
+  fbtraceId?: string;
   provider: "cloud" | "manual";
   waLinkTo: string;
   templateName: string;
@@ -128,11 +142,51 @@ interface GraphError {
   message?: string;
   code?: number;
   error_subcode?: number;
+  error_user_msg?: string;
+  fbtrace_id?: string;
 }
 
 interface GraphResponse {
   messages?: Array<{ id?: string }>;
   error?: GraphError;
+}
+
+/**
+ * Builds a full, operator-readable description of a failed Graph send and logs
+ * it. Keeps the HTTP status, `error.code`, `error.error_subcode`,
+ * `error.message` and `fbtrace_id` (Meta's support handle). Never drops the
+ * error silently. The phone is masked to its last four digits in logs.
+ */
+export function describeGraphFailure(input: {
+  context: string;
+  httpStatus: number;
+  json: GraphResponse;
+  to: string;
+}): { error: string; errorCode: number; httpStatus: number; fbtraceId: string } {
+  const graph = input.json.error ?? {};
+  const code = Number(graph.code ?? 0);
+  const subcode = Number(graph.error_subcode ?? 0);
+  const message = graph.message || input.json.error?.error_user_msg || "";
+  const fbtraceId = graph.fbtrace_id ?? "";
+  const error = [
+    `${input.context} HTTP ${input.httpStatus}`,
+    code ? `code ${code}` : "",
+    subcode ? `subcode ${subcode}` : "",
+    message || "no error message from Graph",
+    fbtraceId ? `fbtrace_id ${fbtraceId}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  console.error("[whatsapp] Graph API send failed", {
+    context: input.context,
+    httpStatus: input.httpStatus,
+    errorCode: code,
+    errorSubcode: subcode,
+    errorMessage: message,
+    fbtrace_id: fbtraceId,
+    toLast4: input.to.slice(-4),
+  });
+  return { error: error.slice(0, 400), errorCode: code, httpStatus: input.httpStatus, fbtraceId };
 }
 
 /** Template body parameters must be single-line and short. */
@@ -320,24 +374,29 @@ export async function sendWhatsAppText(
 
     const json = (await response.json().catch(() => ({}))) as GraphResponse;
 
-    if (!response.ok) {
-      const error =
-        json.error?.message || `WhatsApp Cloud API HTTP ${response.status}`;
-      const errorCode = Number(json.error?.code ?? 0);
-      await markMessageFailed(pending.id, error);
+    if (!response.ok || json.error) {
+      const failure = describeGraphFailure({
+        context: "WhatsApp text",
+        httpStatus: response.status,
+        json,
+        to: msisdn,
+      });
+      await markMessageFailed(pending.id, failure.error);
       await settleOutbound({
         id: queueId,
         agencyId: input.agencyId,
         status: "failed",
-        error,
+        error: failure.error,
         credentialSource: config.source,
       });
       return {
         status: "failed",
         waMessageId: "",
         logId: pending.id,
-        error,
-        errorCode,
+        error: failure.error,
+        errorCode: failure.errorCode,
+        httpStatus: failure.httpStatus,
+        fbtraceId: failure.fbtraceId,
         provider: "cloud",
         waLinkTo: msisdn,
         body,
@@ -398,6 +457,33 @@ export async function sendWhatsAppText(
  * Sends an approved Utility template. Outside the 24-hour window this is the
  * only delivery Meta permits, so notices and water reminders fall back here.
  */
+/**
+ * Template components. Body parameters are always first. An Authentication
+ * template's copy-code button is a `url` button at index 0 whose single text
+ * parameter is the code (Meta's copy_code shape).
+ */
+export function buildTemplateComponents(
+  parameters: string[],
+  copyCodeButton?: { code: string }
+): Array<Record<string, unknown>> {
+  const components: Array<Record<string, unknown>> = [];
+  if (parameters.length > 0) {
+    components.push({
+      type: "body",
+      parameters: parameters.map((text) => ({ type: "text", text })),
+    });
+  }
+  if (copyCodeButton) {
+    components.push({
+      type: "button",
+      sub_type: "url",
+      index: "0",
+      parameters: [{ type: "text", text: sanitizeTemplateParameter(copyCodeButton.code, 15) }],
+    });
+  }
+  return components;
+}
+
 export async function sendWhatsAppTemplate(
   input: SendWhatsAppTemplateInput
 ): Promise<SendWhatsAppTemplateResult> {
@@ -556,18 +642,7 @@ export async function sendWhatsAppTemplate(
           template: {
             name: input.templateName,
             language: { code: languageCode },
-            components:
-              parameters.length > 0
-                ? [
-                    {
-                      type: "body",
-                      parameters: parameters.map((text) => ({
-                        type: "text",
-                        text,
-                      })),
-                    },
-                  ]
-                : [],
+            components: buildTemplateComponents(parameters, input.copyCodeButton),
           },
         }),
       }
@@ -575,25 +650,29 @@ export async function sendWhatsAppTemplate(
 
     const json = (await response.json().catch(() => ({}))) as GraphResponse;
 
-    if (!response.ok) {
-      const error =
-        json.error?.message ||
-        `WhatsApp Cloud API template HTTP ${response.status}`;
-      const errorCode = Number(json.error?.code ?? 0);
-      await markMessageFailed(pending.id, error);
+    if (!response.ok || json.error) {
+      const failure = describeGraphFailure({
+        context: `WhatsApp template ${input.templateName}`,
+        httpStatus: response.status,
+        json,
+        to: msisdn,
+      });
+      await markMessageFailed(pending.id, failure.error);
       await settleOutbound({
         id: queueId,
         agencyId: input.agencyId,
         status: "failed",
-        error,
+        error: failure.error,
         credentialSource: config.source,
       });
       return {
         status: "failed",
         waMessageId: "",
         logId: pending.id,
-        error,
-        errorCode,
+        error: failure.error,
+        errorCode: failure.errorCode,
+        httpStatus: failure.httpStatus,
+        fbtraceId: failure.fbtraceId,
         provider: "cloud",
         waLinkTo: msisdn,
         templateName: input.templateName,

@@ -36,6 +36,18 @@ export const SCOUT_VERIFICATION_TTL_MS = 15 * 60 * 1000;
 export const SCOUT_VERIFICATION_CODE_LENGTH = 6;
 export const SCOUT_VERIFICATION_RATE_LIMIT = 3;
 export const SCOUT_VERIFICATION_RATE_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * Scout OTP rate-limit keys (in-memory `checkRateLimit` / `checkFailureRateLimit`).
+ * Each key's identity is listed so an operator can tell what is being throttled.
+ *
+ * - `scout-register`               identity: client IP            — public registration
+ * - `scout-verify-request`         identity: client IP            — every code-submit request (30 / 5 min)
+ * - `scout-verify`                 identity: client IP            — failed code attempts (10 / 15 min)
+ * - `scout-verify-resend`          identity: `${ip}:${phone}`     — public "send a new code" recovery (5 / 15 min)
+ * - `scout-verification-${purpose}` identity: agent id            — codes issued per agent (3 / 15 min)
+ * - `scout-admin-reset-${purpose}`  identity: agent id            — admin-issued reset tokens
+ */
 /** Allow an in-flight dual-channel dispatch to finish before recovering it. */
 export const SCOUT_DELIVERY_RECOVERY_AFTER_MS = 60_000;
 
@@ -251,12 +263,22 @@ async function sendScoutWhatsApp(
       .where(eq(marketplaceAgents.id, row.agentId))
       .limit(1);
     if (!agent) return { ok: false, providerId: "", error: "Scout workspace not found" };
+    // Meta Authentication template payload: the code is the body `{{1}}`
+    // parameter and the copy-code button parameter. Set
+    // WHATSAPP_SCOUT_OTP_COPY_CODE_BUTTON=false only if the approved template
+    // has no copy-code button (Meta rejects a button component it lacks).
+    const copyCodeButton =
+      process.env.WHATSAPP_SCOUT_OTP_COPY_CODE_BUTTON?.trim().toLowerCase() === "false"
+        ? undefined
+        : { code };
     const result = await sendWhatsAppTemplate({
       agencyId: agent.agencyId,
+      // wa_id: Kenyan E.164 digits without "+" (0718654762 -> 254718654762).
       to: row.whatsappPhone || row.phone,
       templateName,
       languageCode: "en",
       bodyParameters: [code],
+      copyCodeButton,
       bodyPreview: "[Scout verification code — redacted]",
       relatedType: "notice",
       relatedId: row.id,
@@ -812,10 +834,39 @@ export async function consumeScoutVerification(input: {
   });
 }
 
-/** Public, non-sensitive delivery state for UI/support responses. */
+/**
+ * Public, non-sensitive delivery state for UI/support responses. `smsSent` and
+ * `whatsappSent` are the authoritative per-channel answers: true only when that
+ * channel's provider accepted the message. `sms` / `whatsapp` carry the raw
+ * row state (pending | sending | sent | failed) for diagnostics.
+ */
 export function publicScoutDelivery(delivery: ScoutDeliverySummary): {
   sms: string;
   whatsapp: string;
+  smsSent: boolean;
+  whatsappSent: boolean;
 } {
-  return { sms: delivery.sms, whatsapp: delivery.whatsapp };
+  return {
+    sms: delivery.sms,
+    whatsapp: delivery.whatsapp,
+    smsSent: delivery.sms === "sent",
+    whatsappSent: delivery.whatsapp === "sent",
+  };
+}
+
+/**
+ * Customer-facing sentence that matches what actually happened per channel.
+ * Never claims a code was sent on a channel that did not accept it.
+ */
+export function scoutDeliveryNotice(delivery: { smsSent: boolean; whatsappSent: boolean }): string {
+  if (delivery.smsSent && delivery.whatsappSent) {
+    return "Your one-time code was sent by SMS and WhatsApp.";
+  }
+  if (delivery.smsSent) {
+    return "Your one-time code was sent by SMS. WhatsApp delivery failed, so use the SMS code.";
+  }
+  if (delivery.whatsappSent) {
+    return "Your one-time code was sent by WhatsApp. SMS delivery failed, so use the WhatsApp code.";
+  }
+  return "Code delivery failed on both SMS and WhatsApp. Use Send a new code, or contact Ambua Nest Realty support.";
 }

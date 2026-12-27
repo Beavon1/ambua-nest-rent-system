@@ -3,6 +3,7 @@ import crypto from "crypto";
 import type { PoolClient } from "pg";
 import { pool } from "./index";
 import { HOUSE_ALERT_DDL, HOUSE_ALERT_SCHEMA_PROBE, HOUSE_REQUEST_DDL } from "./house-alert-ddl";
+import { VIEWING_BOOKING_DDL, VIEWING_BOOKING_SCHEMA_PROBE } from "./viewing-bookings-ddl";
 
 export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
 
@@ -26,8 +27,9 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  *                client_blacklist (PENDING_REVIEW → ACTIVE / DISPUTED / CLEARED).
  * 2026-12-26.5 — 0027 client house-match consent, publication outbox and delivery queue.
  * 2026-12-26.6 — repair partial public request/alert schema and canonical subscription/outbox tables.
+ * 2026-12-27.1 — public viewing bookings + scout/agent push subscriptions (0029).
  */
-export const BOOTSTRAP_VERSION = "2026-12-26.6";
+export const BOOTSTRAP_VERSION = "2026-12-27.1";
 
 export interface BootstrapStatus {
   version: string;
@@ -4430,6 +4432,9 @@ $$ LANGUAGE plpgsql`,
     // 0027 — client house-match consent, push subscriptions, publication triggers and delivery queue.
     for (const statement of HOUSE_ALERT_DDL) await client.query(statement);
 
+    // 0029 — public viewing bookings + scout/agent push subscriptions.
+    for (const statement of VIEWING_BOOKING_DDL) await client.query(statement);
+
     // Beavon Atambo / Ambua Nest Realty (+254 722 712 935) is the verified
     // primary agency profile on the marketplace. Optional: a stale schema must
     // never block the boot transaction.
@@ -4622,6 +4627,57 @@ export async function withHouseAlertDatabaseReady<T>(operation: () => Promise<T>
   catch (error) {
     if (!isHouseAlertSchemaError(error)) throw error;
     await ensureHouseAlertSchema(true);
+    return operation();
+  }
+}
+
+/** Targeted lazy repair for viewing bookings, mirroring `ensureHouseAlertSchema`. */
+export async function ensureViewingBookingSchema(force = false): Promise<void> {
+  if (!force) {
+    const probe = await pool.query<{ missing: string[] }>(VIEWING_BOOKING_SCHEMA_PROBE);
+    if (!probe.rows[0]?.missing?.length) return;
+  }
+
+  const raw = await pool.connect();
+  const client = wrapClientInSavepoints(raw);
+  try {
+    await client.begin();
+    // Use the same lock as the startup bootstrap so a cold start and a lazy repair cannot race.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('ambua_nest_realty_bootstrap', 0))");
+    if (!force) {
+      const probe = await client.query(VIEWING_BOOKING_SCHEMA_PROBE);
+      if (!(probe.rows[0] as { missing?: string[] } | undefined)?.missing?.length) {
+        await client.commit();
+        return;
+      }
+      console.warn("[viewing-bookings] Repairing PostgreSQL schema:", (probe.rows[0] as { missing: string[] }).missing.join(", "));
+    }
+    for (const statement of VIEWING_BOOKING_DDL) await client.query(statement);
+    const verification = await client.query(VIEWING_BOOKING_SCHEMA_PROBE);
+    const missing = (verification.rows[0] as { missing?: string[] } | undefined)?.missing ?? [];
+    if (missing.length) throw new Error(`[viewing-bookings] PostgreSQL schema still missing: ${missing.join(", ")}`);
+    await client.commit();
+  } catch (error) {
+    await client.rollback();
+    throw error;
+  } finally {
+    raw.release();
+  }
+}
+
+export async function ensureViewingBookingDatabaseReady(): Promise<void> {
+  try { await ensureDatabaseReady(); }
+  catch { /* Startup logged it; targeted repair below can still recover an unrelated failure. */ }
+  await ensureViewingBookingSchema();
+}
+
+/** Viewing-booking feature routes repair their own schema even if a prior startup bootstrap failed. */
+export async function withViewingBookingDatabaseReady<T>(operation: () => Promise<T>): Promise<T> {
+  await ensureViewingBookingDatabaseReady();
+  try { return await operation(); }
+  catch (error) {
+    if (!isHouseAlertSchemaError(error)) throw error;
+    await ensureViewingBookingSchema(true);
     return operation();
   }
 }

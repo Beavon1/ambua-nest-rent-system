@@ -23,6 +23,7 @@
     "test:growth": "tsx --test scripts/test-growth-features.ts",
     "test:houses-update": "tsx --test scripts/test-houses-scout-update.ts",
     "test:house-alerts": "tsx --test scripts/test-house-alerts.ts",
+    "test:viewing-bookings": "tsx --test scripts/test-viewing-bookings.ts",
     "verify:github-pages": "node scripts/verify-github-pages.mjs"
   },
   "dependencies": {

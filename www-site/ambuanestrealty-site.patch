@@ -1,15 +1,23 @@
-From eb19bb21eb333f51514648ab84dee4c92cad9fca Mon Sep 17 00:00:00 2001
+From 3c4b253dc6645217a1dd9e56fe8fcf3876377e2f Mon Sep 17 00:00:00 2001
 From: Ambua Nest Realty <dev@ambuanestrealty.co.ke>
-Date: Sat, 26 Dec 2026 23:42:41 +0000
-Subject: [PATCH] Houses feed: dark media placeholder + 4:5 frame, readable
- filter chips
+Date: Sun, 27 Dec 2026 09:57:08 +0000
+Subject: [PATCH] Houses feed: media placeholder, readable chips, Book Viewing
+ flow
 
+Cumulative bundle for the www site: dark media placeholder with the
+constrained 4:5 frame, readable filter chips, and the Book Viewing flow.
+Available listings gain a Book Viewing button (Join Backup Viewing once
+flagged Booked for Viewing) opening a lightweight sheet for client name,
+Kenyan 07.../01... phone and optional preferred day/time. The form
+collects no fee and shows no payment details; the agency desk
+0722712935 stays as the fallback. Bookings POST to the portal
+/api/public/viewing-bookings, which flags the listing for 48 hours.
 ---
- houses/index.html | 797 ++++++++++++++++++++++++++++++++++++++++++++++++------
- 1 file changed, 711 insertions(+), 86 deletions(-)
+ houses/index.html | 869 +++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 782 insertions(+), 87 deletions(-)
 
 diff --git a/houses/index.html b/houses/index.html
-index 9933364..d7c6106 100644
+index 9933364..89bff9d 100644
 --- a/houses/index.html
 +++ b/houses/index.html
 @@ -3,7 +3,8 @@
@@ -39,7 +47,7 @@ index 9933364..d7c6106 100644
    </script>
    <style>
      :root { --forest:#0f3d2e; --green:#34d399; --wa:#25D366; }
-@@ -32,31 +33,52 @@
+@@ -32,31 +33,57 @@
      .brand h1 { margin:0; font-size:18px; font-weight:800; line-height:1.15; }
      .brand p { margin:0; font-size:11px; color:rgba(255,255,255,.7); }
      .pill { border:0; border-radius:999px; padding:8px 12px; font-size:12px; font-weight:800; color:#fff; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); cursor:pointer; }
@@ -60,6 +68,20 @@ index 9933364..d7c6106 100644
 -    .shade { position:absolute; inset:0; background:linear-gradient(to top, rgba(0,0,0,.9), rgba(0,0,0,.2) 50%, rgba(0,0,0,.3)); pointer-events:none; }
 -    .status { position:absolute; right:12px; top:calc(120px + env(safe-area-inset-top)); z-index:10; display:flex; flex-direction:column; align-items:flex-end; gap:8px; }
 -    .badge { border-radius:999px; padding:4px 12px; font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; }
+-    .badge.available { background:var(--green); color:#000; } .badge.reserved { background:#fbbf24; color:#000; } .badge.taken { background:#f43f5e; color:#fff; }
+-    .confirmed { border-radius:999px; padding:4px 10px; font-size:11px; font-weight:600; color:rgba(255,255,255,.9); background:rgba(0,0,0,.5); backdrop-filter: blur(8px); }
+-    .side { position:absolute; right:12px; bottom:calc(184px + env(safe-area-inset-bottom)); z-index:10; display:flex; flex-direction:column; align-items:center; gap:16px; }
+-    .side a, .side button { display:flex; flex-direction:column; align-items:center; gap:4px; color:#fff; text-decoration:none; font-size:10px; font-weight:800; background:none; border:0; cursor:pointer; }
+-    .side span.ic { display:flex; width:48px; height:48px; align-items:center; justify-content:center; border-radius:50%; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); font-size:20px; }
+-    .side .wa span.ic { background:var(--wa); color:#000; }
+-    .info { position:absolute; left:0; right:0; bottom:0; z-index:10; padding:0 80px max(16px, env(safe-area-inset-bottom)) 16px; }
+-    .verified { display:inline-flex; align-items:center; gap:6px; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:800; color:#a7f3d0; background:rgba(16,185,129,.2); box-shadow: inset 0 0 0 1px rgba(52,211,153,.5); margin-bottom:8px; }
+-    .agent { margin:0; font-size:14px; font-weight:600; color:rgba(255,255,255,.9); }
+-    .title { margin:4px 0 0; font-size:20px; font-weight:800; line-height:1.15; }
+-    .meta { margin:4px 0 0; font-size:14px; color:rgba(255,255,255,.8); } .meta code { font-size:12px; }
+-    .rent { margin:4px 0 0; font-size:24px; font-weight:800; color:#6ee7b7; } .rent small { font-size:14px; font-weight:600; color:rgba(255,255,255,.7); } .rent em { font-style:normal; margin-left:8px; font-size:12px; font-weight:600; color:rgba(255,255,255,.6); }
+-    .amen { margin:4px 0 0; font-size:12px; color:rgba(255,255,255,.7); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+-    .cta { margin-top:12px; width:100%; border:0; border-radius:14px; padding:12px; font-size:14px; font-weight:800; color:var(--forest); background:#fff; box-shadow:0 10px 30px rgba(0,0,0,.4); cursor:pointer; }
 +    .card { position:relative; height:100dvh; width:100%; scroll-snap-align:start; scroll-snap-stop:always; overflow:hidden; background:#000; display:flex; flex-direction:column; }
 +    /* Media frame: dark placeholder surface always painted, a constrained 4:5
 +       frame for the media itself, and overflow hidden so a loading, missing or
@@ -77,20 +99,7 @@ index 9933364..d7c6106 100644
 +    .panel { background:#000; padding:12px 16px max(16px, env(safe-area-inset-bottom)); }
 +    .strip { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:10px; }
 +    .strip .badge { border-radius:999px; padding:3px 9px; font-size:10px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; }
-     .badge.available { background:var(--green); color:#000; } .badge.reserved { background:#fbbf24; color:#000; } .badge.taken { background:#f43f5e; color:#fff; }
--    .confirmed { border-radius:999px; padding:4px 10px; font-size:11px; font-weight:600; color:rgba(255,255,255,.9); background:rgba(0,0,0,.5); backdrop-filter: blur(8px); }
--    .side { position:absolute; right:12px; bottom:calc(184px + env(safe-area-inset-bottom)); z-index:10; display:flex; flex-direction:column; align-items:center; gap:16px; }
--    .side a, .side button { display:flex; flex-direction:column; align-items:center; gap:4px; color:#fff; text-decoration:none; font-size:10px; font-weight:800; background:none; border:0; cursor:pointer; }
--    .side span.ic { display:flex; width:48px; height:48px; align-items:center; justify-content:center; border-radius:50%; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); font-size:20px; }
--    .side .wa span.ic { background:var(--wa); color:#000; }
--    .info { position:absolute; left:0; right:0; bottom:0; z-index:10; padding:0 80px max(16px, env(safe-area-inset-bottom)) 16px; }
--    .verified { display:inline-flex; align-items:center; gap:6px; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:800; color:#a7f3d0; background:rgba(16,185,129,.2); box-shadow: inset 0 0 0 1px rgba(52,211,153,.5); margin-bottom:8px; }
--    .agent { margin:0; font-size:14px; font-weight:600; color:rgba(255,255,255,.9); }
--    .title { margin:4px 0 0; font-size:20px; font-weight:800; line-height:1.15; }
--    .meta { margin:4px 0 0; font-size:14px; color:rgba(255,255,255,.8); } .meta code { font-size:12px; }
--    .rent { margin:4px 0 0; font-size:24px; font-weight:800; color:#6ee7b7; } .rent small { font-size:14px; font-weight:600; color:rgba(255,255,255,.7); } .rent em { font-style:normal; margin-left:8px; font-size:12px; font-weight:600; color:rgba(255,255,255,.6); }
--    .amen { margin:4px 0 0; font-size:12px; color:rgba(255,255,255,.7); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
--    .cta { margin-top:12px; width:100%; border:0; border-radius:14px; padding:12px; font-size:14px; font-weight:800; color:var(--forest); background:#fff; box-shadow:0 10px 30px rgba(0,0,0,.4); cursor:pointer; }
++    .badge.available { background:var(--green); color:#000; } .badge.reserved { background:#fbbf24; color:#000; } .badge.taken { background:#f43f5e; color:#fff; } .badge.booked { background:#38bdf8; color:#000; }
 +    .verified { display:inline-flex; align-items:center; gap:4px; border-radius:999px; padding:3px 9px; font-size:10px; font-weight:800; color:#a7f3d0; background:rgba(16,185,129,.2); box-shadow: inset 0 0 0 1px rgba(52,211,153,.5); }
 +    .meta-chip { display:inline-flex; align-items:center; gap:4px; border-radius:999px; padding:3px 9px; font-size:10px; font-weight:700; color:#e0f2fe; background:rgba(56,189,248,.18); box-shadow: inset 0 0 0 1px rgba(56,189,248,.4); }
 +    .meta-chip.managed { color:#e0e7ff; background:rgba(129,140,248,.18); box-shadow: inset 0 0 0 1px rgba(129,140,248,.4); }
@@ -109,11 +118,16 @@ index 9933364..d7c6106 100644
 +    .act.wa { flex:1; min-width:0; background:var(--wa); color:#000; font-size:13px; }
 +    .act.wa span { overflow:hidden; text-overflow:ellipsis; }
 +    .act.details { background:#fff; color:var(--forest); }
++    .act.book { flex:1; min-width:0; background:#38bdf8; color:#000; font-size:13px; }
++    .act.book span { overflow:hidden; text-overflow:ellipsis; }
++    .panel .actions.secondary { margin-top:8px; }
++    .sheet .desk-fallback { display:block; text-align:center; font-size:11px; color:#64748b; margin-top:10px; }
++    .sheet .desk-fallback a { color:var(--forest); font-weight:800; }
 +    .sheet-rate { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; border:1px solid #cbd5e1; border-radius:12px; padding:10px 12px; font-size:14px; font-weight:800; color:#1e293b; background:#fff; cursor:pointer; margin-bottom:10px; }
      .empty { height:100dvh; scroll-snap-align:start; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:0 32px; text-align:center; }
      .empty h2 { margin:0; font-size:20px; font-weight:800; } .empty p { margin:0; font-size:14px; color:rgba(255,255,255,.7); }
      .btn-green { border:0; border-radius:999px; padding:12px 20px; font-size:14px; font-weight:800; color:#000; background:#10b981; cursor:pointer; }
-@@ -81,8 +103,62 @@
+@@ -81,8 +108,62 @@
      .ok { border-radius:12px; background:#ecfdf5; color:#065f46; padding:12px; font-size:14px; font-weight:600; }
      .err { color:#e11d48; font-size:12px; font-weight:600; margin:0 0 8px; }
      .honey { position:absolute; left:-9999px; }
@@ -176,7 +190,7 @@ index 9933364..d7c6106 100644
    </style>
  </head>
  <body>
-@@ -90,10 +166,11 @@
+@@ -90,10 +171,11 @@
      <header class="top">
        <div class="brand">
          <small>Ambua Nest Realty</small>
@@ -189,7 +203,7 @@ index 9933364..d7c6106 100644
          <button id="codeClear" class="pill hidden"></button>
          <button id="openFilters" class="pill">⚙ Filters</button>
        </div>
-@@ -102,37 +179,111 @@
+@@ -102,37 +184,111 @@
      <main id="feed" class="feed"></main>
    </div>
  
@@ -308,7 +322,7 @@ index 9933364..d7c6106 100644
        if (state.type) q.set('type', state.type);
        if (state.area) q.set('area', state.area);
        if (state.maxRent) q.set('max_rent', String(state.maxRent));
-@@ -144,43 +295,82 @@
+@@ -144,43 +300,94 @@
        var html = '<button class="chip' + (!state.type ? ' active' : '') + '" data-type="">All</button>';
        TYPES.forEach(function (t) { html += '<button class="chip' + (state.type === t[0] ? ' active' : '') + '" data-type="' + t[0] + '">' + t[1] + '</button>'; });
        chips.innerHTML = html;
@@ -375,6 +389,7 @@ index 9933364..d7c6106 100644
 +          deepBanner +
 +          '<div class="strip" aria-label="Listing status and verification">' +
 +            '<span class="badge ' + (av ? 'available' : rs ? 'reserved' : 'taken') + '">' + (av ? 'Available' : rs ? 'Reserved' : 'Taken') + '</span>' +
++            (av && l.viewingBookedForViewing ? '<span class="badge booked">Booked for Viewing</span>' : '') +
 +            '<span class="verified">✅ Verified Eldoret Agent</span>' +
 +            hunterChip +
 +            '<span id="listing-rating-' + esc(l.listingCode) + '"></span>' +
@@ -392,12 +407,23 @@ index 9933364..d7c6106 100644
 +          '<p class="rent">' + kes(l.monthlyRentKes) + '<small>/month</small>' + (l.depositKes ? '<span class="dep">Deposit ' + kes(l.depositKes) + '</span>' : '') + '</p>' +
 +          '<div class="feerow">' + '<p class="fee" data-fee="' + esc(l.viewingFeeKes == null ? '' : l.viewingFeeKes) + '">💰 ' + esc(feeNotice(l)) + '</p>' +
 +          (l.amenities && l.amenities.length ? '<p class="amen">' + esc(l.amenities.slice(0, 5).join(' · ')) + '</p>' : '') + '</div>' +
++          (av ?
++          '<div class="actions">' +
++            '<a class="act wa" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, waText)) + '" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp agent" title="' + esc(feeNotice(l)) + '"><span>💬 WhatsApp</span></a>' +
++            '<button type="button" class="act book" data-book-viewing="' + esc(l.listingCode) + '" aria-label="' + (l.viewingBookedForViewing ? 'Join backup viewing for this listing' : 'Book a viewing for this listing') + '"><span>📅 ' + (l.viewingBookedForViewing ? 'Join Backup Viewing' : 'Book Viewing') + '</span></button>' +
++          '</div>' +
++          '<div class="actions secondary">' +
++            '<button type="button" class="act" data-share="' + esc(l.listingCode) + '" aria-label="Share listing">↗ Share</button>' +
++            '<button type="button" class="act" data-copy-status="' + esc(l.listingCode) + '" aria-label="Copy for Status" title="Copy for Status">⧉</button>' +
++            '<button type="button" class="act details" style="flex:1" data-inquire="' + esc(l.listingCode) + '" aria-label="Rate and details">★ Rate / Details</button>' +
++          '</div>'
++          :
 +          '<div class="actions">' +
 +            '<a class="act wa" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, waText)) + '" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp agent" title="' + esc(feeNotice(l)) + '"><span>💬 WhatsApp</span></a>' +
 +            '<button type="button" class="act" data-share="' + esc(l.listingCode) + '" aria-label="Share listing">↗ Share</button>' +
 +            '<button type="button" class="act" data-copy-status="' + esc(l.listingCode) + '" aria-label="Copy for Status" title="Copy for Status">⧉</button>' +
 +            '<button type="button" class="act details" data-inquire="' + esc(l.listingCode) + '" aria-label="Rate and details">★ Rate / Details</button>' +
-+          '</div>' +
++          '</div>') +
          '</div></article>';
      }
  
@@ -413,7 +439,7 @@ index 9933364..d7c6106 100644
        }
        if (state.loading) html += '<div class="empty"><div class="spin"></div></div>';
        if (state.hasMore && !state.loading) html += '<div class="more"><button class="pill" data-more>Load more houses</button></div>';
-@@ -189,24 +379,50 @@
+@@ -189,24 +396,50 @@
        count.textContent = state.total ? state.total + ' verified ' + (state.total === 1 ? 'listing' : 'listings') : 'Verified video walkthroughs';
        renderChips();
        observeVideos();
@@ -469,7 +495,7 @@ index 9933364..d7c6106 100644
      }
  
      function load(offset) {
-@@ -214,8 +430,10 @@
+@@ -214,8 +447,10 @@
        if (offset === 0) { state.items = []; }
        syncUrl(); render();
        var q = new URLSearchParams();
@@ -482,7 +508,7 @@ index 9933364..d7c6106 100644
        if (state.area) q.set('area', state.area);
        if (state.maxRent) q.set('max_rent', String(state.maxRent));
        q.set('limit', '20'); q.set('offset', String(offset));
-@@ -223,19 +441,45 @@
+@@ -223,21 +458,48 @@
          .then(function (r) { if (!r.ok) throw new Error('Feed unavailable (' + r.status + ')'); return r.json(); })
          .then(function (d) { state.items = offset === 0 ? d.items : state.items.concat(d.items); state.total = d.total; state.hasMore = d.page.hasMore; })
          .catch(function (e) { state.error = e.message || 'Could not load houses.'; })
@@ -492,7 +518,7 @@ index 9933364..d7c6106 100644
  
      feed.addEventListener('click', function (e) {
 -      var t = e.target.closest('[data-inquire],[data-share],[data-request],[data-more],[data-clear]');
-+      var t = e.target.closest('[data-inquire],[data-share],[data-copy-status],[data-play-toggle],[data-request],[data-more],[data-clear],[data-similar]');
++      var t = e.target.closest('[data-inquire],[data-book-viewing],[data-share],[data-copy-status],[data-play-toggle],[data-request],[data-more],[data-clear],[data-similar]');
        if (!t) return;
        if (t.hasAttribute('data-more')) return load(state.items.length);
 -      if (t.hasAttribute('data-clear')) { state.type = ''; state.area = ''; state.maxRent = 0; state.code = ''; return load(0); }
@@ -532,8 +558,11 @@ index 9933364..d7c6106 100644
 +        navigator.clipboard.writeText(shareText(cl) + '\n' + shareUrl(copyCode)).then(function () { showToast('Copied! Paste it in WhatsApp: Updates > Status (My Status) to post it as your WhatsApp Status.'); }).catch(function () {});
          return;
        }
++      if (t.hasAttribute('data-book-viewing')) { var b2 = t.getAttribute('data-book-viewing'); openBooking(state.items.find(function (x) { return x.listingCode === b2; })); }
        if (t.hasAttribute('data-inquire')) { var c2 = t.getAttribute('data-inquire'); openInquiry(state.items.find(function (x) { return x.listingCode === c2; })); }
-@@ -249,65 +493,443 @@
+     });
+ 
+@@ -249,65 +511,495 @@
      }
      function closeSheet() { sheets.innerHTML = ''; }
      function lchips(name, items, selected, multi) {
@@ -602,9 +631,12 @@ index 9933364..d7c6106 100644
 +        '<p class="fee">💰 ' + esc(feeNotice(l)) + '<small>Meet at the landmark you were given (e.g. near Tamasha). Never pay for a plot you have not seen.</small></p>' +
 +        COMMITMENT_FEE_HTML +
          '<a class="wa-btn" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, pre)) + '" target="_blank" rel="noopener noreferrer">💬 Ask on WhatsApp now</a>' +
++        (l.availabilityStatus === 'available' ? '<button type="button" class="act book" id="inqBook" style="width:100%;margin-bottom:10px"><span>📅 ' + (l.viewingBookedForViewing ? 'Join Backup Viewing' : 'Book Viewing') + '</span></button>' : '') +
 +        '<button type="button" class="sheet-rate" data-rate-listing="' + esc(l.listingCode) + '" data-rate-label="' + esc(l.listingCode + ' · ' + l.title) + '">★ Rate this listing</button>' +
          '<p style="text-align:center;font-size:11px;color:#64748b;margin:0 0 8px">or leave your number and the agent calls you back</p>' +
          '<form id="inq"><input name="clientName" placeholder="Your name (optional)" maxlength="120"><input name="clientPhone" placeholder="Your phone e.g. 0712 345 678" inputmode="tel" required maxlength="20"><input class="honey" name="website" tabindex="-1" autocomplete="off"><p class="err" id="inqErr"></p><button class="primary" type="submit">Request a call back</button></form>');
++      var inqBook = document.getElementById('inqBook');
++      if (inqBook) inqBook.addEventListener('click', function () { openBooking(l); });
        document.getElementById('inq').addEventListener('submit', function (e) {
          e.preventDefault(); var f = e.target; var btn = f.querySelector('button'); btn.disabled = true; btn.textContent = 'Sending…';
 -        post({ clientName: f.clientName.value, clientPhone: f.clientPhone.value, listingCode: l.listingCode, unitType: l.unitType, preferredAreas: [l.eldoretArea], maxBudgetKes: l.monthlyRentKes, notes: pre, website: f.website.value })
@@ -628,6 +660,55 @@ index 9933364..d7c6106 100644
 +            });
 +        }
 +        send();
++      });
++    }
++
++    function normalizeViewingPhone(raw) {
++      var cleaned = String(raw || '').replace(/[\s()-]/g, '');
++      if (!/^(\+?254|0)?[17]\d{8}$/.test(cleaned)) return '';
++      var digits = cleaned.replace(/^\+/, '');
++      if (digits.indexOf('254') === 0) return digits;
++      if (digits.charAt(0) === '0') return '254' + digits.slice(1);
++      return '254' + digits;
++    }
++
++    function openBooking(l) {
++      if (!l) return;
++      var isBackup = !!l.viewingBookedForViewing;
++      var note = isBackup
++        ? '<p class="note" style="background:#f0f9ff;color:#0c4a6e">This unit is already <strong>Booked for Viewing</strong>. Join the backup list and the scout will call you first if the viewing opens up.</p>'
++        : '<p class="note" style="background:#ecfdf5;color:#065f46">The scout is alerted instantly. They will call or WhatsApp you to confirm the meeting point — nothing to pay on this form.</p>';
++      sheet(isBackup ? 'Join Backup Viewing' : 'Book Viewing',
++        '<div class="note"><strong><code>' + esc(l.listingCode) + '</code></strong> · ' + esc(l.title) + '<br>' + esc(l.eldoretArea) + ' · ' + esc(kes(l.monthlyRentKes)) + '/month<br>Agent: <strong>' + esc(l.agent.name) + '</strong></div>' +
++        note +
++        '<form id="bkView"><input name="clientName" placeholder="Client name" maxlength="120" autocomplete="name" required><input name="clientPhone" placeholder="Phone number e.g. 0712 345 678" inputmode="tel" maxlength="20" autocomplete="tel" required><input name="preferredDayTime" placeholder="Preferred day / time (optional) e.g. Tomorrow 10am" maxlength="120"><input class="honey" name="website" tabindex="-1" autocomplete="off"><p class="err" id="bkErr"></p><button class="primary" type="submit">' + (isBackup ? '📅 Join Backup Viewing' : '📅 Book Viewing') + '</button></form>' +
++        '<span class="desk-fallback">Prefer to talk now? <a href="tel:+254722712935">Call desk 0722712935</a></span>');
++      document.getElementById('bkView').addEventListener('submit', function (e) {
++        e.preventDefault(); var f = e.target; var btn = f.querySelector('button[type=submit]');
++        var errEl = document.getElementById('bkErr');
++        var name = String(f.elements.namedItem('clientName').value || '').trim();
++        var phone = normalizeViewingPhone(f.elements.namedItem('clientPhone').value);
++        if (name.length < 2) { errEl.textContent = 'Enter your name so the scout can ask for you at the meeting point.'; return; }
++        if (!phone) { errEl.textContent = 'Enter a valid Kenyan phone number starting 07… or 01… (e.g. 0712 345 678).'; return; }
++        btn.disabled = true; btn.textContent = 'Booking…';
++        fetch(API + '/api/public/viewing-bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ listingCode: l.listingCode, clientName: name, clientPhone: phone, preferredDayTime: String(f.elements.namedItem('preferredDayTime').value || '').trim(), website: f.elements.namedItem('website').value }) })
++          .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not book the viewing. Please try again.'); return d; }); })
++          .then(function (d) {
++            l.viewingBookedForViewing = true;
++            if (d.isBackup) l.viewingBackupCount = (Number(l.viewingBackupCount) || 0) + 1;
++            var cardEl = document.getElementById(l.listingCode);
++            if (cardEl) {
++              var strip = cardEl.querySelector('.strip');
++              if (strip && !strip.querySelector('.badge.booked')) strip.insertAdjacentHTML('beforeend', '<span class="badge booked">Booked for Viewing</span>');
++              var bookBtn = cardEl.querySelector('[data-book-viewing] span');
++              if (bookBtn) bookBtn.textContent = '📅 Join Backup Viewing';
++            }
++            f.outerHTML = '<p class="ok">' + esc(d.message || 'Viewing booked. The scout will call you to confirm.') + '</p>';
++          })
++          .catch(function (err) {
++            errEl.textContent = (err instanceof TypeError ? 'Could not reach the booking desk. Check your connection and tap Book again, or call the desk on 0722712935.' : (err && err.message) || 'Could not book the viewing. Please try again.');
++            btn.disabled = false; btn.textContent = isBackup ? '📅 Join Backup Viewing' : '📅 Book Viewing';
++          });
        });
      }
  
@@ -996,7 +1077,7 @@ index 9933364..d7c6106 100644
        });
      }
  
-@@ -318,7 +940,10 @@
+@@ -318,7 +1010,10 @@
      if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
  
      if (location.hash === '#request') setTimeout(openRequest, 300);
@@ -1007,3 +1088,6 @@ index 9933364..d7c6106 100644
    })();
    </script>
  </body>
+-- 
+2.39.5
+

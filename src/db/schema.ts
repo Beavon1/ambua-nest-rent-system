@@ -4148,6 +4148,97 @@ export const moveInServices = pgTable(
   ]
 );
 
+/**
+ * Public "Book Viewing" bookings (migration 0029). One row per client inquiry
+ * on a live listing: the first active row holds the temporary
+ * "Booked for Viewing" flag (`is_backup = false`); later active rows from
+ * different phones are backup inquiries kept warm if the first viewer
+ * cancels. The flag itself is derived from this table
+ * (`pending`/`confirmed` and `expires_at` in the future) — `property_listings`
+ * keeps `availability_status = 'available'` so backup viewers can still find
+ * the listing, and uncompleted rows stop counting 48 hours after creation.
+ * The raw client phone is stored only for the assigned scout/admin follow-up;
+ * public surfaces never render it.
+ */
+export const viewingBookings = pgTable(
+  "viewing_bookings",
+  {
+    id: text("id").primaryKey(),
+    listingId: text("listing_id")
+      .notNull()
+      .references(() => propertyListings.id, { onDelete: "cascade" }),
+    /** Denormalised for portal display/debug; the FK above is authoritative. */
+    listingCode: text("listing_code").notNull().default(""),
+    /** Assigned scout/agent (`property_listings.agent_id` at booking time). */
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+    agencyId: text("agency_id").notNull().default(""),
+    clientName: text("client_name").notNull(),
+    /** Canonical `254[17]…` Kenyan mobile. */
+    clientPhone: text("client_phone").notNull(),
+    /** Keyed HMAC-SHA256 of the canonical phone (never a lookup secret). */
+    phoneHmac: text("phone_hmac").notNull().default(""),
+    /** Optional free text ("Tomorrow 10am"); "" when the client gave none. */
+    preferredDayTime: text("preferred_day_time").notNull().default(""),
+    /** True for backup inquiries queued behind the primary hold. */
+    isBackup: boolean("is_backup").notNull().default(false),
+    /** `pending` | `confirmed` | `viewed` | `cancelled` | `expired` */
+    status: text("status").notNull().default("pending"),
+    /** `created_at + 48h`; after this an uncompleted row no longer flags. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    /**
+     * Instant-alert outcome: `pending` until the first dispatch settles, then
+     * `sent_scout` | `sent_admin_fallback` | `hook_sent` |
+     * `no_push_subscription` | `unconfigured` | `failed`.
+     */
+    notificationStatus: text("notification_status").notNull().default("pending"),
+    notificationChannel: text("notification_channel").notNull().default(""),
+    notifiedAt: timestamp("notified_at", { withTimezone: true }),
+    notificationError: text("notification_error").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_viewing_bookings_agent_status").on(table.agentId, table.status, table.createdAt),
+    index("idx_viewing_bookings_listing_status").on(table.listingId, table.status, table.createdAt),
+    index("idx_viewing_bookings_phone").on(table.clientPhone),
+    index("idx_viewing_bookings_expiry").on(table.status, table.expiresAt),
+    // One active booking per phone per listing — the duplicate guard.
+    uniqueIndex("uq_viewing_bookings_active_phone_listing")
+      .on(table.listingId, table.clientPhone)
+      .where(sql`status IN ('pending', 'confirmed')`),
+    // Exactly one primary (non-backup) hold per listing at a time.
+    uniqueIndex("uq_viewing_bookings_active_primary")
+      .on(table.listingId)
+      .where(sql`status IN ('pending', 'confirmed') AND is_backup = FALSE`),
+  ]
+);
+
+/**
+ * Web Push subscriptions belonging to a scout/agent login (migration 0029).
+ * Mirrors `house_alert_subscriptions` (tenant alerts) but keyed by the
+ * marketplace agent so a new viewing booking can alert the listing's
+ * assigned scout — and, when the scout has no active subscription, fall back
+ * to the primary admin agent's subscriptions.
+ */
+export const agentPushSubscriptions = pgTable(
+  "agent_push_subscriptions",
+  {
+    endpointHash: text("endpoint_hash").primaryKey(),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => marketplaceAgents.id, { onDelete: "cascade" }),
+    endpoint: text("endpoint").notNull(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    disabledAt: timestamp("disabled_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("idx_agent_push_subscriptions_agent").on(table.agentId, table.disabledAt)]
+);
+
 export type MarketplaceAgentRow = typeof marketplaceAgents.$inferSelect;
 export type RegistrationVerificationRow = typeof registrationVerifications.$inferSelect;
 export type PropertyListingRow = typeof propertyListings.$inferSelect;
@@ -4170,3 +4261,5 @@ export type ScoutReviewRow = typeof scoutReviews.$inferSelect;
 export type ClientBlacklistRow = typeof clientBlacklist.$inferSelect;
 export type HouseRequestPitchRow = typeof houseRequestPitches.$inferSelect;
 export type MoveInServiceRow = typeof moveInServices.$inferSelect;
+export type ViewingBookingRow = typeof viewingBookings.$inferSelect;
+export type AgentPushSubscriptionRow = typeof agentPushSubscriptions.$inferSelect;

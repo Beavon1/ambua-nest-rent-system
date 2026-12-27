@@ -14,6 +14,7 @@ import type { HouseRequestRow, ListingPhoneHistoryRow, PropertyListingRow, Whats
 import type { AdminMarketplaceAgentDto } from "@/lib/marketplace/dto";
 import { AvailabilityPill, ModerationPill, StatusPill } from "./AgentWorkspace";
 import { BlacklistQueue, ReviewsModeration } from "./AdminTrustTabs";
+import { ViewingBookingsPanel } from "./ViewingBookingsPanel";
 
 interface AgentsResponse {
   agents: Array<{ agent: AdminMarketplaceAgentDto; workspaceName: string | null; listingCount: number; liveCount: number }>;
@@ -56,7 +57,8 @@ function fmt(value: string | Date | null | undefined): string {
 }
 
 export function AdminQueue() {
-  const [tab, setTab] = useState<"agents" | "listings" | "requests" | "reviews" | "blacklist">("agents");
+  const [tab, setTab] = useState<"agents" | "listings" | "requests" | "viewings" | "reviews" | "blacklist">("agents");
+  const [viewingCount, setViewingCount] = useState(0);
   const [agents, setAgents] = useState<AgentsResponse | null>(null);
   const [listings, setListings] = useState<ListingsResponse | null>(null);
   const [requests, setRequests] = useState<RequestsResponse | null>(null);
@@ -200,15 +202,17 @@ export function AdminQueue() {
       {error ? <p className="rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-700">{error}</p> : null}
 
       <nav className="flex gap-2 overflow-x-auto">
-        {(["agents", "listings", "requests", "reviews", "blacklist"] as const).map((key) => (
+        {(["agents", "listings", "requests", "viewings", "reviews", "blacklist"] as const).map((key) => (
           <button key={key} type="button" onClick={() => setTab(key)} className={`shrink-0 rounded-full px-3.5 py-2 text-xs font-bold ${tab === key ? "bg-forest text-white" : "border border-hairline-strong bg-white text-slate-700"}`}>
             {key === "agents"
               ? `Agents (${agents?.agents.length ?? 0})`
               : key === "listings"
                 ? `Listings (${listings?.listings.length ?? 0})`
-                : key === "requests"
-                  ? `House requests (${requests?.requests.filter((r) => r.status === "open").length ?? 0} open)`
-                  : key === "reviews"
+                  : key === "requests"
+                    ? `House requests (${requests?.requests.filter((r) => r.status === "open").length ?? 0} open)`
+                    : key === "viewings"
+                      ? `Viewing bookings (${viewingCount} active)`
+                      : key === "reviews"
                     ? "Reviews"
                     : "Blacklist"}
           </button>
@@ -361,6 +365,8 @@ export function AdminQueue() {
           {listings && !listings.listings.length ? <p className={`${card} text-sm text-slate-500`}>No listings submitted yet.</p> : null}
         </div>
       ) : null}
+
+      {tab === "viewings" ? <ViewingBookingsPanel mode="admin" onCountChange={setViewingCount} /> : null}
 
       {tab === "reviews" ? <ReviewsModeration onChanged={() => void refresh()} /> : null}
 

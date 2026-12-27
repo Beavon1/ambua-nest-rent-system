@@ -32,6 +32,13 @@ import {
   type CaptionAutoFillPatch,
 } from "@/lib/marketplace/caption-parser";
 import { TikTokAutoFillBanner, TikTokAutoFillButton, useTikTokAutoFill } from "@/components/marketplace/TikTokAutoFill";
+import {
+  TIKTOK_IMPORT_ENDPOINTS,
+  TIKTOK_IMPORT_FEE_NOTE,
+  TIKTOK_IMPORT_PROGRESS,
+  TIKTOK_IMPORT_SUCCESS,
+  type ImportedTikTokMedia,
+} from "@/lib/marketplace/tiktok-import-contract";
 import { ClientRequestsTab } from "@/components/marketplace/ClientRequestsTab";
 import { ViewingBookingsPanel } from "@/components/marketplace/ViewingBookingsPanel";
 import { ClientFlagForm } from "@/components/marketplace/ClientFlagForm";
@@ -412,6 +419,15 @@ interface UnitPayload {
   /** Optional upfront viewing fee; `null` keeps "Viewing fee charges apply" without a figure. */
   viewingFeeKes: number | null;
   tiktokVideoUrl: string;
+  /**
+   * The TikTok MP4 stored by `/api/scout/import-tiktok` (scouts never upload
+   * files themselves). The server re-verifies ownership before accepting it.
+   */
+  videoUrl: string;
+  /** Imported cover thumbnail (poster) for that stored video. */
+  thumbnailUrl: string;
+  /** Marks `videoUrl` as a platform import from this listing's TikTok link. */
+  tiktokImport: boolean;
   callPhone: string;
   whatsappPhone: string;
   amenities: string[];
@@ -427,6 +443,12 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel, sharedT
   const [rent, setRent] = useState(String(initial?.monthlyRentKes ?? ""));
   const [deposit, setDeposit] = useState(String(initial?.depositKes ?? 0));
   const [tiktokUrl, setTiktokUrl] = useState(initial?.tiktokVideoUrl || sharedTikTokUrl || "");
+  // The clean MP4 stored by /api/scout/import-tiktok. Scouts never upload
+  // files, so this (plus the imported cover) is their only R2 media — and it
+  // plays in the website player instead of a TikTok iframe.
+  const [videoUrl, setVideoUrl] = useState(initial?.videoUrl ?? "");
+  const [coverUrl, setCoverUrl] = useState(initial?.thumbnailUrl ?? "");
+  const [importedVideo, setImportedVideo] = useState<ImportedTikTokMedia | null>(null);
   const [callPhone, setCallPhone] = useState(initial?.callPhone || agent.phone);
   const [whatsappPhone, setWhatsappPhone] = useState(initial?.whatsappPhone || agent.whatsappPhone || agent.phone);
   const [amenities, setAmenities] = useState((initial?.amenities ?? []).join(", "));
@@ -440,6 +462,7 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel, sharedT
   // patch only fills fields the scout has not edited yet.
   const autoFill = useTikTokAutoFill({
     endpoint: "/api/scout/parse-tiktok",
+    importEndpoint: TIKTOK_IMPORT_ENDPOINTS.scout,
     getCurrent: () => ({
       title,
       description,
@@ -461,6 +484,17 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel, sharedT
       if (patch.description !== undefined) setDescription(patch.description);
     },
     isEmptyForm: () => !title.trim() && !rent.trim() && !viewingFee.trim(),
+    onVideoImported: (media) => {
+      setImportedVideo(media);
+      setVideoUrl(media.videoUrl);
+      if (media.coverUrl) setCoverUrl((current) => current || media.coverUrl);
+    },
+    // A different/cleared link must not keep this post's MP4 on the listing.
+    onVideoCleared: () => {
+      setImportedVideo(null);
+      setVideoUrl("");
+      setCoverUrl("");
+    },
   });
   const rentMissingAfterAutoFill = autoFill.autoFilled && autoFill.missingFields.includes(CAPTION_MISSING_RENT_LABEL);
   const sharedHandledRef = useRef(false);
@@ -491,6 +525,11 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel, sharedT
         depositKes: Number(deposit || 0),
         viewingFeeKes: fee.value ?? null,
         tiktokVideoUrl: tiktokUrl,
+        // Attach the imported TikTok MP4 like a manual upload (plus the
+        // canonical link, which the server re-verifies and audits).
+        videoUrl: tiktokUrl.trim() ? videoUrl : "",
+        thumbnailUrl: tiktokUrl.trim() ? coverUrl : "",
+        tiktokImport: Boolean(videoUrl && tiktokUrl.trim()),
         callPhone,
         whatsappPhone,
         amenities: amenities.split(",").map((item) => item.trim()).filter(Boolean),
@@ -500,7 +539,7 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel, sharedT
 
   return (
     <form onSubmit={submit} className={`${card} space-y-4`}>
-      <div><h2 className="text-base font-extrabold text-slate-900">{initial ? `Edit ${initial.listingCode}` : "Post Unit"}</h2><p className="mt-1 text-xs text-slate-500">TikTok video link only. No file uploads. The server verifies the video and checks the handle, location, rent and scam signals.</p></div>
+      <div><h2 className="text-base font-extrabold text-slate-900">{initial ? `Edit ${initial.listingCode}` : "Post Unit"}</h2><p className="mt-1 text-xs text-slate-500">TikTok video link only. No file uploads. Paste the link and tap Auto-fill &amp; import video: the clean MP4 is stored for this listing, and the server verifies the video and checks the handle, location, rent and scam signals.</p></div>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label={LISTING_TITLE_LABEL}><input className={field} required minLength={4} maxLength={140} placeholder={LISTING_TITLE_PLACEHOLDER} value={title} onChange={(e) => { autoFill.markTouched("title"); setTitle(e.target.value); }} /></Field>
         <Field label="Unit type"><select className={field} value={unitType} onChange={(e) => { autoFill.markTouched("unitType"); setUnitType(e.target.value); }}>{UNIT_TYPES.map((type) => <option key={type} value={type}>{UNIT_TYPE_LABELS[type]}</option>)}</select></Field>
@@ -539,10 +578,42 @@ function UnitForm({ agent, initial, onSave, busy, submitLabel, onCancel, sharedT
       </div>
       <Field label="TikTok video URL"><input className={field} required type="url" placeholder="https://vm.tiktok.com/… or https://www.tiktok.com/@page/video/…" value={tiktokUrl} onChange={(e) => autoFill.handleUrlChange(e.target.value, setTiktokUrl)} /></Field>
       <div className="flex flex-wrap items-center gap-2">
-        <TikTokAutoFillButton onClick={() => void autoFill.runAutoFill(tiktokUrl)} disabled={!tiktokUrl.trim()} busy={autoFill.autoFillBusy} />
-        <span className="text-[11px] text-slate-500">Reads the TikTok caption and fills Title, unit type, rent, area, landmark and viewing fee. Fields you already edited are kept.</span>
+        <TikTokAutoFillButton
+          onClick={() => void autoFill.runAutoFill(tiktokUrl)}
+          disabled={!tiktokUrl.trim()}
+          busy={autoFill.autoFillBusy}
+          importing={autoFill.importState === "importing"}
+        />
+        <span className="text-[11px] text-slate-500">Extracts the watermark-free MP4 for this listing and fills Title, unit type, rent, area and landmark. Fields you already edited are kept.</span>
       </div>
-      <TikTokAutoFillBanner show={autoFill.autoFilled} missingFields={autoFill.missingFields} estateNote={autoFill.estateNote} warning={autoFill.autoFillWarning} error={autoFill.autoFillError} />
+      <p className="text-[11px] text-slate-500">{TIKTOK_IMPORT_FEE_NOTE}</p>
+      {importedVideo?.videoUrl ? (
+        <div className="space-y-1 rounded-xl bg-emerald-50 p-2 ring-1 ring-emerald-200">
+          <p className="text-[11px] font-bold text-emerald-900">✓ {TIKTOK_IMPORT_SUCCESS}</p>
+          <video
+            src={importedVideo.videoUrl}
+            poster={importedVideo.coverUrl || undefined}
+            muted
+            playsInline
+            controls
+            preload="metadata"
+            className="h-40 w-full rounded-lg bg-black object-contain"
+          />
+        </div>
+      ) : null}
+      {tiktokUrl.trim() && !videoUrl && autoFill.importState !== "importing" ? (
+        <p className="rounded-xl bg-sky-50 p-3 text-[11px] font-semibold text-sky-900">
+          {TIKTOK_IMPORT_PROGRESS} Tap Auto-fill &amp; import video to attach this walkthrough to the listing before you submit it.
+        </p>
+      ) : null}
+      <TikTokAutoFillBanner
+        show={autoFill.autoFilled}
+        missingFields={autoFill.missingFields}
+        estateNote={autoFill.estateNote}
+        warning={autoFill.autoFillWarning}
+        error={autoFill.autoFillError}
+        importState={autoFill.importState}
+      />
       <Field label="Description">
         <textarea
           className={field}

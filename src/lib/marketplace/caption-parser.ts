@@ -37,9 +37,14 @@ import {
   isCompleteApproximateLocation,
 } from "./location";
 import { parseTikTokVideoLink } from "./tiktok";
+import { TIKTOK_IMPORT_BUTTON } from "./tiktok-import-contract";
 
-/** One-click button next to the TikTok URL field (both listing forms). */
-export const CAPTION_AUTOFILL_BUTTON = "Auto-fill from TikTok caption";
+/**
+ * One-click button next to the TikTok URL field (both listing forms).
+ * Kept as an alias of the import button label: the same tap now imports the
+ * clean MP4 *and* fills the caption fields, so the two names cannot drift.
+ */
+export const CAPTION_AUTOFILL_BUTTON = TIKTOK_IMPORT_BUTTON;
 /** Banner shown after a caption auto-fill, before the user reviews + publishes. */
 export const CAPTION_AUTOFILL_BANNER = "Auto-filled from your TikTok caption — review and tap Publish";
 

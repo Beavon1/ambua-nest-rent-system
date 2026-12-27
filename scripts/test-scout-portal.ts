@@ -1256,7 +1256,8 @@ test("share target manifest and preview endpoints are wired, authenticated and s
 });
 
 test("both listing forms keep manual paste and gain auto-fill, auto-trigger and share handling", () => {
-  assert.equal(CAPTION_AUTOFILL_BUTTON, "Auto-fill from TikTok caption");
+  // One tap now imports the clean MP4 *and* fills the caption fields.
+  assert.equal(CAPTION_AUTOFILL_BUTTON, "Auto-fill & import video");
   assert.equal(CAPTION_AUTOFILL_BANNER, "Auto-filled from your TikTok caption — review and tap Publish");
 
   const shared = readFileSync(path.join(ROOT, "src/components/marketplace/TikTokAutoFill.tsx"), "utf8");

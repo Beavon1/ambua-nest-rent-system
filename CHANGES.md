@@ -1,3 +1,46 @@
+# Ambua Nest Realty — Update Summary (2026-12-27)
+
+## TikTok link → native MP4 import (New Video Listing form, `/scout`, agent workspace)
+
+Pasting a TikTok link now imports the **clean, watermark-free MP4** into our own
+object storage and attaches it to the listing as the native walkthrough, so the
+public feed plays our player instead of a TikTok iframe. "Publish listing"
+succeeds immediately — no more `Video-first: upload a walkthrough video` error
+after a TikTok import.
+
+### New files
+| File | Description |
+|------|-------------|
+| `src/lib/marketplace/tiktok-import.ts` | Server-side engine: resolve `tiktok.com` / `vm.tiktok.com` / `vt.tiktok.com`, ask `TIKTOK_EXTRACTOR_API_URL` (default TikWM) for the clean `play`/`hdplay` stream + cover, enforce https-only + host allowlist + per-hop redirect re-validation, validate `Content-Type: video/mp4`, stream with a hard 200 MB cap, store the MP4 + cover with the same bucket/signer/key shape as `/api/marketplace/uploads/presign`, and parse the caption |
+| `src/lib/marketplace/import-tiktok-server.ts` | Shared authenticated handler (scout/agent scope, rate limited, never saves a listing) |
+| `src/app/api/marketplace/import-tiktok/route.ts` | `POST` — agent import endpoint |
+| `src/app/api/scout/import-tiktok/route.ts` | `POST` — Scout Portal import endpoint (edge-scoped) |
+| `src/lib/marketplace/tiktok-import-contract.ts` | Client-safe contract: endpoints, labels ("Auto-fill & import video", "Extracting and importing video..."), response type, fee guardrail note |
+| `scripts/test-tiktok-import.ts` | 24 tests: extractor shapes, watermarked-stream refusal, slideshow/private handling, download guards, storage upload, typed failures, import-aware planner, both forms/routes wired, native-player precedence, guardrails |
+
+### Modified files
+| File | Description |
+|------|-------------|
+| `src/lib/marketplace/r2.ts` | New `putR2Object()` — server-side signed PUT reusing the presigned upload path (same MIME allowlist, size caps and `listings/<agentId>/…` keys) |
+| `src/lib/marketplace/listing-media.ts` | New `platformImportedVideo` option: a verified imported MP4 may coexist with the canonical TikTok link (attribution + audit); manual uploads keep `MEDIA_CONFLICT`, links alone keep `VIDEO_FIRST_REQUIRED` |
+| `src/lib/marketplace/listing-input.ts` | `tiktokImport` payload flag + `verifyPlatformImportedMedia()` (our bucket, the caller's namespace, existence, size, MP4 magic bytes — fails closed when storage is unset) |
+| `src/app/api/marketplace/listings/route.ts` | Accepts verified imported walkthroughs (also for `scout_only`), keeps the stored cover, still rejects arbitrary R2 media and single-room listings |
+| `src/app/api/marketplace/listings/[id]/route.ts` | Same import handling on edit |
+| `src/components/marketplace/TikTokAutoFill.tsx` | One tap imports the MP4 (progress state, native preview, stored `videoUrl`/`coverUrl` handed to the form), never auto-fills a viewing fee |
+| `src/components/marketplace/AgentWorkspace.tsx` | New Video Listing form: import endpoint wired, import progress, native `<video>` preview, submits `videoUrl` + `tiktokImport`, publish waits for the import (or a draft) |
+| `src/components/scout/ScoutPortal.tsx` | Post Unit form: same import flow for scouts (import is their only R2 media path) |
+| `src/lib/marketplace/caption-parser.ts` | `CAPTION_AUTOFILL_BUTTON` now aliases the import button label |
+| `scripts/test-scout-portal.ts` | Updated the button-label assertion for the new import UX |
+| `README.md`, `docs/video-marketplace.md` | Documented `TIKTOK_EXTRACTOR_API_URL`, the import flow, its failure codes and the storage/player guarantees |
+| `package.json` | New `npm run test:tiktok-import` |
+
+### Guardrails kept
+* Single-room listings are still rejected (`validateUnitType`, DDL CHECK).
+* No viewing fee is auto-populated from TikTok — `viewingFeeKes` is `null` in every import response and public cards only show an amount the scout typed.
+* No M-Pesa Till `9597373` or Beavon Atambo payment details in public cards, share messages, alerts or booking flows; the agency desk line stays `0722712935`.
+
+---
+
 # Ambua Nest Realty — Update Summary (2026-12-26)
 
 ## Files Modified / Created

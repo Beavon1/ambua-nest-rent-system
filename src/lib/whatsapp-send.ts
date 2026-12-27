@@ -454,10 +454,6 @@ export async function sendWhatsAppText(
 }
 
 /**
- * Sends an approved Utility template. Outside the 24-hour window this is the
- * only delivery Meta permits, so notices and water reminders fall back here.
- */
-/**
  * Template components. Body parameters are always first. An Authentication
  * template's copy-code button is a `url` button at index 0 whose single text
  * parameter is the code (Meta's copy_code shape).
@@ -484,6 +480,10 @@ export function buildTemplateComponents(
   return components;
 }
 
+/**
+ * Sends an approved Utility template. Outside the 24-hour window this is the
+ * only delivery Meta permits, so notices and water reminders fall back here.
+ */
 export async function sendWhatsAppTemplate(
   input: SendWhatsAppTemplateInput
 ): Promise<SendWhatsAppTemplateResult> {

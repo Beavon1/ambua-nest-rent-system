@@ -5,6 +5,12 @@
  * never neither. Both the create and edit routes call this so the rule lives in
  * one place. Input `undefined` means "leave unchanged" (PATCH semantics).
  *
+ * A plain TikTok link on its own is a complete walkthrough for every
+ * account (manager, admin and scout): the planner resolves it to
+ * `tiktokVideoId` + canonical `tiktokVideoUrl` and clears `videoUrl`, so the
+ * DB single-media constraint stays valid and the public feed renders
+ * TikTok's embed player. No R2 storage or uploaded MP4 is required.
+ *
  * The one exception is a **platform-imported TikTok video**
  * (`platformImportedVideo: true`): `/api/(scout|marketplace)/import-tiktok`
  * downloads the post's clean MP4 into the agent's own bucket namespace, so the
@@ -40,10 +46,10 @@ export interface ListingMediaOptions {
   /** scout_only accounts may use TikTok only; no R2 video or upload pivot. */
   tiktokOnly?: boolean;
   /**
-   * Video-first gate (growth spec §2): the final media must be an uploaded
-   * video — a TikTok link alone is rejected with VIDEO_FIRST_REQUIRED.
-   * Routes pass this for R2-capable manager/admin accounts; scout_only
-   * accounts keep the TikTok-only pathway (R2 is disabled for them).
+   * Legacy video-first flag, kept for caller compatibility. A walkthrough is
+   * still required to publish, but a resolved TikTok video satisfies it just
+   * like a verified upload — a TikTok link alone is never rejected on R2
+   * grounds, for any account type.
    */
   requireUploadedVideo?: boolean;
   /** Allow saving an incomplete draft with no walkthrough at all. */
@@ -58,7 +64,7 @@ export interface ListingMediaOptions {
 }
 
 export const VIDEO_FIRST_REQUIRED_MESSAGE =
-  "Video-first: upload a walkthrough video before publishing or linking TikTok. Save as a draft if the video is not ready yet.";
+  "Video-first: add a walkthrough before publishing — paste a valid TikTok video link or upload a walkthrough video. Save as a draft if the video is not ready yet.";
 
 export type ListingMediaPlan =
   | { ok: true; patch: { videoUrl: string; tiktokVideoId: string | null; tiktokVideoUrl: string | null } }
@@ -113,7 +119,10 @@ export async function planListingMedia(
     }
   }
 
-  if (options.requireUploadedVideo && !videoUrl) {
+  // A resolved TikTok video satisfies the video-first gate on its own (with
+  // `videoUrl` empty) for every account — no R2 upload is required. The
+  // legacy flag only rejects a publish with no walkthrough at all.
+  if (options.requireUploadedVideo && !videoUrl && !tiktokVideoId) {
     return { ok: false, code: "VIDEO_FIRST_REQUIRED", error: VIDEO_FIRST_REQUIRED_MESSAGE };
   }
   if (!videoUrl && !tiktokVideoId) {

@@ -158,9 +158,15 @@ export async function resolveTikTokCaptionPreview(
   }
 }
 
-/** Build the flat endpoint response from a resolved preview. */
+/**
+ * Build the flat endpoint response from a resolved preview.
+ *
+ * Guardrail: a viewing fee is never auto-populated from a TikTok caption, so
+ * the fee is stripped here (the forms strip it again) — the publisher enters
+ * one explicitly if they want a figure shown.
+ */
 export function tikTokCaptionPreviewResponse(preview: TikTokCaptionPreview): TikTokCaptionPreviewResponse {
-  const { parsed } = preview;
+  const parsed: ParsedTikTokCaption = { ...preview.parsed, viewingFeeKes: null };
   return {
     ...preview,
     ok: true,
@@ -170,7 +176,7 @@ export function tikTokCaptionPreviewResponse(preview: TikTokCaptionPreview): Tik
       unitType: parsed.unitType,
       monthlyRentKes: parsed.monthlyRentKes,
       depositKes: parsed.depositKes,
-      viewingFeeKes: parsed.viewingFeeKes,
+      viewingFeeKes: null,
       estate: parsed.estate,
       eldoretArea: parsed.eldoretArea,
       landmark: parsed.landmark,
@@ -179,7 +185,7 @@ export function tikTokCaptionPreviewResponse(preview: TikTokCaptionPreview): Tik
     unitType: parsed.unitType,
     monthlyRentKes: parsed.monthlyRentKes,
     depositKes: parsed.depositKes,
-    viewingFeeKes: parsed.viewingFeeKes,
+    viewingFeeKes: null,
     estate: parsed.estate,
     eldoretArea: parsed.eldoretArea,
     landmark: parsed.landmark,

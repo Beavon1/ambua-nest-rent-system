@@ -1,20 +1,21 @@
 "use client";
 
 /**
- * Shared "TikTok link → native walkthrough video" behaviour for the Scout
- * Portal listing form and the Agent Workspace listing form.
+ * Shared "TikTok link → listing fields" behaviour for the Scout Portal
+ * listing form and the Agent Workspace listing form.
  *
- * One tap on "Auto-fill & import video" (or a pasted link into a still-empty
- * form) now does two things in one round-trip:
+ * Two modes, both triggered by one tap (or a pasted link into a still-empty
+ * form):
  *
- *   1. `POST /api/scout/import-tiktok` (scouts) or
- *      `/api/marketplace/import-tiktok` (agents) resolves the post, downloads
- *      the clean watermark-free MP4, stores it in the marketplace bucket and
- *      returns `videoUrl` + `coverUrl` + parsed caption fields.
- *   2. The MP4 is handed to the form through `onVideoImported`, so it is
- *      attached exactly like a manual file upload: the public feed plays the
- *      native player (no TikTok iframe) and "Publish listing" clears the
- *      video-first gate immediately.
+ *   * Caption-only (no `importEndpoint`, the Agent Workspace): the form's
+ *     preview endpoint (`/api/marketplace/parse-tiktok`) resolves the link
+ *     and reads the caption via oEmbed. Nothing is downloaded or stored —
+ *     the form attaches the TikTok link itself, so the listing publishes
+ *     with `videoUrl` empty and `tiktokVideoId` populated, and the public
+ *     feed plays TikTok's embed player. No R2 storage is required.
+ *   * Import (Scout Portal): `POST /api/scout/import-tiktok` additionally
+ *     downloads the clean MP4 into the marketplace bucket, handed to the
+ *     form through `onVideoImported` like a manual upload.
  *
  * Fields the user already edited are never overwritten
  * (`buildCaptionAutoFillPatch`), the viewing fee is never auto-filled from a
@@ -172,9 +173,11 @@ export function useTikTokAutoFill(options: TikTokAutoFillOptions): TikTokAutoFil
     if (!target || busyRef.current) return false;
     busyRef.current = true;
     setAutoFillBusy(true);
-    setImportState("importing");
     setAutoFillError("");
     const importEndpoint = optionsRef.current.importEndpoint;
+    // Only the import mode downloads/stores an MP4; caption-only mode just
+    // reads the caption, so it never enters the "importing" progress state.
+    if (importEndpoint) setImportState("importing");
     try {
       if (importEndpoint) {
         // One round-trip: extract the clean MP4, store it, parse the caption.
@@ -220,7 +223,7 @@ export function useTikTokAutoFill(options: TikTokAutoFillOptions): TikTokAutoFil
           );
         }
       }
-      setAutoFillError(`${message} ${TIKTOK_IMPORT_FALLBACK_HINT}`.trim());
+      setAutoFillError(importEndpoint ? `${message} ${TIKTOK_IMPORT_FALLBACK_HINT}`.trim() : message);
       return false;
     } finally {
       busyRef.current = false;
@@ -299,16 +302,19 @@ export function TikTokAutoFillButton({
   disabled,
   busy,
   importing,
+  label = TIKTOK_IMPORT_BUTTON,
 }: {
   onClick: () => void;
   disabled?: boolean;
   busy?: boolean;
   importing?: boolean;
+  /** Idle label; caption-only forms pass "Auto-fill from TikTok caption". */
+  label?: string;
 }) {
   return (
     <button type="button" disabled={disabled || busy} onClick={onClick} className={quietButton}>
       <Sparkles className="h-4 w-4 text-forest" />
-      {busy ? (importing ? TIKTOK_IMPORT_PROGRESS : DEFAULT_PREVIEW_LABEL) : TIKTOK_IMPORT_BUTTON}
+      {busy ? (importing ? TIKTOK_IMPORT_PROGRESS : DEFAULT_PREVIEW_LABEL) : label}
     </button>
   );
 }

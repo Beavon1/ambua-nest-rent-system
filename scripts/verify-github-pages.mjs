@@ -92,6 +92,34 @@ check(
   html.includes("Partner contacts are separate from the Ambua Nest desk line (0722 712 935)"),
 );
 check("no legacy trading name", !/eldoret house finder/i.test(html));
+check(
+  "listing media keeps a dark placeholder + constrained 4:5 frame with overflow hidden",
+  html.includes("media-placeholder") &&
+    html.includes("aspect-ratio:4 / 5") &&
+    html.includes("overflow:hidden") &&
+    html.includes("#0a0a0a") &&
+    html.includes("data-media-placeholder"),
+);
+check(
+  "failed images/videos fall back to the dark media placeholder",
+  html.includes("armMediaFallbacks") && html.includes("el.addEventListener('error', hide)"),
+);
+check(
+  "filter chips keep inactive labels readable and fade the right edge behind them",
+  html.includes("rgba(2,6,12,.72)") &&
+    html.includes("linear-gradient(to right") &&
+    html.includes(".chip.active") &&
+    html.includes("box-shadow: inset 0 0 0 1px rgba(255,255,255,.22)"),
+);
+const feed = read("src/components/marketplace/HouseFeed.tsx");
+check(
+  "portal feed mirrors the dark media placeholder, 4:5 frame and readable chips",
+  feed.includes("data-media-placeholder") &&
+    feed.includes("aspect-[4/5]") &&
+    feed.includes("overflow-hidden") &&
+    feed.includes("bg-black/70") &&
+    feed.includes("bg-gradient-to-l from-black/80"),
+);
 
 // 3. Patch sync -------------------------------------------------------------
 const patch = read("www-site/ambuanestrealty-site.patch");

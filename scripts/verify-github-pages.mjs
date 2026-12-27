@@ -85,6 +85,16 @@ check(
     html.includes('data-alert-action="pause"') && html.includes('data-alert-action="unsubscribe"'),
 );
 check("viewing-fee notice helper", html.includes("function feeNotice(l)"));
+check(
+  "Book Viewing flow: button, backup variant, booking sheet and portal endpoint (desk fallback, no Till)",
+  html.includes("Book Viewing") &&
+    html.includes("Join Backup Viewing") &&
+    html.includes("data-book-viewing") &&
+    html.includes("function openBooking(l)") &&
+    html.includes("/api/public/viewing-bookings") &&
+    html.includes("Call desk 0722712935") &&
+    html.includes("Booked for Viewing"),
+);
 check("deep-link taken/archived banner", html.includes("data-similar") && html.includes("This listing is no longer available"));
 check("Move-In & Setup directory present", html.includes("Move-In &amp; Setup"));
 check(
@@ -120,6 +130,13 @@ check(
     feed.includes("bg-black/70") &&
     feed.includes("bg-gradient-to-l from-black/80"),
 );
+check(
+  "portal feed mirrors Book Viewing, the booked badge and the booking sheet",
+  feed.includes("Book Viewing") &&
+    feed.includes("Join Backup Viewing") &&
+    feed.includes("Booked for Viewing") &&
+    feed.includes("ViewingBookingSheet"),
+);
 
 // 3. Patch sync -------------------------------------------------------------
 const patch = read("www-site/ambuanestrealty-site.patch");
@@ -143,6 +160,11 @@ const portalSw = read("public/sw.js");
 const portalCache = /const CACHE = '([^']+)'/.exec(portalSw)?.[1] ?? "";
 check("portal service worker cache version bumped (ambua-offline-vN, N>=4)", /^ambua-offline-v([4-9]|\d{2,})$/.test(portalCache), portalCache);
 check("portal SW never caches a tokenized alert-management page", portalSw.includes("!url.searchParams.has('alert_token')"));
+check(
+  "both service workers handle viewing-booking push alerts",
+  wwwSw.includes("viewing-booking") && wwwSw.includes("viewingBookingUrl") &&
+    portalSw.includes("viewing-booking") && portalSw.includes("viewingBookingUrl"),
+);
 const scoutPortal = read("src/components/scout/ScoutPortal.tsx");
 const requestBoard = read("src/components/marketplace/ClientRequestsTab.tsx");
 const scoutRegistration = read("src/components/scout/ScoutRegistrationForm.tsx");

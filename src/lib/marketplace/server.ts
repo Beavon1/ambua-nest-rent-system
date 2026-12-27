@@ -32,6 +32,7 @@ import { deriveMediaKind } from "./video-first";
 import { redactDiscoverContacts } from "./dto";
 import { serverPhoneHmac } from "./phone-hmac";
 import { sanitizePublicListingText } from "./listing-copy";
+import { getActiveViewingFlags, type ViewingFlag } from "./viewing-bookings-server";
 
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(10).toString("hex")}`;
@@ -171,6 +172,17 @@ export interface PublicListing {
   photoUrls: string[];
   amenities: string[];
   availabilityStatus: string;
+  /**
+   * Temporary "Booked for Viewing" hold (migration 0029): true while an
+   * uncompleted viewing booking is within its 48-hour window. Distinct from
+   * `availabilityStatus` — the listing stays `available` so backup inquiries
+   * remain open, and the flag clears itself on expiry/cancel/viewed.
+   */
+  viewingBookedForViewing: boolean;
+  /** ISO expiry of the current primary hold, or null when not flagged. */
+  viewingBookedUntil: string | null;
+  /** Active backup inquiries queued behind the primary hold. */
+  viewingBackupCount: number;
   /** `AGENT` | `LANDLORD` — rendered as the "Managed by …" badge. */
   managedBy: ManagedBy;
   /** Public audit badge data; flags are deliberately not exposed to tenants. */
@@ -208,7 +220,7 @@ type ListingWithAgent = {
   >;
 };
 
-export function toPublicListing(row: ListingWithAgent): PublicListing {
+export function toPublicListing(row: ListingWithAgent, viewingFlag?: ViewingFlag): PublicListing {
   const { listing, agent } = row;
   const tiktokVideoId = listing.tiktokVideoId || null;
   const handle = agent.tiktokHandle || null;
@@ -246,6 +258,9 @@ export function toPublicListing(row: ListingWithAgent): PublicListing {
     photoUrls: Array.isArray(listing.photoUrls) ? listing.photoUrls : [],
     amenities: Array.isArray(listing.amenities) ? listing.amenities.map((amenity) => typeof amenity === "string" ? sanitizePublicListingText(amenity) : amenity) : [],
     availabilityStatus: listing.availabilityStatus,
+    viewingBookedForViewing: Boolean(viewingFlag?.booked),
+    viewingBookedUntil: viewingFlag?.bookedUntil ?? null,
+    viewingBackupCount: viewingFlag?.backupCount ?? 0,
     managedBy: isManagedBy(listing.managedBy) ? listing.managedBy : DEFAULT_MANAGED_BY,
     auditStatus: listing.auditStatus,
     riskScore: listing.riskScore,
@@ -380,7 +395,11 @@ export async function listPublicListings(filters: ListingFilters): Promise<{ ite
     .from(propertyListings)
     .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
     .where(where);
-  return { items: rows.map(toPublicListing), total: Number(count?.total ?? 0) };
+  const viewingFlags = await getActiveViewingFlags(rows.map((row) => row.listing.id)).catch((err) => {
+    console.error("[viewing-flags] public list flag lookup failed", err);
+    return new Map<string, ViewingFlag>();
+  });
+  return { items: rows.map((row) => toPublicListing(row, viewingFlags.get(row.listing.id))), total: Number(count?.total ?? 0) };
 }
 
 export async function getPublicListingByCode(code: string): Promise<PublicListing | null> {
@@ -390,7 +409,9 @@ export async function getPublicListingByCode(code: string): Promise<PublicListin
     .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
     .where(publicWhere({ code, availability: "all" }))
     .limit(1);
-  return row ? toPublicListing(row) : null;
+  if (!row) return null;
+  const flags = await getActiveViewingFlags([row.listing.id]).catch(() => new Map<string, ViewingFlag>());
+  return toPublicListing(row, flags.get(row.listing.id));
 }
 
 /**
@@ -410,7 +431,9 @@ export async function getPublicListingByRef(ref: string): Promise<PublicListing 
     .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
     .where(publicWhere({ listingRef: trimmed, availability: "all" }))
     .limit(1);
-  return row ? toPublicListing(row) : null;
+  if (!row) return null;
+  const flags = await getActiveViewingFlags([row.listing.id]).catch(() => new Map<string, ViewingFlag>());
+  return toPublicListing(row, flags.get(row.listing.id));
 }
 
 // ---------------------------------------------------------------------------
@@ -422,8 +445,8 @@ export type ScoutDiscoverListing = Omit<PublicListing, "agent"> & {
 };
 
 /** Public DTO with every raw phone stripped — owner/landlord contacts stay private. */
-export function toDiscoverListing(row: ListingWithAgent): ScoutDiscoverListing {
-  return redactDiscoverContacts(toPublicListing(row)) as ScoutDiscoverListing;
+export function toDiscoverListing(row: ListingWithAgent, viewingFlag?: ViewingFlag): ScoutDiscoverListing {
+  return redactDiscoverContacts(toPublicListing(row, viewingFlag)) as ScoutDiscoverListing;
 }
 
 export async function listScoutDiscoverListings(
@@ -450,7 +473,8 @@ export async function listScoutDiscoverListings(
     .from(propertyListings)
     .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
     .where(where);
-  return { items: rows.map(toDiscoverListing), total: Number(count?.total ?? 0) };
+  const viewingFlags = await getActiveViewingFlags(rows.map((row) => row.listing.id)).catch(() => new Map<string, ViewingFlag>());
+  return { items: rows.map((row) => toDiscoverListing(row, viewingFlags.get(row.listing.id))), total: Number(count?.total ?? 0) };
 }
 
 export async function getScoutDiscoverListingByCode(code: string): Promise<ScoutDiscoverListing | null> {
@@ -460,7 +484,9 @@ export async function getScoutDiscoverListingByCode(code: string): Promise<Scout
     .innerJoin(marketplaceAgents, eq(marketplaceAgents.id, propertyListings.agentId))
     .where(listingWhere({ code, availability: "all" }, { scoutDiscover: true }))
     .limit(1);
-  return row ? toDiscoverListing(row) : null;
+  if (!row) return null;
+  const flags = await getActiveViewingFlags([row.listing.id]).catch(() => new Map<string, ViewingFlag>());
+  return toDiscoverListing(row, flags.get(row.listing.id));
 }
 
 /**

@@ -9,7 +9,7 @@
  * the portal at /houses. `apiBase` points at the portal when embedded on www.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BadgeCheck, Check, Clock3, MessageCircle, Pause, Play, Share2, SlidersHorizontal, Star, Video, Wallet, X } from "lucide-react";
+import { BadgeCheck, CalendarClock, Check, Clock3, MessageCircle, Pause, Play, Share2, SlidersHorizontal, Star, Video, Wallet, X } from "lucide-react";
 import {
   ALL_AREAS_LABEL, ALL_AREAS_SELECTION, FEED_UNIT_TYPES, HOUSE_REQUEST_AREA_OPTIONS,
   UNIT_TYPE_LABELS, isAllAreasActive, isUnitType, selectedAreaLabels, storedSelectedAreas, toggleAreaSelection,
@@ -29,6 +29,7 @@ import { Copy } from "lucide-react";
 import { fetchRatingSummary, type RatingSummary } from "@/lib/marketplace/ratings";
 import { HOUSE_ALERT_TOKEN_PATTERN, type HouseAlertChannel } from "@/lib/marketplace/house-alerts";
 import { HouseAlertManager, HouseAlertOptIn } from "@/components/marketplace/HouseAlertControls";
+import { ViewingBookingSheet } from "@/components/marketplace/ViewingBookingSheet";
 
 interface FeedResponse {
   items: PublicListing[];
@@ -109,6 +110,7 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
   const [error, setError] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [inquiry, setInquiry] = useState<PublicListing | null>(null);
+  const [viewingFor, setViewingFor] = useState<PublicListing | null>(null);
   const [reviewsFor, setReviewsFor] = useState<PublicListing | null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
   const [alertToken, setAlertToken] = useState(initialFilters.alertToken && HOUSE_ALERT_TOKEN_PATTERN.test(initialFilters.alertToken) ? initialFilters.alertToken : "");
@@ -305,6 +307,7 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
             key={listing.id}
             listing={listing}
             onInquire={() => setInquiry(listing)}
+            onBookViewing={() => setViewingFor(listing)}
             onReviews={() => setReviewsFor(listing)}
             onRate={() => setRateListingFor(listing)}
             ratingSummary={listingRatings[listing.listingCode] ?? { ratingAvg: 0, ratingCount: 0, reviews: [] }}
@@ -436,6 +439,24 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
           apiBase={apiBase}
           onClose={() => setInquiry(null)}
           onRate={() => setRateListingFor(inquiry)}
+          onBookViewing={() => { setInquiry(null); setViewingFor(inquiry); }}
+        />
+      ) : null}
+      {viewingFor ? (
+        <ViewingBookingSheet
+          listing={viewingFor}
+          apiBase={apiBase}
+          onClose={() => setViewingFor(null)}
+          onBooked={(listingCode, isBackup, expiresAt) => {
+            setItems((prev) => prev.map((item) => item.listingCode === listingCode
+              ? {
+                  ...item,
+                  viewingBookedForViewing: true,
+                  viewingBookedUntil: expiresAt ?? item.viewingBookedUntil,
+                  viewingBackupCount: (item.viewingBackupCount ?? 0) + (isBackup ? 1 : 0),
+                }
+              : item));
+          }}
         />
       ) : null}
       {reviewsFor ? (
@@ -489,7 +510,7 @@ function LightChip({ active, onClick, children }: { active: boolean; onClick: ()
   );
 }
 
-function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, deepLinked = false, onShowSimilar, onPostRequest }: { listing: PublicListing; onInquire: () => void; onReviews: () => void; onRate: () => void; ratingSummary: RatingSummary; deepLinked?: boolean; onShowSimilar?: (listing: PublicListing) => void; onPostRequest?: () => void }) {
+function ListingCard({ listing, onInquire, onBookViewing, onReviews, onRate, ratingSummary, deepLinked = false, onShowSimilar, onPostRequest }: { listing: PublicListing; onInquire: () => void; onBookViewing?: () => void; onReviews: () => void; onRate: () => void; ratingSummary: RatingSummary; deepLinked?: boolean; onShowSimilar?: (listing: PublicListing) => void; onPostRequest?: () => void }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -669,6 +690,11 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
           <span className={`rounded-full px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wide ${available ? "bg-emerald-400 text-black" : reserved ? "bg-amber-400 text-black" : "bg-rose-500 text-white"}`}>
             {available ? "Available" : reserved ? "Reserved" : "Taken"}
           </span>
+          {available && listing.viewingBookedForViewing ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-sky-400 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wide text-black" role="status">
+              <CalendarClock className="h-3 w-3" /> Booked for Viewing
+            </span>
+          ) : null}
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[10px] font-bold text-emerald-200 ring-1 ring-emerald-400/50">
             <BadgeCheck className="h-3 w-3" /> Verified Eldoret Agent
           </span>
@@ -723,6 +749,56 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
           ) : null}
         </div>
 
+        {available && onBookViewing ? (
+          <div className="mt-3 space-y-2">
+            <div className="flex items-stretch gap-2">
+              <a
+                href={waLink(agentWa, waText)}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={feeNotice}
+                className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#25D366] px-3 py-2.5 text-[13px] font-extrabold text-black"
+              >
+                <MessageCircle className="h-4 w-4 shrink-0" /> <span className="truncate">WhatsApp</span>
+              </a>
+              <button
+                type="button"
+                onClick={onBookViewing}
+                aria-label={listing.viewingBookedForViewing ? "Join backup viewing for this listing" : "Book a viewing for this listing"}
+                className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-sky-400 px-3 py-2.5 text-[13px] font-extrabold text-black"
+              >
+                <CalendarClock className="h-4 w-4 shrink-0" /> <span className="truncate">{listing.viewingBookedForViewing ? "Join Backup Viewing" : "Book Viewing"}</span>
+              </button>
+            </div>
+            <div className="flex items-stretch gap-2">
+              <button
+                type="button"
+                onClick={() => void handleShare()}
+                aria-label="Share listing"
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/15 px-2.5 py-2 text-[11px] font-bold text-white backdrop-blur"
+              >
+                <Share2 className="h-4 w-4" /> Share
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyForStatus()}
+                aria-label="Copy for Status"
+                title="Copy for Status"
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/15 px-2.5 py-2 text-[11px] font-bold text-white backdrop-blur"
+              >
+                {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={onInquire}
+                aria-label="Rate and details"
+                className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white px-2.5 py-2 text-[11px] font-extrabold text-[#0f3d2e]"
+              >
+                <Star className="h-4 w-4 shrink-0 fill-current" /> <span className="truncate">Rate / Details</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="mt-3 flex items-stretch gap-2">
           <a
             href={waLink(agentWa, waText)}
@@ -759,6 +835,7 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
             <Star className="h-4 w-4 fill-current" /> Rate / Details
           </button>
         </div>
+        )}
       </div>
     </article>
   );
@@ -785,7 +862,7 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function InquirySheet({ listing, apiBase, onClose, onRate }: { listing: PublicListing; apiBase: string; onClose: () => void; onRate?: () => void }) {
+function InquirySheet({ listing, apiBase, onClose, onRate, onBookViewing }: { listing: PublicListing; apiBase: string; onClose: () => void; onRate?: () => void; onBookViewing?: () => void }) {
   const [phone, setPhone] = useState("");
   const [name, setName] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
@@ -838,6 +915,15 @@ function InquirySheet({ listing, apiBase, onClose, onRate }: { listing: PublicLi
       >
         <MessageCircle className="h-4 w-4" /> Ask on WhatsApp now
       </a>
+      {onBookViewing && listing.availabilityStatus === "available" ? (
+        <button
+          type="button"
+          onClick={onBookViewing}
+          className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl bg-sky-400 py-3 text-sm font-extrabold text-black"
+        >
+          <CalendarClock className="h-4 w-4" /> {listing.viewingBookedForViewing ? "Join Backup Viewing" : "Book Viewing"}
+        </button>
+      ) : null}
       {onRate ? (
         <button
           type="button"

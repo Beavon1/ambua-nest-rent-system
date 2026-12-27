@@ -33,13 +33,14 @@ import {
 } from "@/lib/marketplace/caption-parser";
 import { TikTokAutoFillBanner, TikTokAutoFillButton, useTikTokAutoFill } from "@/components/marketplace/TikTokAutoFill";
 import { ClientRequestsTab } from "@/components/marketplace/ClientRequestsTab";
+import { ViewingBookingsPanel } from "@/components/marketplace/ViewingBookingsPanel";
 import { ClientFlagForm } from "@/components/marketplace/ClientFlagForm";
 import { StarRating } from "@/components/marketplace/trust-ui";
 import type { PropertyListingRow } from "@/db/schema";
 import type { MarketplaceAgentDto } from "@/lib/marketplace/dto";
 
 export type ScoutAgent = MarketplaceAgentDto;
-type Tab = "profile" | "units" | "post" | "requests";
+type Tab = "profile" | "units" | "post" | "requests" | "viewings";
 
 interface ProfileResponse { agent: ScoutAgent; stats: { total: number; live: number; pending: number; flagged: number; blocked: number }; areas: string[] }
 interface ListingsResponse { listings: PropertyListingRow[] }
@@ -57,6 +58,7 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
   const [stats, setStats] = useState<ProfileResponse["stats"]>({ total: 0, live: 0, pending: 0, flagged: 0, blocked: 0 });
   const [tab, setTab] = useState<Tab>("units");
   const [openRequestCount, setOpenRequestCount] = useState(0);
+  const [viewingCount, setViewingCount] = useState(0);
   const [editing, setEditing] = useState<PropertyListingRow | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -220,10 +222,12 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
         <TabButton active={tab === "profile"} onClick={() => setTab("profile")}>Profile &amp; TikTok Handle</TabButton>
         <TabButton active={tab === "units"} onClick={() => { setTab("units"); setEditing(null); }}>My Units ({listings.length})</TabButton>
         <TabButton active={tab === "requests"} onClick={() => { setTab("requests"); setEditing(null); }}>Client Requests ({openRequestCount})</TabButton>
+        <TabButton active={tab === "viewings"} onClick={() => { setTab("viewings"); setEditing(null); }}>Viewing Bookings ({viewingCount})</TabButton>
         <TabButton active={tab === "post"} onClick={() => { setTab("post"); setEditing(null); }} disabled={agent.verificationStatus === "suspended"}>Post Unit</TabButton>
       </nav>
 
       {tab === "requests" ? <><ClientRequestsTab /><div className="mt-4"><ClientFlagForm /></div></> : null}
+      {tab === "viewings" ? <ViewingBookingsPanel mode="scout" onCountChange={setViewingCount} /> : null}
       {tab === "profile" ? <ProfilePanel agent={agent} onSaved={async (updated) => { setAgent(updated); setNotice(updated.verificationStatus === "verified" ? "Profile saved." : "Profile saved. Re-verification may be required."); await refresh(); }} /> : null}
       {tab === "post" && agent.verificationStatus !== "suspended" ? <UnitForm agent={agent} onSave={(payload) => saveUnit(null, payload)} busy={busy} submitLabel="Submit unit for audit" sharedTikTokUrl={sharedPayload?.tiktokUrl ?? ""} sharedText={sharedPayload?.sharedText ?? ""} /> : null}
       {tab === "units" ? (

@@ -2,7 +2,7 @@
  * Thin Meta Cloud API sender for the auto-matcher. Uses the platform's
  * `WHATSAPP_PHONE_NUMBER_ID` + access token; never throws.
  */
-import { getWhatsAppCloudConfig } from "@/lib/whatsapp-send";
+import { describeGraphFailure, getWhatsAppCloudConfig } from "@/lib/whatsapp-send";
 import type { MatcherSender } from "./matcher";
 
 export const cloudApiSender: MatcherSender = {
@@ -31,10 +31,16 @@ export const cloudApiSender: MatcherSender = {
       });
       const json = (await response.json().catch(() => ({}))) as {
         messages?: Array<{ id?: string }>;
-        error?: { message?: string; code?: number };
+        error?: { message?: string; code?: number; error_subcode?: number; fbtrace_id?: string };
       };
       if (!response.ok || json.error) {
-        return { ok: false, error: `${json.error?.code ?? response.status}: ${json.error?.message ?? response.statusText}` };
+        const failure = describeGraphFailure({
+          context: "WhatsApp text",
+          httpStatus: response.status,
+          json,
+          to: msisdn,
+        });
+        return { ok: false, error: failure.error };
       }
       return { ok: true, waMessageId: json.messages?.[0]?.id ?? "" };
     } catch (error) {

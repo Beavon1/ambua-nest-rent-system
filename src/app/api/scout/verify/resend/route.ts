@@ -9,6 +9,7 @@ import { checkRateLimit, clientIpFromRequest, rateLimitResponse } from "@/lib/ra
 import {
   issueScoutVerification,
   publicScoutDelivery,
+  scoutDeliveryNotice,
   ScoutVerificationRateLimitError,
 } from "@/lib/marketplace/scout-auth";
 
@@ -27,6 +28,7 @@ export async function POST(request: NextRequest) {
       return Response.json({ error: "Enter your registered call phone.", code: "INVALID_INPUT" }, { status: 400 });
     }
     const limit = checkRateLimit({
+      // Documented in scout-auth.ts (SCOUT_VERIFICATION_RATE_* block).
       key: "scout-verify-resend",
       identity: `${ip}:${phone}`,
       limit: 5,
@@ -35,9 +37,10 @@ export async function POST(request: NextRequest) {
     if (!limit.ok) return rateLimitResponse(limit.retryAfterMs);
 
     const [agent] = await db.select().from(marketplaceAgents).where(eq(marketplaceAgents.phone, phone)).limit(1);
+    // Generic for unknown/ineligible numbers so this cannot enumerate accounts.
     const generic = {
       ok: true,
-      message: "If this number has a pending Scout registration, a one-time code has been sent by SMS and WhatsApp.",
+      message: "If this number has a pending Scout registration, a one-time code will be sent by SMS and WhatsApp.",
     };
     // Do not turn this public recovery endpoint into an account enumerator.
     if (!agent || agent.accountType !== "scout_only" || agent.verificationStatus === "suspended") {
@@ -56,14 +59,16 @@ export async function POST(request: NextRequest) {
         purpose: "registration",
         idempotencyKey: `registration:${agent.id}:${agent.phone}`,
       });
+      const delivery = publicScoutDelivery(issued.delivery);
+      const notice = scoutDeliveryNotice(delivery);
       return Response.json(
         {
           ok: true,
           alreadySent: issued.alreadyIssued,
-          delivery: publicScoutDelivery(issued.delivery),
+          delivery,
           message: issued.alreadyIssued
-            ? "A live code was already sent. Use the latest SMS or WhatsApp message; no duplicate was dispatched."
-            : "A new one-time code was sent to SMS and WhatsApp.",
+            ? `A live code already exists; no duplicate was dispatched. ${notice}`
+            : notice,
         },
         { status: 202, headers: { "Cache-Control": "no-store" } }
       );

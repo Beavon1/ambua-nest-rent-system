@@ -156,6 +156,21 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
     [apiBase, query]
   );
 
+  // Stabilised so React Compiler can keep `load`'s manual memoization
+  // (`react-hooks/preserve-manual-memoization`): an inline state updater here
+  // made the compiler infer `setItems` as a dependency of `load`, which did
+  // not match `[apiBase, query]`.
+  const markListingBooked = useCallback((listingCode: string, isBackup: boolean, expiresAt?: string) => {
+    setItems((prev) => prev.map((item) => item.listingCode === listingCode
+      ? {
+          ...item,
+          viewingBookedForViewing: true,
+          viewingBookedUntil: expiresAt ?? item.viewingBookedUntil,
+          viewingBackupCount: (item.viewingBackupCount ?? 0) + (isBackup ? 1 : 0),
+        }
+      : item));
+  }, []);
+
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- initial + filter-driven feed load
     void load(0);
@@ -447,16 +462,7 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
           listing={viewingFor}
           apiBase={apiBase}
           onClose={() => setViewingFor(null)}
-          onBooked={(listingCode, isBackup, expiresAt) => {
-            setItems((prev) => prev.map((item) => item.listingCode === listingCode
-              ? {
-                  ...item,
-                  viewingBookedForViewing: true,
-                  viewingBookedUntil: expiresAt ?? item.viewingBookedUntil,
-                  viewingBackupCount: (item.viewingBackupCount ?? 0) + (isBackup ? 1 : 0),
-                }
-              : item));
-          }}
+          onBooked={markListingBooked}
         />
       ) : null}
       {reviewsFor ? (

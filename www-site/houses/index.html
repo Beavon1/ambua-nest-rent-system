@@ -59,7 +59,7 @@
     .panel { background:#000; padding:12px 16px max(16px, env(safe-area-inset-bottom)); }
     .strip { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:10px; }
     .strip .badge { border-radius:999px; padding:3px 9px; font-size:10px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; }
-    .badge.available { background:var(--green); color:#000; } .badge.reserved { background:#fbbf24; color:#000; } .badge.taken { background:#f43f5e; color:#fff; }
+    .badge.available { background:var(--green); color:#000; } .badge.reserved { background:#fbbf24; color:#000; } .badge.taken { background:#f43f5e; color:#fff; } .badge.booked { background:#38bdf8; color:#000; }
     .verified { display:inline-flex; align-items:center; gap:4px; border-radius:999px; padding:3px 9px; font-size:10px; font-weight:800; color:#a7f3d0; background:rgba(16,185,129,.2); box-shadow: inset 0 0 0 1px rgba(52,211,153,.5); }
     .meta-chip { display:inline-flex; align-items:center; gap:4px; border-radius:999px; padding:3px 9px; font-size:10px; font-weight:700; color:#e0f2fe; background:rgba(56,189,248,.18); box-shadow: inset 0 0 0 1px rgba(56,189,248,.4); }
     .meta-chip.managed { color:#e0e7ff; background:rgba(129,140,248,.18); box-shadow: inset 0 0 0 1px rgba(129,140,248,.4); }
@@ -78,6 +78,11 @@
     .act.wa { flex:1; min-width:0; background:var(--wa); color:#000; font-size:13px; }
     .act.wa span { overflow:hidden; text-overflow:ellipsis; }
     .act.details { background:#fff; color:var(--forest); }
+    .act.book { flex:1; min-width:0; background:#38bdf8; color:#000; font-size:13px; }
+    .act.book span { overflow:hidden; text-overflow:ellipsis; }
+    .panel .actions.secondary { margin-top:8px; }
+    .sheet .desk-fallback { display:block; text-align:center; font-size:11px; color:#64748b; margin-top:10px; }
+    .sheet .desk-fallback a { color:var(--forest); font-weight:800; }
     .sheet-rate { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; border:1px solid #cbd5e1; border-radius:12px; padding:10px 12px; font-size:14px; font-weight:800; color:#1e293b; background:#fff; cursor:pointer; margin-bottom:10px; }
     .empty { height:100dvh; scroll-snap-align:start; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:0 32px; text-align:center; }
     .empty h2 { margin:0; font-size:20px; font-weight:800; } .empty p { margin:0; font-size:14px; color:rgba(255,255,255,.7); }
@@ -341,6 +346,7 @@
           deepBanner +
           '<div class="strip" aria-label="Listing status and verification">' +
             '<span class="badge ' + (av ? 'available' : rs ? 'reserved' : 'taken') + '">' + (av ? 'Available' : rs ? 'Reserved' : 'Taken') + '</span>' +
+            (av && l.viewingBookedForViewing ? '<span class="badge booked">Booked for Viewing</span>' : '') +
             '<span class="verified">✅ Verified Eldoret Agent</span>' +
             hunterChip +
             '<span id="listing-rating-' + esc(l.listingCode) + '"></span>' +
@@ -354,12 +360,23 @@
           '<p class="rent">' + kes(l.monthlyRentKes) + '<small>/month</small>' + (l.depositKes ? '<span class="dep">Deposit ' + kes(l.depositKes) + '</span>' : '') + '</p>' +
           '<div class="feerow">' + '<p class="fee" data-fee="' + esc(l.viewingFeeKes == null ? '' : l.viewingFeeKes) + '">💰 ' + esc(feeNotice(l)) + '</p>' +
           (l.amenities && l.amenities.length ? '<p class="amen">' + esc(l.amenities.slice(0, 5).join(' · ')) + '</p>' : '') + '</div>' +
+          (av ?
+          '<div class="actions">' +
+            '<a class="act wa" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, waText)) + '" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp agent" title="' + esc(feeNotice(l)) + '"><span>💬 WhatsApp</span></a>' +
+            '<button type="button" class="act book" data-book-viewing="' + esc(l.listingCode) + '" aria-label="' + (l.viewingBookedForViewing ? 'Join backup viewing for this listing' : 'Book a viewing for this listing') + '"><span>📅 ' + (l.viewingBookedForViewing ? 'Join Backup Viewing' : 'Book Viewing') + '</span></button>' +
+          '</div>' +
+          '<div class="actions secondary">' +
+            '<button type="button" class="act" data-share="' + esc(l.listingCode) + '" aria-label="Share listing">↗ Share</button>' +
+            '<button type="button" class="act" data-copy-status="' + esc(l.listingCode) + '" aria-label="Copy for Status" title="Copy for Status">⧉</button>' +
+            '<button type="button" class="act details" style="flex:1" data-inquire="' + esc(l.listingCode) + '" aria-label="Rate and details">★ Rate / Details</button>' +
+          '</div>'
+          :
           '<div class="actions">' +
             '<a class="act wa" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, waText)) + '" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp agent" title="' + esc(feeNotice(l)) + '"><span>💬 WhatsApp</span></a>' +
             '<button type="button" class="act" data-share="' + esc(l.listingCode) + '" aria-label="Share listing">↗ Share</button>' +
             '<button type="button" class="act" data-copy-status="' + esc(l.listingCode) + '" aria-label="Copy for Status" title="Copy for Status">⧉</button>' +
             '<button type="button" class="act details" data-inquire="' + esc(l.listingCode) + '" aria-label="Rate and details">★ Rate / Details</button>' +
-          '</div>' +
+          '</div>') +
         '</div></article>';
     }
 
@@ -445,7 +462,7 @@
     }
 
     feed.addEventListener('click', function (e) {
-      var t = e.target.closest('[data-inquire],[data-share],[data-copy-status],[data-play-toggle],[data-request],[data-more],[data-clear],[data-similar]');
+      var t = e.target.closest('[data-inquire],[data-book-viewing],[data-share],[data-copy-status],[data-play-toggle],[data-request],[data-more],[data-clear],[data-similar]');
       if (!t) return;
       if (t.hasAttribute('data-more')) return load(state.items.length);
       if (t.hasAttribute('data-similar')) {
@@ -482,6 +499,7 @@
         navigator.clipboard.writeText(shareText(cl) + '\n' + shareUrl(copyCode)).then(function () { showToast('Copied! Paste it in WhatsApp: Updates > Status (My Status) to post it as your WhatsApp Status.'); }).catch(function () {});
         return;
       }
+      if (t.hasAttribute('data-book-viewing')) { var b2 = t.getAttribute('data-book-viewing'); openBooking(state.items.find(function (x) { return x.listingCode === b2; })); }
       if (t.hasAttribute('data-inquire')) { var c2 = t.getAttribute('data-inquire'); openInquiry(state.items.find(function (x) { return x.listingCode === c2; })); }
     });
 
@@ -550,9 +568,12 @@
         '<p class="fee">💰 ' + esc(feeNotice(l)) + '<small>Meet at the landmark you were given (e.g. near Tamasha). Never pay for a plot you have not seen.</small></p>' +
         COMMITMENT_FEE_HTML +
         '<a class="wa-btn" href="' + esc(wa(l.agent.whatsappPhone || l.agent.phone, pre)) + '" target="_blank" rel="noopener noreferrer">💬 Ask on WhatsApp now</a>' +
+        (l.availabilityStatus === 'available' ? '<button type="button" class="act book" id="inqBook" style="width:100%;margin-bottom:10px"><span>📅 ' + (l.viewingBookedForViewing ? 'Join Backup Viewing' : 'Book Viewing') + '</span></button>' : '') +
         '<button type="button" class="sheet-rate" data-rate-listing="' + esc(l.listingCode) + '" data-rate-label="' + esc(l.listingCode + ' · ' + l.title) + '">★ Rate this listing</button>' +
         '<p style="text-align:center;font-size:11px;color:#64748b;margin:0 0 8px">or leave your number and the agent calls you back</p>' +
         '<form id="inq"><input name="clientName" placeholder="Your name (optional)" maxlength="120"><input name="clientPhone" placeholder="Your phone e.g. 0712 345 678" inputmode="tel" required maxlength="20"><input class="honey" name="website" tabindex="-1" autocomplete="off"><p class="err" id="inqErr"></p><button class="primary" type="submit">Request a call back</button></form>');
+      var inqBook = document.getElementById('inqBook');
+      if (inqBook) inqBook.addEventListener('click', function () { openBooking(l); });
       document.getElementById('inq').addEventListener('submit', function (e) {
         e.preventDefault(); var f = e.target; var btn = f.querySelector('button'); btn.disabled = true; btn.textContent = 'Sending…';
         var payload = { clientName: f.elements.namedItem('clientName').value, clientPhone: f.elements.namedItem('clientPhone').value, listingCode: l.listingCode, unitType: l.unitType, preferredAreas: [l.eldoretArea], maxBudgetKes: l.monthlyRentKes, notes: pre, website: f.elements.namedItem('website').value };
@@ -573,6 +594,55 @@
             });
         }
         send();
+      });
+    }
+
+    function normalizeViewingPhone(raw) {
+      var cleaned = String(raw || '').replace(/[\s()-]/g, '');
+      if (!/^(\+?254|0)?[17]\d{8}$/.test(cleaned)) return '';
+      var digits = cleaned.replace(/^\+/, '');
+      if (digits.indexOf('254') === 0) return digits;
+      if (digits.charAt(0) === '0') return '254' + digits.slice(1);
+      return '254' + digits;
+    }
+
+    function openBooking(l) {
+      if (!l) return;
+      var isBackup = !!l.viewingBookedForViewing;
+      var note = isBackup
+        ? '<p class="note" style="background:#f0f9ff;color:#0c4a6e">This unit is already <strong>Booked for Viewing</strong>. Join the backup list and the scout will call you first if the viewing opens up.</p>'
+        : '<p class="note" style="background:#ecfdf5;color:#065f46">The scout is alerted instantly. They will call or WhatsApp you to confirm the meeting point — nothing to pay on this form.</p>';
+      sheet(isBackup ? 'Join Backup Viewing' : 'Book Viewing',
+        '<div class="note"><strong><code>' + esc(l.listingCode) + '</code></strong> · ' + esc(l.title) + '<br>' + esc(l.eldoretArea) + ' · ' + esc(kes(l.monthlyRentKes)) + '/month<br>Agent: <strong>' + esc(l.agent.name) + '</strong></div>' +
+        note +
+        '<form id="bkView"><input name="clientName" placeholder="Client name" maxlength="120" autocomplete="name" required><input name="clientPhone" placeholder="Phone number e.g. 0712 345 678" inputmode="tel" maxlength="20" autocomplete="tel" required><input name="preferredDayTime" placeholder="Preferred day / time (optional) e.g. Tomorrow 10am" maxlength="120"><input class="honey" name="website" tabindex="-1" autocomplete="off"><p class="err" id="bkErr"></p><button class="primary" type="submit">' + (isBackup ? '📅 Join Backup Viewing' : '📅 Book Viewing') + '</button></form>' +
+        '<span class="desk-fallback">Prefer to talk now? <a href="tel:+254722712935">Call desk 0722712935</a></span>');
+      document.getElementById('bkView').addEventListener('submit', function (e) {
+        e.preventDefault(); var f = e.target; var btn = f.querySelector('button[type=submit]');
+        var errEl = document.getElementById('bkErr');
+        var name = String(f.elements.namedItem('clientName').value || '').trim();
+        var phone = normalizeViewingPhone(f.elements.namedItem('clientPhone').value);
+        if (name.length < 2) { errEl.textContent = 'Enter your name so the scout can ask for you at the meeting point.'; return; }
+        if (!phone) { errEl.textContent = 'Enter a valid Kenyan phone number starting 07… or 01… (e.g. 0712 345 678).'; return; }
+        btn.disabled = true; btn.textContent = 'Booking…';
+        fetch(API + '/api/public/viewing-bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ listingCode: l.listingCode, clientName: name, clientPhone: phone, preferredDayTime: String(f.elements.namedItem('preferredDayTime').value || '').trim(), website: f.elements.namedItem('website').value }) })
+          .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'Could not book the viewing. Please try again.'); return d; }); })
+          .then(function (d) {
+            l.viewingBookedForViewing = true;
+            if (d.isBackup) l.viewingBackupCount = (Number(l.viewingBackupCount) || 0) + 1;
+            var cardEl = document.getElementById(l.listingCode);
+            if (cardEl) {
+              var strip = cardEl.querySelector('.strip');
+              if (strip && !strip.querySelector('.badge.booked')) strip.insertAdjacentHTML('beforeend', '<span class="badge booked">Booked for Viewing</span>');
+              var bookBtn = cardEl.querySelector('[data-book-viewing] span');
+              if (bookBtn) bookBtn.textContent = '📅 Join Backup Viewing';
+            }
+            f.outerHTML = '<p class="ok">' + esc(d.message || 'Viewing booked. The scout will call you to confirm.') + '</p>';
+          })
+          .catch(function (err) {
+            errEl.textContent = (err instanceof TypeError ? 'Could not reach the booking desk. Check your connection and tap Book again, or call the desk on 0722712935.' : (err && err.message) || 'Could not book the viewing. Please try again.');
+            btn.disabled = false; btn.textContent = isBackup ? '📅 Join Backup Viewing' : '📅 Book Viewing';
+          });
       });
     }
 

@@ -4,7 +4,7 @@
  * instantly from the home screen; listing data and videos always come from the
  * portal API / R2 and are never cached here.
  */
-const CACHE = 'anr-www-v7';
+const CACHE = 'anr-www-v8';
 const SHELL = ['/houses', '/houses/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -45,18 +45,34 @@ function houseAlertUrl(raw) {
   } catch { return ''; }
 }
 
+function viewingBookingUrl(raw) {
+  try {
+    const url = new URL(raw || '/scout', self.location.origin);
+    const allowed = ['https://ambuanestrealty.co.ke', 'https://www.ambuanestrealty.co.ke', 'https://portal.ambuanestrealty.co.ke', self.location.origin];
+    if (!allowed.includes(url.origin) || (url.pathname !== '/scout' && url.pathname !== '/marketplace/admin')) return '';
+    return url.href;
+  } catch { return ''; }
+}
+
 self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch { return; }
-  if (!data.data || data.data.type !== 'house-alert') return;
-  event.waitUntil(self.registration.showNotification(data.title || 'New house match', {
+  if (!data.data || (data.data.type !== 'house-alert' && data.data.type !== 'viewing-booking')) return;
+  const isViewing = data.data.type === 'viewing-booking';
+  event.waitUntil(self.registration.showNotification(data.title || (isViewing ? 'New viewing booking' : 'New house match'), {
     body: data.body || '', icon: data.icon || '/icons/icon-192.png', badge: data.badge || '/icons/icon-192.png',
-    tag: data.tag || 'house-alert', data: data.data, actions: data.actions || [], requireInteraction: true,
+    tag: data.tag || (isViewing ? 'viewing-booking' : 'house-alert'), data: data.data, actions: data.actions || [], requireInteraction: true,
   }));
 });
 
 self.addEventListener('notificationclick', (event) => {
   const data = event.notification.data || {};
+  if (data.type === 'viewing-booking') {
+    event.notification.close();
+    const target = viewingBookingUrl(data.url);
+    if (target) event.waitUntil(self.clients.openWindow(target));
+    return;
+  }
   if (data.type !== 'house-alert') return;
   event.notification.close();
   const manage = houseAlertUrl(data.manageUrl);

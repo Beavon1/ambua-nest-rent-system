@@ -33,15 +33,26 @@
     .brand h1 { margin:0; font-size:18px; font-weight:800; line-height:1.15; }
     .brand p { margin:0; font-size:11px; color:rgba(255,255,255,.7); }
     .pill { border:0; border-radius:999px; padding:8px 12px; font-size:12px; font-weight:800; color:#fff; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); cursor:pointer; }
-    .chips { position:absolute; left:0; right:0; top:calc(76px + env(safe-area-inset-top)); z-index:20; display:flex; gap:8px; padding:0 12px; overflow-x:auto; scrollbar-width:none; }
+    /* Right-edge scroll fade painted behind the chips (the row's own background,
+       not a mask over the labels) so the inactive chip text stays readable. */
+    .chips { position:absolute; left:0; right:0; top:calc(76px + env(safe-area-inset-top)); z-index:20; display:flex; gap:8px; padding:0 12px; overflow-x:auto; scrollbar-width:none; background:linear-gradient(to right, rgba(0,0,0,0) 0, rgba(0,0,0,0) calc(100% - 72px), rgba(0,0,0,.82) 100%); }
     .chips::-webkit-scrollbar { display:none; }
-    .chip { flex:0 0 auto; border:0; border-radius:999px; padding:6px 12px; font-size:12px; font-weight:800; color:#fff; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); cursor:pointer; }
-    .chip.active { background:var(--green); color:#000; }
+    /* Inactive chips stay dark and opaque enough for white text over bright video. */
+    .chip { flex:0 0 auto; border:0; border-radius:999px; padding:6px 12px; font-size:12px; font-weight:800; color:#fff; background:rgba(2,6,12,.72); box-shadow: inset 0 0 0 1px rgba(255,255,255,.22); backdrop-filter: blur(8px); cursor:pointer; }
+    .chip.active { background:var(--green); color:#000; box-shadow:none; }
     .feed { height:100%; overflow-y:scroll; scroll-snap-type:y mandatory; overscroll-behavior:contain; scrollbar-width:none; }
     .feed::-webkit-scrollbar { display:none; }
     .card { position:relative; height:100dvh; width:100%; scroll-snap-align:start; scroll-snap-stop:always; overflow:hidden; background:#000; display:flex; flex-direction:column; }
-    .media { position:relative; flex:1; min-height:0; overflow:hidden; background:#000; }
-    .media video, .media img.poster { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+    /* Media frame: dark placeholder surface always painted, a constrained 4:5
+       frame for the media itself, and overflow hidden so a loading, missing or
+       failed image/video can never push a white/blank bar beside the badges. */
+    .media { position:relative; flex:1 1 0%; min-height:0; min-width:0; overflow:hidden; background:#0a0a0a; }
+    .media-placeholder { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:#0a0a0a; color:rgba(255,255,255,.34); }
+    .media-placeholder .ph-frame { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; width:100%; max-width:100%; aspect-ratio:4 / 5; max-height:100%; text-align:center; }
+    .media-placeholder .ph-icon { font-size:28px; line-height:1; }
+    .media-placeholder .ph-text { font-size:11px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
+    .media-frame { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); height:100%; max-width:100%; aspect-ratio:4 / 5; overflow:hidden; background:transparent; }
+    .media video, .media img.poster { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:#0a0a0a; }
     .play-toggle { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:10; width:64px; height:64px; border-radius:50%; border:1px solid rgba(255,255,255,.25); background:rgba(0,0,0,.55); backdrop-filter: blur(8px); color:#fff; font-size:24px; line-height:1; display:flex; align-items:center; justify-content:center; cursor:pointer; }
     .play-toggle.playing { opacity:.6; }
     .timestamp { position:absolute; left:12px; bottom:12px; z-index:10; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:600; color:rgba(255,255,255,.9); background:rgba(0,0,0,.55); backdrop-filter: blur(8px); }
@@ -295,10 +306,13 @@
       var agentName = l.agent.agencyName || l.agent.name;
       var label = typeLabel(l);
       var waText = 'Hi ' + l.agent.name + ', I saw ' + l.listingCode + ' "' + publicText(l.title) + '" (' + label + ', ' + l.eldoretArea + ', ' + kes(l.monthlyRentKes) + '/month) on Ambua Nest Realty. Is it still available? ' + shareUrl(l.listingCode);
+      /* Dark placeholder behind every card's media: a loading, missing or
+         failed image/video leaves this surface instead of a blank bar. */
+      var placeholder = '<div class="media-placeholder" data-media-placeholder aria-hidden="true"><div class="ph-frame"><span class="ph-icon">🎥</span><span class="ph-text">Video walkthrough</span></div></div>';
       var media;
-      if (l.videoUrl) media = '<video data-code="' + esc(l.listingCode) + '" src="' + esc(l.videoUrl) + '"' + (l.thumbnailUrl ? ' poster="' + esc(l.thumbnailUrl) + '"' : '') + ' playsinline muted loop preload="metadata"></video>';
-      else if (l.tiktokEmbedUrl) media = '<div class="embed"><iframe src="' + esc(l.tiktokEmbedUrl) + '" title="' + esc(l.title) + ' — TikTok video" loading="lazy" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe></div>';
-      else media = l.thumbnailUrl ? '<img class="poster" src="' + esc(l.thumbnailUrl) + '" alt="' + esc(l.title) + '">' : '';
+      if (l.videoUrl) media = '<div class="media-frame"><video data-code="' + esc(l.listingCode) + '" src="' + esc(l.videoUrl) + '"' + (l.thumbnailUrl ? ' poster="' + esc(l.thumbnailUrl) + '"' : '') + ' playsinline muted loop preload="metadata"></video></div>';
+      else if (l.tiktokEmbedUrl) media = '<div class="media-frame"><div class="embed"><iframe src="' + esc(l.tiktokEmbedUrl) + '" title="' + esc(l.title) + ' — TikTok video" loading="lazy" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe></div></div>';
+      else media = l.thumbnailUrl ? '<div class="media-frame"><img class="poster" src="' + esc(l.thumbnailUrl) + '" alt="' + esc(l.title) + '"></div>' : '';
       var deepLinked = state.listingRef && (state.listingRef === l.listingCode || state.listingRef === l.id);
       var deepBanner = deepLinked && !av ? '<div class="deep-banner" role="status">This unit is ' + (rs ? 'reserved' : 'taken') + ' — ' + esc(l.listingCode) + ' is no longer available to book.<div class="row"><button type="button" class="similar" data-similar="' + esc(l.listingCode) + '">Show similar units</button><button type="button" class="req" data-request>Post a House Request</button></div></div>' : '';
       /* The single timestamp inside the media frame. */
@@ -317,7 +331,7 @@
       var managedChip = l.managedBy === 'LANDLORD' ? '<span class="meta-chip managed">Managed by Landlord</span>' : l.managedBy === 'AGENT' ? '<span class="meta-chip managed">Managed by Agent</span>' : '';
       var loc = locationLabel(l);
       return '<article class="card" id="' + esc(l.listingCode) + '"' + (deepLinked ? ' data-deep-linked="true" style="box-shadow:inset 0 0 0 4px #34d399"' : '') + (l.tiktokEmbedUrl && !l.videoUrl ? ' data-tiktok data-code="' + esc(l.listingCode) + '"' : '') + '>' +
-        '<div class="media">' + media + playToggle + timestampChip + '</div>' +
+        '<div class="media">' + placeholder + media + playToggle + timestampChip + '</div>' +
         '<div class="panel">' +
           deepBanner +
           '<div class="strip" aria-label="Listing status and verification">' +
@@ -360,7 +374,18 @@
       count.textContent = state.total ? state.total + ' verified ' + (state.total === 1 ? 'listing' : 'listings') : 'Verified video walkthroughs';
       renderChips();
       observeVideos();
+      armMediaFallbacks();
       if (deferredInstall) { var b = document.getElementById('install'); if (b) b.style.display = 'inline-flex'; }
+    }
+
+    /* A failed image/video hides itself so the dark placeholder surface shows
+       instead of a broken/white box beside the status badges. */
+    function armMediaFallbacks() {
+      feed.querySelectorAll('.media img, .media video').forEach(function (el) {
+        var hide = function () { el.style.display = 'none'; };
+        el.addEventListener('error', hide);
+        if (el.tagName === 'IMG' && el.complete && el.naturalWidth === 0) hide();
+      });
     }
 
     var observer;

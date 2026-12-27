@@ -1,17 +1,15 @@
-From d49d32c634c52ee9d9270b06e9b026a90e2cecec Mon Sep 17 00:00:00 2001
+From eb19bb21eb333f51514648ab84dee4c92cad9fca Mon Sep 17 00:00:00 2001
 From: Ambua Nest Realty <dev@ambuanestrealty.co.ke>
-Date: Sat, 26 Dec 2026 17:01:06 +0000
-Subject: [PATCH] Houses feed: TikTok embeds, agent deep links, Ambua Nest
- Realty branding, resilient house-request modal, approximate landmarks +
- viewing-fee notice, Move-In directory + ratings, ?listing= deep links,
- Status-ready sharing, clean mobile listing card layout, multi-area chips and opt-in house-match alerts
+Date: Sat, 26 Dec 2026 23:42:41 +0000
+Subject: [PATCH] Houses feed: dark media placeholder + 4:5 frame, readable
+ filter chips
 
 ---
- houses/index.html | 767 ++++++++++++++++++++++++++++++++++++-----
- 1 file changed, 681 insertions(+), 86 deletions(-)
+ houses/index.html | 792 +++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 706 insertions(+), 86 deletions(-)
 
 diff --git a/houses/index.html b/houses/index.html
-index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
+index 9933364..acca70d 100644
 --- a/houses/index.html
 +++ b/houses/index.html
 @@ -3,7 +3,8 @@
@@ -41,8 +39,20 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
    </script>
    <style>
      :root { --forest:#0f3d2e; --green:#34d399; --wa:#25D366; }
-@@ -38,25 +39,35 @@
-     .chip.active { background:var(--green); color:#000; }
+@@ -32,31 +33,52 @@
+     .brand h1 { margin:0; font-size:18px; font-weight:800; line-height:1.15; }
+     .brand p { margin:0; font-size:11px; color:rgba(255,255,255,.7); }
+     .pill { border:0; border-radius:999px; padding:8px 12px; font-size:12px; font-weight:800; color:#fff; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); cursor:pointer; }
+-    .chips { position:absolute; left:0; right:0; top:calc(76px + env(safe-area-inset-top)); z-index:20; display:flex; gap:8px; padding:0 12px; overflow-x:auto; scrollbar-width:none; }
++    /* Right-edge scroll fade painted behind the chips (the row's own background,
++       not a mask over the labels) so the inactive chip text stays readable. */
++    .chips { position:absolute; left:0; right:0; top:calc(76px + env(safe-area-inset-top)); z-index:20; display:flex; gap:8px; padding:0 12px; overflow-x:auto; scrollbar-width:none; background:linear-gradient(to right, rgba(0,0,0,0) 0, rgba(0,0,0,0) calc(100% - 72px), rgba(0,0,0,.82) 100%); }
+     .chips::-webkit-scrollbar { display:none; }
+-    .chip { flex:0 0 auto; border:0; border-radius:999px; padding:6px 12px; font-size:12px; font-weight:800; color:#fff; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); cursor:pointer; }
+-    .chip.active { background:var(--green); color:#000; }
++    /* Inactive chips stay dark and opaque enough for white text over bright video. */
++    .chip { flex:0 0 auto; border:0; border-radius:999px; padding:6px 12px; font-size:12px; font-weight:800; color:#fff; background:rgba(2,6,12,.72); box-shadow: inset 0 0 0 1px rgba(255,255,255,.22); backdrop-filter: blur(8px); cursor:pointer; }
++    .chip.active { background:var(--green); color:#000; box-shadow:none; }
      .feed { height:100%; overflow-y:scroll; scroll-snap-type:y mandatory; overscroll-behavior:contain; scrollbar-width:none; }
      .feed::-webkit-scrollbar { display:none; }
 -    .card { position:relative; height:100dvh; width:100%; scroll-snap-align:start; scroll-snap-stop:always; overflow:hidden; background:#0f172a; }
@@ -51,8 +61,16 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
 -    .status { position:absolute; right:12px; top:calc(120px + env(safe-area-inset-top)); z-index:10; display:flex; flex-direction:column; align-items:flex-end; gap:8px; }
 -    .badge { border-radius:999px; padding:4px 12px; font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; }
 +    .card { position:relative; height:100dvh; width:100%; scroll-snap-align:start; scroll-snap-stop:always; overflow:hidden; background:#000; display:flex; flex-direction:column; }
-+    .media { position:relative; flex:1; min-height:0; overflow:hidden; background:#000; }
-+    .media video, .media img.poster { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
++    /* Media frame: dark placeholder surface always painted, a constrained 4:5
++       frame for the media itself, and overflow hidden so a loading, missing or
++       failed image/video can never push a white/blank bar beside the badges. */
++    .media { position:relative; flex:1 1 0%; min-height:0; min-width:0; overflow:hidden; background:#0a0a0a; }
++    .media-placeholder { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:#0a0a0a; color:rgba(255,255,255,.34); }
++    .media-placeholder .ph-frame { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; width:100%; max-width:100%; aspect-ratio:4 / 5; max-height:100%; text-align:center; }
++    .media-placeholder .ph-icon { font-size:28px; line-height:1; }
++    .media-placeholder .ph-text { font-size:11px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
++    .media-frame { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); height:100%; max-width:100%; aspect-ratio:4 / 5; overflow:hidden; background:transparent; }
++    .media video, .media img.poster { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:#0a0a0a; }
 +    .play-toggle { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:10; width:64px; height:64px; border-radius:50%; border:1px solid rgba(255,255,255,.25); background:rgba(0,0,0,.55); backdrop-filter: blur(8px); color:#fff; font-size:24px; line-height:1; display:flex; align-items:center; justify-content:center; cursor:pointer; }
 +    .play-toggle.playing { opacity:.6; }
 +    .timestamp { position:absolute; left:12px; bottom:12px; z-index:10; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:600; color:rgba(255,255,255,.9); background:rgba(0,0,0,.55); backdrop-filter: blur(8px); }
@@ -95,7 +113,7 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
      .empty { height:100dvh; scroll-snap-align:start; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:0 32px; text-align:center; }
      .empty h2 { margin:0; font-size:20px; font-weight:800; } .empty p { margin:0; font-size:14px; color:rgba(255,255,255,.7); }
      .btn-green { border:0; border-radius:999px; padding:12px 20px; font-size:14px; font-weight:800; color:#000; background:#10b981; cursor:pointer; }
-@@ -81,8 +92,57 @@
+@@ -81,8 +103,57 @@
      .ok { border-radius:12px; background:#ecfdf5; color:#065f46; padding:12px; font-size:14px; font-weight:600; }
      .err { color:#e11d48; font-size:12px; font-weight:600; margin:0 0 8px; }
      .honey { position:absolute; left:-9999px; }
@@ -153,7 +171,7 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
    </style>
  </head>
  <body>
-@@ -90,10 +150,11 @@
+@@ -90,10 +161,11 @@
      <header class="top">
        <div class="brand">
          <small>Ambua Nest Realty</small>
@@ -166,7 +184,7 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
          <button id="codeClear" class="pill hidden"></button>
          <button id="openFilters" class="pill">⚙ Filters</button>
        </div>
-@@ -102,37 +163,111 @@
+@@ -102,37 +174,111 @@
      <main id="feed" class="feed"></main>
    </div>
  
@@ -214,10 +232,9 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
      var sheets = document.getElementById('sheets');
      var count = document.getElementById('count');
      var codeClear = document.getElementById('codeClear');
--
--    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
 +    var agentClear = document.getElementById('agentClear');
-+
+ 
+-    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
 +    function publicText(s) { return String(s == null ? '' : s).replace(/\b9[\s-]*5[\s-]*9[\s-]*7[\s-]*3[\s-]*7[\s-]*3\b/g, '[redacted]').replace(/\b(?:M[-\s]?Pesa\s+)?Till(?:\s+(?:number|no\.?))?\s*:?\s*\[redacted\]/gi, 'payment details').replace(/\bM[-\s]?Pesa\s+Till\b/gi, 'payment details'); }
 +    function esc(s) { return publicText(s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
      function kes(n) { return 'KES ' + Math.round(n).toLocaleString('en-KE'); }
@@ -286,7 +303,7 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
        if (state.type) q.set('type', state.type);
        if (state.area) q.set('area', state.area);
        if (state.maxRent) q.set('max_rent', String(state.maxRent));
-@@ -144,43 +279,79 @@
+@@ -144,43 +290,82 @@
        var html = '<button class="chip' + (!state.type ? ' active' : '') + '" data-type="">All</button>';
        TYPES.forEach(function (t) { html += '<button class="chip' + (state.type === t[0] ? ' active' : '') + '" data-type="' + t[0] + '">' + t[1] + '</button>'; });
        chips.innerHTML = html;
@@ -323,10 +340,13 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
 -          '<p class="agent">' + esc(agentName) + (l.agent.agencyName && l.agent.name !== l.agent.agencyName ? ' · ' + esc(l.agent.name) : '') + '</p>' +
 +      var label = typeLabel(l);
 +      var waText = 'Hi ' + l.agent.name + ', I saw ' + l.listingCode + ' "' + publicText(l.title) + '" (' + label + ', ' + l.eldoretArea + ', ' + kes(l.monthlyRentKes) + '/month) on Ambua Nest Realty. Is it still available? ' + shareUrl(l.listingCode);
++      /* Dark placeholder behind every card's media: a loading, missing or
++         failed image/video leaves this surface instead of a blank bar. */
++      var placeholder = '<div class="media-placeholder" data-media-placeholder aria-hidden="true"><div class="ph-frame"><span class="ph-icon">🎥</span><span class="ph-text">Video walkthrough</span></div></div>';
 +      var media;
-+      if (l.videoUrl) media = '<video data-code="' + esc(l.listingCode) + '" src="' + esc(l.videoUrl) + '"' + (l.thumbnailUrl ? ' poster="' + esc(l.thumbnailUrl) + '"' : '') + ' playsinline muted loop preload="metadata"></video>';
-+      else if (l.tiktokEmbedUrl) media = '<div class="embed"><iframe src="' + esc(l.tiktokEmbedUrl) + '" title="' + esc(l.title) + ' — TikTok video" loading="lazy" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe></div>';
-+      else media = l.thumbnailUrl ? '<img class="poster" src="' + esc(l.thumbnailUrl) + '" alt="' + esc(l.title) + '">' : '';
++      if (l.videoUrl) media = '<div class="media-frame"><video data-code="' + esc(l.listingCode) + '" src="' + esc(l.videoUrl) + '"' + (l.thumbnailUrl ? ' poster="' + esc(l.thumbnailUrl) + '"' : '') + ' playsinline muted loop preload="metadata"></video></div>';
++      else if (l.tiktokEmbedUrl) media = '<div class="media-frame"><div class="embed"><iframe src="' + esc(l.tiktokEmbedUrl) + '" title="' + esc(l.title) + ' — TikTok video" loading="lazy" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe></div></div>';
++      else media = l.thumbnailUrl ? '<div class="media-frame"><img class="poster" src="' + esc(l.thumbnailUrl) + '" alt="' + esc(l.title) + '"></div>' : '';
 +      var deepLinked = state.listingRef && (state.listingRef === l.listingCode || state.listingRef === l.id);
 +      var deepBanner = deepLinked && !av ? '<div class="deep-banner" role="status">This unit is ' + (rs ? 'reserved' : 'taken') + ' — ' + esc(l.listingCode) + ' is no longer available to book.<div class="row"><button type="button" class="similar" data-similar="' + esc(l.listingCode) + '">Show similar units</button><button type="button" class="req" data-request>Post a House Request</button></div></div>' : '';
 +      /* The single timestamp inside the media frame. */
@@ -345,7 +365,7 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
 +      var managedChip = l.managedBy === 'LANDLORD' ? '<span class="meta-chip managed">Managed by Landlord</span>' : l.managedBy === 'AGENT' ? '<span class="meta-chip managed">Managed by Agent</span>' : '';
 +      var loc = locationLabel(l);
 +      return '<article class="card" id="' + esc(l.listingCode) + '"' + (deepLinked ? ' data-deep-linked="true" style="box-shadow:inset 0 0 0 4px #34d399"' : '') + (l.tiktokEmbedUrl && !l.videoUrl ? ' data-tiktok data-code="' + esc(l.listingCode) + '"' : '') + '>' +
-+        '<div class="media">' + media + playToggle + timestampChip + '</div>' +
++        '<div class="media">' + placeholder + media + playToggle + timestampChip + '</div>' +
 +        '<div class="panel">' +
 +          deepBanner +
 +          '<div class="strip" aria-label="Listing status and verification">' +
@@ -388,7 +408,24 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
        }
        if (state.loading) html += '<div class="empty"><div class="spin"></div></div>';
        if (state.hasMore && !state.loading) html += '<div class="more"><button class="pill" data-more>Load more houses</button></div>';
-@@ -195,18 +366,33 @@
+@@ -189,24 +374,50 @@
+       count.textContent = state.total ? state.total + ' verified ' + (state.total === 1 ? 'listing' : 'listings') : 'Verified video walkthroughs';
+       renderChips();
+       observeVideos();
++      armMediaFallbacks();
+       if (deferredInstall) { var b = document.getElementById('install'); if (b) b.style.display = 'inline-flex'; }
+     }
+ 
++    /* A failed image/video hides itself so the dark placeholder surface shows
++       instead of a broken/white box beside the status badges. */
++    function armMediaFallbacks() {
++      feed.querySelectorAll('.media img, .media video').forEach(function (el) {
++        var hide = function () { el.style.display = 'none'; };
++        el.addEventListener('error', hide);
++        if (el.tagName === 'IMG' && el.complete && el.naturalWidth === 0) hide();
++      });
++    }
++
      var observer;
      function observeVideos() {
        if (observer) observer.disconnect();
@@ -427,7 +464,7 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
      }
  
      function load(offset) {
-@@ -214,8 +400,10 @@
+@@ -214,8 +425,10 @@
        if (offset === 0) { state.items = []; }
        syncUrl(); render();
        var q = new URLSearchParams();
@@ -440,7 +477,7 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
        if (state.area) q.set('area', state.area);
        if (state.maxRent) q.set('max_rent', String(state.maxRent));
        q.set('limit', '20'); q.set('offset', String(offset));
-@@ -223,19 +411,45 @@
+@@ -223,19 +436,45 @@
          .then(function (r) { if (!r.ok) throw new Error('Feed unavailable (' + r.status + ')'); return r.json(); })
          .then(function (d) { state.items = offset === 0 ? d.items : state.items.concat(d.items); state.total = d.total; state.hasMore = d.page.hasMore; })
          .catch(function (e) { state.error = e.message || 'Could not load houses.'; })
@@ -491,15 +528,14 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
          return;
        }
        if (t.hasAttribute('data-inquire')) { var c2 = t.getAttribute('data-inquire'); openInquiry(state.items.find(function (x) { return x.listingCode === c2; })); }
-@@ -249,65 +463,443 @@
+@@ -249,65 +488,443 @@
      }
      function closeSheet() { sheets.innerHTML = ''; }
      function lchips(name, items, selected, multi) {
 -      return '<div class="lchips" data-group="' + name + '">' + items.map(function (it) { var v = it[0], lab = it[1]; var on = multi ? selected.indexOf(v) >= 0 : selected === v; return '<button type="button" class="lchip' + (on ? ' active' : '') + '" data-v="' + esc(v) + '">' + esc(lab) + '</button>'; }).join('') + '</div>';
--    }
--
 +      return '<div class="lchips" data-group="' + name + '">' + items.map(function (it) { var v = it[0], lab = it[1]; var on = multi ? selected.indexOf(v) >= 0 : selected === v; return '<button type="button" class="lchip' + (on ? ' active' : '') + '" aria-pressed="' + (on ? 'true' : 'false') + '" data-v="' + esc(v) + '">' + esc(lab) + '</button>'; }).join('') + '</div>';
-+    }
+     }
+-
      document.getElementById('openFilters').addEventListener('click', function () {
        var bg = sheet('Filter houses',
          '<label class="sec">Unit type</label>' + lchips('type', [['', 'Any']].concat(TYPES), state.type) +
@@ -610,7 +646,6 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
          var g = b.parentElement.getAttribute('data-group'), v = b.getAttribute('data-v');
 -        if (g === 'rtype') { sel.type = v; b.parentElement.querySelectorAll('.lchip').forEach(function (x) { x.classList.toggle('active', x === b); }); }
 -        if (g === 'rarea') { var i = sel.areas.indexOf(v); if (i >= 0) sel.areas.splice(i, 1); else sel.areas.push(v); b.classList.toggle('active'); }
--      });
 +        if (g === 'rtype') { var ti = sel.types.indexOf(v); if (ti >= 0) sel.types.splice(ti, 1); else sel.types.push(v); sel.type = sel.types[0] || ''; b.classList.toggle('active'); b.setAttribute('aria-pressed', ti < 0 ? 'true' : 'false'); }
 +        if (g === 'rarea') {
 +          if (v === '__all__') { sel.all = !sel.all; if (sel.all) sel.areas = []; }
@@ -620,7 +655,7 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
 +          }
 +          b.parentElement.querySelectorAll('.lchip').forEach(function (x) { var value = x.getAttribute('data-v'); var active = value === '__all__' ? sel.all : (!sel.all && sel.areas.indexOf(value) >= 0); x.classList.toggle('active', active); x.setAttribute('aria-pressed', active ? 'true' : 'false'); });
 +        }
-+      });
+       });
 +      document.getElementById('req').elements.namedItem('alertOptIn').addEventListener('change', function (e) { document.getElementById('alertChannels').classList.toggle('hidden', !e.target.checked); });
        document.getElementById('req').addEventListener('submit', function (e) {
 -        e.preventDefault(); var f = e.target; var btn = f.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Sending…';
@@ -956,7 +991,7 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
        });
      }
  
-@@ -318,7 +910,10 @@
+@@ -318,7 +935,10 @@
      if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
  
      if (location.hash === '#request') setTimeout(openRequest, 300);
@@ -967,3 +1002,6 @@ index 9933364..eb8e8daaa3e3931478745e4f5250085a9fa9a96a 100644
    })();
    </script>
  </body>
+-- 
+2.39.5
+

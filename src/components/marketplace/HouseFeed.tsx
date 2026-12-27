@@ -285,7 +285,10 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
 
       {/* Quick category chips — All, Bedsitter, 1–5 Bedroom, Own Compound, Commercial Shop */}
       <div className="pointer-events-none absolute inset-x-0 top-[calc(4.75rem+env(safe-area-inset-top))] z-20 px-3">
-        <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
+        {/* Right-edge scroll fade painted behind the chips (the row background,
+            not a mask over the labels) so inactive chip text stays readable. */}
+        <div aria-hidden="true" className="absolute inset-y-0 right-0 w-12 bg-gradient-to-l from-black/80 to-transparent" />
+        <div className="pointer-events-auto relative flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
           <Chip active={!unitCategory && !unitType} onClick={() => { setUnitCategory(""); setUnitType(""); }}>All</Chip>
           {FEED_FILTER_CATEGORIES.map((cat) => (
             <Chip key={cat} active={unitCategory === cat} onClick={() => selectCategory(cat)}>
@@ -466,7 +469,7 @@ function Chip({ active, onClick, children }: { active: boolean; onClick: () => v
     <button
       type="button"
       onClick={onClick}
-      className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold backdrop-blur transition ${active ? "bg-emerald-400 text-black" : "bg-white/15 text-white hover:bg-white/25"}`}
+      className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold transition ${active ? "bg-emerald-400 text-black" : "bg-black/70 text-white ring-1 ring-inset ring-white/25 hover:bg-black/85"}`}
     >
       {children}
     </button>
@@ -490,6 +493,9 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [copied, setCopied] = useState(false);
+  // A failed image/video leaves the dark placeholder surface instead of a
+  // white/blank bar above the status badges.
+  const [mediaFailed, setMediaFailed] = useState(false);
   const freshness = listing.freshness ?? computeFreshness(listing.lastVerifiedAt ?? listing.lastConfirmedAt);
   const available = listing.availabilityStatus === "available";
   const reserved = listing.availabilityStatus === "reserved";
@@ -568,49 +574,61 @@ function ListingCard({ listing, onInquire, onReviews, onRate, ratingSummary, dee
       className={`relative flex h-[100dvh] w-full snap-start snap-always flex-col overflow-hidden bg-black ${deepLinked ? "ring-4 ring-inset ring-emerald-400" : ""}`}
       data-deep-linked={deepLinked ? "true" : undefined}
     >
-      {/* Media frame: the centre play control and the single timestamp chip
-          are the only overlays — no badges or action rail over the video. */}
-      <div className="relative min-h-0 flex-1 overflow-hidden bg-black">
-        {listing.videoUrl ? (
-          <video
-            ref={videoRef}
-            data-feed-video
-            data-code={listing.listingCode}
-            className="absolute inset-0 h-full w-full object-contain"
-            src={listing.videoUrl}
-            poster={listing.thumbnailUrl || undefined}
-            playsInline
-            muted
-            loop
-            preload="metadata"
-            controls={false}
-            onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
-            onClick={(event) => {
-              const video = event.currentTarget;
-              if (video.paused) void video.play();
-              else video.pause();
-            }}
-          />
-        ) : listing.tiktokEmbedUrl ? (
-          // TikTok's Embed Player: lazy-loaded, 9:16, centred in the media frame.
-          <div className="absolute inset-0 flex items-center justify-center">
-            <iframe
-              src={listing.tiktokEmbedUrl}
-              title={`${title} — TikTok video`}
-              loading="lazy"
-              allow="encrypted-media; fullscreen; picture-in-picture"
-              referrerPolicy="strict-origin-when-cross-origin"
-              className="h-full max-w-full border-0 bg-black"
-              style={{ aspectRatio: "9 / 16" }}
-            />
+      {/* Media frame: a dark placeholder surface is always painted, the media
+          itself sits in a constrained 4:5 box, and overflow is hidden — so a
+          loading, missing or failed image/video never leaves a white/blank bar
+          beside the status badges. The centre play control and the single
+          timestamp chip are the only overlays. */}
+      <div className="relative min-h-0 w-full min-w-0 flex-1 overflow-hidden bg-neutral-950">
+        <div className="absolute inset-0 flex items-center justify-center bg-neutral-950 text-white/30" aria-hidden="true" data-media-placeholder>
+          <div className="flex max-h-full w-full max-w-full aspect-[4/5] flex-col items-center justify-center gap-1.5 px-4 text-center">
+            <Video className="h-7 w-7" />
+            <span className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-white/40">Video walkthrough</span>
           </div>
-        ) : listing.thumbnailUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={listing.thumbnailUrl} alt={title} className="absolute inset-0 h-full w-full object-cover" />
-        ) : null}
+        </div>
+        <div className="absolute left-1/2 top-1/2 aspect-[4/5] h-full max-w-full -translate-x-1/2 -translate-y-1/2 overflow-hidden">
+          {listing.videoUrl && !mediaFailed ? (
+            <video
+              ref={videoRef}
+              data-feed-video
+              data-code={listing.listingCode}
+              className="absolute inset-0 h-full w-full object-cover"
+              src={listing.videoUrl}
+              poster={listing.thumbnailUrl || undefined}
+              playsInline
+              muted
+              loop
+              preload="metadata"
+              controls={false}
+              onPlay={() => setPlaying(true)}
+              onPause={() => setPlaying(false)}
+              onError={() => setMediaFailed(true)}
+              onClick={(event) => {
+                const video = event.currentTarget;
+                if (video.paused) void video.play();
+                else video.pause();
+              }}
+            />
+          ) : listing.tiktokEmbedUrl ? (
+            // TikTok's Embed Player: lazy-loaded, 9:16, centred in the media frame.
+            <div className="absolute inset-0 flex items-center justify-center">
+              <iframe
+                src={listing.tiktokEmbedUrl}
+                title={`${title} — TikTok video`}
+                loading="lazy"
+                allow="encrypted-media; fullscreen; picture-in-picture"
+                referrerPolicy="strict-origin-when-cross-origin"
+                className="h-full max-w-full border-0 bg-neutral-950"
+                style={{ aspectRatio: "9 / 16" }}
+              />
+            </div>
+          ) : listing.thumbnailUrl && !mediaFailed ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={listing.thumbnailUrl} alt={title} className="absolute inset-0 h-full w-full object-cover" onError={() => setMediaFailed(true)} />
+          ) : null}
+        </div>
 
-        {listing.videoUrl ? (
+        {listing.videoUrl && !mediaFailed ? (
           <button
             type="button"
             onClick={togglePlay}

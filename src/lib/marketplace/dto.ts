@@ -4,7 +4,8 @@ import type { MarketplaceAgentRow } from "@/db/schema";
 type MarketplaceAuthSecret =
   | "scoutAccessCodeHash"
   | "passwordHash"
-  | "registrationCodeHash";
+  | "registrationCodeHash"
+  | "activationTokenHash";
 
 /**
  * Agent DTO for Scout and ordinary workspace responses. Authentication secrets
@@ -20,6 +21,7 @@ export function marketplaceAgentDto(agent: MarketplaceAgentRow): MarketplaceAgen
     scoutAccessCodeHash: _accessCodeHash,
     passwordHash: _passwordHash,
     registrationCodeHash: _registrationCodeHash,
+    activationTokenHash: _activationTokenHash,
     trustedBypass: _trustedBypass,
     ...safe
   } = agent;
@@ -52,6 +54,7 @@ export function adminMarketplaceAgentDto(agent: MarketplaceAgentRow): AdminMarke
     scoutAccessCodeHash: _accessCodeHash,
     passwordHash: _passwordHash,
     registrationCodeHash: _registrationCodeHash,
+    activationTokenHash: _activationTokenHash,
     ...safe
   } = agent;
   return safe;

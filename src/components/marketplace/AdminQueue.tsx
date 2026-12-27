@@ -50,6 +50,21 @@ interface ResetLinkState {
   message: string;
 }
 
+/** Copyable one-time activation link (24h, single use) minted for a scout. */
+interface ActivationLinkState {
+  agentName: string;
+  agentPhone: string;
+  url: string;
+  expiresAt: string;
+}
+interface AgentActivationResponse {
+  ok?: boolean;
+  activationUrl?: string;
+  activationExpiresAt?: string;
+  deskPhone?: string;
+  message?: string;
+}
+
 function fmt(value: string | Date | null | undefined): string {
   if (!value) return "—";
   const date = new Date(value);
@@ -68,6 +83,8 @@ export function AdminQueue() {
   const [resetLink, setResetLink] = useState<ResetLinkState | null>(null);
   const [notice, setNotice] = useState("");
   const [copied, setCopied] = useState(false);
+  const [activationLink, setActivationLink] = useState<ActivationLinkState | null>(null);
+  const [activationCopied, setActivationCopied] = useState(false);
 
   const copyResetLink = async () => {
     if (!resetLink) return;
@@ -79,6 +96,46 @@ export function AdminQueue() {
       // Clipboard API can be blocked (permissions / insecure context); the
       // admin can still select the URL manually from the read-only input.
       setCopied(false);
+    }
+  };
+
+  const copyActivationLink = async () => {
+    if (!activationLink) return;
+    try {
+      await navigator.clipboard.writeText(activationLink.url);
+      setActivationCopied(true);
+      window.setTimeout(() => setActivationCopied(false), 2500);
+    } catch {
+      // Clipboard may be blocked; the read-only field still allows manual copy.
+      setActivationCopied(false);
+    }
+  };
+
+  /** Mints a fresh single-use activation link; previous links stop working at once. */
+  const createActivationLink = async (id: string) => {
+    setBusy(id);
+    setNotice("");
+    setActivationLink(null);
+    try {
+      const response = await api<AgentActivationResponse>(`/api/marketplace/admin/agents/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ action: "activation_link" }),
+      });
+      const agentEntry = agents?.agents.find(({ agent }) => agent.id === id)?.agent;
+      if (response.activationUrl) {
+        setActivationLink({
+          agentName: agentEntry?.fullName ?? "Scout",
+          agentPhone: agentEntry?.whatsappPhone || agentEntry?.phone || "",
+          url: response.activationUrl,
+          expiresAt: response.activationExpiresAt ?? "",
+        });
+      }
+      setNotice(response.message ?? "Activation link ready.");
+      await refresh();
+    } catch (err) {
+      setNotice(errorText(err));
+    } finally {
+      setBusy("");
     }
   };
 
@@ -263,6 +320,41 @@ export function AdminQueue() {
               ) : null}
             </div>
           ) : null}
+          {activationLink ? (
+            <div className={`${card} border-2 border-forest/40`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+                  <Copy className="h-4 w-4 text-forest" /> One-time activation link · {activationLink.agentName}
+                </h3>
+                <button type="button" onClick={() => setActivationLink(null)} className={quietButton}>Close</button>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                Single use · expires {fmt(activationLink.expiresAt)}. Sending a new link replaces this one.
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <input
+                  readOnly
+                  value={activationLink.url}
+                  onFocus={(event) => event.currentTarget.select()}
+                  aria-label="One-time scout activation link"
+                  className="min-w-0 flex-1 rounded-lg border border-hairline-strong bg-white px-2 py-1.5 font-mono text-[11px] text-slate-700"
+                />
+                <button type="button" onClick={() => void copyActivationLink()} className={primaryButton}>
+                  <Copy className="h-4 w-4" /> {activationCopied ? "Copied!" : "Copy Activation Link"}
+                </button>
+                {activationLink.agentPhone ? (
+                  <a
+                    href={`https://wa.me/${activationLink.agentPhone}?text=${encodeURIComponent(`Ambua Nest Realty: activate your Scout account by opening ${activationLink.url}. One-time link, valid for 24 hours. Questions? Call 0722712935.`)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={quietButton}
+                  >
+                    Send on WhatsApp
+                  </a>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
           {(agents?.agents ?? []).map(({ agent, workspaceName, listingCount, liveCount }) => (
             <div key={agent.id} className={`${card} flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between`}>
               <div className="min-w-0">
@@ -271,6 +363,11 @@ export function AdminQueue() {
                   <StatusPill status={agent.verificationStatus} />
                   {agent.accountType === "scout_only" ? <Pill tone="neutral">Scout</Pill> : null}
                   {agent.trustedBypass ? <Pill tone="good">Trusted bypass</Pill> : null}
+                  {agent.accountType === "scout_only" ? (
+                    agent.phoneVerifiedAt
+                      ? <Pill tone="good">Phone confirmed</Pill>
+                      : <Pill tone="warn">Awaiting activation</Pill>
+                  ) : null}
                 </div>
                 <p className="text-xs text-slate-600">{agent.agencyName || "Independent scout"} · workspace: {workspaceName ?? agent.agencyId}</p>
                 <p className="text-xs text-slate-600">
@@ -291,6 +388,9 @@ export function AdminQueue() {
                 ) : null}
                 {agent.accountType === "scout_only" && agent.verificationStatus === "verified" ? (
                   <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, agent.trustedBypass ? "revoke_trusted_bypass" : "grant_trusted_bypass")} className={agent.trustedBypass ? quietButton : primaryButton}><BadgeCheck className="h-4 w-4" /> {agent.trustedBypass ? "Revoke Bypass" : "Trusted Bypass"}</button>
+                ) : null}
+                {agent.accountType === "scout_only" ? (
+                  <button type="button" disabled={busy === agent.id} onClick={() => void createActivationLink(agent.id)} className={primaryButton}><Copy className="h-4 w-4" /> Copy Activation Link</button>
                 ) : null}
                 {agent.accountType === "scout_only" ? (
                   <button type="button" disabled={busy === agent.id} onClick={() => void agentAction(agent.id, "reset_password")} className={quietButton}><KeyRound className="h-4 w-4" /> Reset Password Link / Code</button>

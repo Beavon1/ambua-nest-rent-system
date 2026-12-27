@@ -28,8 +28,10 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-26.5 — 0027 client house-match consent, publication outbox and delivery queue.
  * 2026-12-26.6 — repair partial public request/alert schema and canonical subscription/outbox tables.
  * 2026-12-27.1 — public viewing bookings + scout/agent push subscriptions (0029).
+ * 2026-12-27.2 — 0030 one-time scout activation links (activation_token_hash,
+ *                activation_expires_at) replace the SMS/WhatsApp registration OTP.
  */
-export const BOOTSTRAP_VERSION = "2026-12-27.1";
+export const BOOTSTRAP_VERSION = "2026-12-27.2";
 
 export interface BootstrapStatus {
   version: string;
@@ -4065,6 +4067,18 @@ $$ LANGUAGE plpgsql`,
       `CREATE INDEX IF NOT EXISTS idx_registration_verifications_phone_purpose ON registration_verifications(phone, purpose, created_at)`,
     ];
     for (const statement of scoutPasswordAuthDdl) await client.query(statement);
+
+    // Migration 0030 — one-time scout activation links. Mirrors
+    // drizzle/0030_scout_activation_links.sql. Only a SHA-256 of the token is
+    // stored; the hash and expiry are cleared on use. phone_verified_at comes
+    // from 0024 above and is repeated here so this block stands alone.
+    const scoutActivationDdl: string[] = [
+      `ALTER TABLE marketplace_agents ADD COLUMN IF NOT EXISTS phone_verified_at TIMESTAMPTZ NULL`,
+      `ALTER TABLE marketplace_agents ADD COLUMN IF NOT EXISTS activation_token_hash TEXT NULL`,
+      `ALTER TABLE marketplace_agents ADD COLUMN IF NOT EXISTS activation_expires_at TIMESTAMPTZ NULL`,
+      `CREATE INDEX IF NOT EXISTS idx_marketplace_agents_activation_token_hash ON marketplace_agents(activation_token_hash)`,
+    ];
+    for (const statement of scoutActivationDdl) await client.query(statement);
 
     // Migration 0024 — Client Requests Board, Hybrid Phone Unlock, Admin
     // Penalties & Live-Only Automated TikTok Cross-Posting. Mirrors

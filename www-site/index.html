@@ -1,22 +1,31 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en-KE">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ambua Nest Realty — Rentals, Property Scouting &amp; Management in Eldoret</title>
+  <title>Ambua Nest Realty — Verified Rentals &amp; Video Walkthroughs in Eldoret</title>
+  <meta name="description" content="Watch verified video walkthroughs of bedsitters, 1-bedroom, 2-bedroom and commercial shops to rent in Eldoret. Join as a scout for free." />
+  <link rel="canonical" href="https://www.ambuanestrealty.co.ke/" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <meta name="theme-color" content="#0f766e" />
+  <link rel="icon" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <meta name="theme-color" content="#0b5f58" />
+  <meta property="og:title" content="Ambua Nest Realty — Verified Rentals in Eldoret" />
+  <meta property="og:description" content="Verified video walkthroughs, estate and budget filters, and viewing bookings for Eldoret rentals." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://www.ambuanestrealty.co.ke/" />
+  <meta property="og:image" content="https://www.ambuanestrealty.co.ke/brand/ambua-nest-realty-logo.png" />
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "RealEstateAgent",
     "name": "Ambua Nest Realty",
     "url": "https://www.ambuanestrealty.co.ke/",
-    "email": "eldorethousefinder.helpdesk@gmail.com",
+    "logo": "https://www.ambuanestrealty.co.ke/brand/ambua-nest-realty-logo.png",
     "telephone": "+254722712935",
-    "areaServed": ["Eldoret", "West Indies", "Langas", "Kisumu Road", "Racecourse"],
+    "email": "eldorethousefinder.helpdesk@gmail.com",
+    "areaServed": ["Eldoret", "Kisumu Road", "Langas", "Pioneer", "Kapsoya", "West Indies", "Racecourse"],
     "sameAs": [
-      "https://www.ambuanestrealty.co.ke/",
       "https://www.tiktok.com/@ambuanestrealty",
       "https://www.instagram.com/ambuanestrealty",
       "https://www.facebook.com/eldorethousefinder"
@@ -24,126 +33,355 @@
   }
   </script>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; max-width: 760px; margin: 32px auto; padding: 0 16px; color: #0f172a; }
-    .site-header { display: flex; align-items: center; gap: 14px; border-bottom: 2px solid #0f766e; padding-bottom: 16px; margin-bottom: 20px; }
-    .logo { width: 54px; height: 54px; object-fit: contain; border-radius: 8px; flex-shrink: 0; }
-    h1 { color: #0f766e; margin: 0 0 6px; }
-    .portal-banner {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      background: #f0fdfa;
-      border: 1.5px solid #0f766e;
-      border-radius: 12px;
-      padding: 16px 20px;
-      margin-bottom: 20px;
+    :root {
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #e2e8f0;
+      --forest: #0b5f58;
+      --forest-deep: #084640;
+      --mint: #ecfdf5;
+      --cta: #0b5f58;
+      --cta-hover: #084640;
     }
-    .portal-copy strong { display: block; font-size: 1.05rem; color: #0f172a; }
-    .portal-copy span { font-size: 0.92rem; color: #334155; }
-    .portal-btn {
-      display: inline-flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      background: #0f766e;
-      color: #ffffff;
-      padding: 10px 22px;
-      border-radius: 8px;
-      font-weight: 700;
-      text-decoration: none;
-      line-height: 1.15;
-      box-shadow: 0 4px 10px rgba(15, 118, 110, 0.22);
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.6; color: var(--ink); background: #fff; -webkit-font-smoothing: antialiased; }
+    a { color: var(--forest); font-weight: 600; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    img { max-width: 100%; height: auto; display: block; }
+    .wrap { width: 100%; max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+    section { padding: 56px 0; }
+    h1, h2, h3 { line-height: 1.2; margin: 0; }
+    h2 { font-size: clamp(1.5rem, 3vw, 2rem); color: var(--ink); }
+    .eyebrow { display: inline-block; font-size: 12px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--forest); margin-bottom: 8px; }
+    .lede { color: var(--muted); font-size: 1.02rem; margin: 10px 0 0; }
+
+    /* Buttons: one high-contrast primary, one outline secondary. */
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 12px 22px; border-radius: 10px; font-size: 15px; font-weight: 800; text-decoration: none; border: 2px solid transparent; cursor: pointer; transition: background .15s, color .15s; white-space: nowrap; }
+    .btn:hover { text-decoration: none; }
+    .btn-primary { background: var(--cta); color: #fff; box-shadow: 0 4px 14px rgba(11, 95, 88, .28); }
+    .btn-primary:hover { background: var(--cta-hover); color: #fff; }
+    .btn-outline { background: #fff; color: var(--forest); border-color: var(--forest); }
+    .btn-outline:hover { background: var(--mint); color: var(--forest-deep); }
+
+    /* 1. Header — logo centered on top, nav row beneath. */
+    .site-header { border-bottom: 1px solid var(--line); background: #fff; position: sticky; top: 0; z-index: 10; }
+    .brand-row { display: flex; justify-content: center; align-items: center; padding: 14px 0 10px; }
+    .brand-row a { display: inline-flex; justify-content: center; }
+    .brand-logo { height: 72px; width: auto; }
+    .nav-row { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px 22px; padding: 0 0 12px; }
+    .nav-row nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; }
+    .nav-row nav a { color: var(--ink); font-size: 14px; font-weight: 700; padding: 6px 2px; }
+    .nav-row nav a:hover { color: var(--forest); text-decoration: none; }
+    .nav-row .btn { min-height: 40px; padding: 8px 16px; font-size: 14px; }
+
+    /* 2. Hero */
+    .hero { background: linear-gradient(160deg, #f0fdfa 0%, #ffffff 60%); padding: 64px 0 56px; text-align: center; }
+    .hero h1 { font-size: clamp(2rem, 5vw, 3.2rem); font-weight: 900; letter-spacing: -.02em; max-width: 880px; margin: 0 auto; }
+    .hero h1 span { color: var(--forest); }
+    .hero .lede { max-width: 720px; margin: 16px auto 0; font-size: 1.1rem; }
+    .value-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; max-width: 880px; margin: 32px auto 0; text-align: left; }
+    .value-col { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; }
+    .value-col h3 { font-size: 1rem; color: var(--forest); margin-bottom: 10px; }
+    .value-col ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 14.5px; }
+    .value-col li { margin: 4px 0; }
+    .hero-ctas { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 30px; }
+
+    /* 3. Featured video feed */
+    .feed-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 24px; margin-bottom: 24px; }
+    .feed-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px; }
+    .vcard { background: #fff; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
+    .vmedia { position: relative; aspect-ratio: 9 / 12; background: #0a0a0a; overflow: hidden; }
+    .vmedia video, .vmedia iframe, .vmedia img { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; object-fit: cover; }
+    .vmedia .ph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,.5); font-size: 13px; font-weight: 700; }
+    .vbody { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+    .vtag { font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--forest); }
+    .vtitle { font-size: 15px; font-weight: 800; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .vmeta { font-size: 13px; color: var(--muted); }
+    .vrent { font-size: 17px; font-weight: 900; color: var(--ink); }
+    .vrent small { font-size: 12px; font-weight: 600; color: var(--muted); }
+    .vbtn { margin-top: auto; padding-top: 8px; }
+    .vbtn a { display: block; text-align: center; border-radius: 10px; padding: 10px; background: var(--cta); color: #fff; font-weight: 800; font-size: 14px; }
+    .vbtn a:hover { background: var(--cta-hover); text-decoration: none; color: #fff; }
+    .feed-empty { border: 1px dashed #94a3b8; border-radius: 14px; padding: 28px; text-align: center; color: var(--muted); }
+    .feed-empty a { font-weight: 800; }
+
+    /* 4. Dual value strip */
+    .strip { background: #f8fafc; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .dual { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 28px; }
+    .dual-card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 28px; display: flex; flex-direction: column; }
+    .dual-card.scouts { border-color: var(--forest); box-shadow: 0 6px 18px rgba(11, 95, 88, .10); }
+    .dual-card h3 { font-size: 1.25rem; margin-bottom: 6px; }
+    .dual-card p.sub { margin: 0 0 14px; color: var(--muted); font-size: 14.5px; }
+    .dual-card ol, .dual-card ul { margin: 0 0 22px; padding-left: 20px; color: var(--ink); font-size: 14.5px; }
+    .dual-card li { margin: 6px 0; }
+    .dual-card .btn { margin-top: auto; align-self: flex-start; }
+    .how-steps { font-size: 12px; font-weight: 800; color: var(--forest); text-transform: uppercase; letter-spacing: .08em; margin: 0 0 6px; }
+
+    /* 5. Trust band */
+    .trust { background: var(--forest-deep); color: #e2f5f2; }
+    .trust h2 { color: #fff; }
+    .trust .eyebrow { color: #6ee7b7; }
+    .trust-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 28px; }
+    .trust-item { border: 1px solid rgba(255,255,255,.18); border-radius: 14px; padding: 20px; }
+    .trust-item h3 { color: #fff; font-size: 1.02rem; margin-bottom: 8px; }
+    .trust-item p { margin: 0; font-size: 14.5px; color: #cdeee8; }
+
+    /* 6. Footer */
+    .site-footer { background: #0f172a; color: #cbd5e1; padding: 48px 0 28px; font-size: 14px; }
+    .foot-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; }
+    .foot-grid h3 { color: #fff; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 12px; }
+    .foot-grid ul { list-style: none; margin: 0; padding: 0; }
+    .foot-grid li { margin: 8px 0; }
+    .foot-grid a { color: #e2e8f0; font-weight: 600; }
+    .foot-grid a:hover { color: #6ee7b7; }
+    .foot-bottom { margin-top: 36px; padding-top: 18px; border-top: 1px solid #1e293b; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 13px; color: #94a3b8; }
+
+    @media (max-width: 760px) {
+      section { padding: 44px 0; }
+      .brand-logo { height: 60px; }
+      .site-header { position: static; }
+      .nav-row { flex-direction: column; gap: 10px; }
+      .nav-row nav { gap: 4px 16px; }
+      .hero { padding: 44px 0 40px; }
+      .value-cols, .dual, .trust-grid { grid-template-columns: 1fr; }
+      .foot-grid { grid-template-columns: 1fr; }
+      .hero-ctas .btn { width: 100%; }
+      .feed-grid { grid-template-columns: 1fr 1fr; gap: 12px; }
+      .dual-card .btn { width: 100%; }
     }
-    .portal-btn:hover { background: #115e59; }
-    .portal-btn small { font-size: 0.72rem; font-weight: 500; opacity: 0.9; text-transform: uppercase; letter-spacing: 0.06em; }
-    .card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 20px; margin-bottom: 18px; }
-    a { color: #0f766e; font-weight: 600; text-decoration: none; }
-    footer { margin-top: 32px; font-size: 0.9rem; color: #64748b; }
-    .houses-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 16px 0; padding: 18px 20px; border-radius: 16px; background: linear-gradient(135deg, #0f172a, #0f766e); color: #fff; }
-    .houses-banner strong { display: block; font-size: 1.1rem; }
-    .houses-banner span { font-size: 0.9rem; opacity: 0.85; }
-    .houses-btn { flex-shrink: 0; background: #fff; color: #0f766e; border-radius: 999px; padding: 12px 20px; font-weight: 700; text-decoration: none; }
-    .scout-portal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 20px; padding: 20px; border: 1.5px solid #0f766e; border-radius: 12px; background: #ffffff; box-shadow: 0 4px 12px rgba(15, 118, 110, 0.08); }
-    .scout-copy strong { display: block; color: #0f766e; font-size: 1.15rem; }
-    .scout-copy span { display: block; max-width: 390px; color: #334155; font-size: 0.92rem; }
-    .scout-actions { display: flex; flex-wrap: wrap; gap: 10px; }
-    .scout-links { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 0.85rem; font-weight: 500; }
-    .scout-links a { color: #475569; font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
-    .scout-links a:hover { color: #0f766e; }
-    .scout-btn-secondary { background: #ffffff; color: #0f766e; border: 1.5px solid #0f766e; box-shadow: none; }
-    .scout-btn-secondary:hover { background: #f0fdfa; color: #115e59; }
-    @media (max-width: 560px) { .houses-banner, .scout-portal { align-items: flex-start; flex-direction: column; } .scout-actions, .scout-actions .portal-btn { width: 100%; } }
+    @media (max-width: 420px) {
+      .feed-grid { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
+
+  <!-- 1. Header: centered logo on top, concise nav, one primary CTA -->
   <header class="site-header">
-    <img src="/logo.png.jpeg" alt="Ambua Nest Realty logo" class="logo" />
-    <div>
-      <h1>Ambua Nest Realty</h1>
-      <p>Property Scouting, Rental Management &amp; Digital Tenant Portal - Eldoret, Kenya</p>
+    <div class="wrap">
+      <div class="brand-row">
+        <a href="/" aria-label="Ambua Nest Realty home">
+          <img class="brand-logo" src="/brand/ambua-nest-realty-logo.png" alt="Ambua Nest Realty" width="925" height="597" />
+        </a>
+      </div>
+      <div class="nav-row">
+        <nav aria-label="Primary">
+          <a href="#listings">Listings</a>
+          <a href="#how">How It Works</a>
+          <a href="https://portal.ambuanestrealty.co.ke/scout/register" rel="noopener">Scout Register</a>
+          <a href="tel:+254722712935">Desk Contact</a>
+        </nav>
+        <a class="btn btn-primary" href="/houses">Browse Vacant Units</a>
+      </div>
     </div>
   </header>
 
-  <section class="houses-banner" aria-label="Eldoret video house hunting">
-    <div>
-      <strong>🎥 Watch Eldoret houses to rent</strong>
-      <span>Verified agents · bedsitters, 1BR, 2BR &amp; shops · call or WhatsApp straight from the video</span>
-    </div>
-    <a class="houses-btn" href="/houses">Browse houses</a>
-  </section>
+  <main>
+    <!-- 2. Hero -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap">
+        <span class="eyebrow">Eldoret · Uasin Gishu County</span>
+        <h1 id="hero-title">Watch verified <span>Eldoret</span> homes before you visit</h1>
+        <p class="lede">Ambua Nest Realty connects tenants with verified walkthroughs of bedsitters, 1- and 2-bedroom units and commercial shops across Eldoret, and connects scouts with listings they can post for free.</p>
 
-  <section class="portal-banner" aria-label="Portal access">
-    <div class="portal-copy">
-      <strong>Rent Management Portal</strong>
-      <span>Agency, landlord, caretaker &amp; tenant sign-in</span>
-    </div>
-    <a class="portal-btn" href="https://portal.ambuanestrealty.co.ke" rel="noopener">
-      <span>Portal</span>
-      <small>Login</small>
-    </a>
-  </section>
+        <div class="value-cols">
+          <div class="value-col">
+            <h3>For tenants</h3>
+            <ul>
+              <li>Verified TikTok-style video walkthroughs</li>
+              <li>Filter by estate and monthly budget</li>
+              <li>Book viewings in a few taps</li>
+              <li>Vacancy alerts for the units you want</li>
+            </ul>
+          </div>
+          <div class="value-col">
+            <h3>For scouts &amp; agents</h3>
+            <ul>
+              <li>Free scout registration</li>
+              <li>Post a listing by sharing a 30-second TikTok link</li>
+              <li>Dashboard and portfolio tools</li>
+              <li>Encrypted data protection for your records</li>
+            </ul>
+          </div>
+        </div>
 
-  <!-- Scout & Field Agent Portal — sits directly below the Rent Management Portal card. -->
-  <section class="scout-portal" aria-labelledby="scout-portal-title">
-    <div class="scout-copy">
-      <strong id="scout-portal-title">Scout &amp; Field Agent Portal</strong>
-      <span>Scout sign-in, listings &amp; house requests</span>
-    </div>
-    <div class="scout-actions">
-      <a class="portal-btn" href="https://portal.ambuanestrealty.co.ke/scout/login" rel="noopener">
-        <span>Scout Login</span>
-        <small>Scout Portal</small>
-      </a>
-      <div class="scout-links">
-        <a href="https://portal.ambuanestrealty.co.ke/scout/register">Become a scout</a>
-        <span aria-hidden="true">·</span>
-        <a href="https://portal.ambuanestrealty.co.ke/scout/set-password">Set / reset password</a>
+        <div class="hero-ctas">
+          <a class="btn btn-primary" href="/houses">Browse Vacant Units</a>
+          <a class="btn btn-outline" href="https://portal.ambuanestrealty.co.ke/scout/register" rel="noopener">Join as Scout Free</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Featured video feed -->
+    <section id="listings" aria-labelledby="listings-title">
+      <div class="wrap">
+        <div class="feed-head">
+          <div>
+            <span class="eyebrow">Featured walkthroughs</span>
+            <h2 id="listings-title">Vacant units to rent now</h2>
+            <p class="lede">Bedsitters, 1-bedroom, 2-bedroom and commercial shops, including Kisumu Road.</p>
+          </div>
+          <a class="btn btn-outline" href="/houses">See all vacant units</a>
+        </div>
+        <div id="feed" class="feed-grid" aria-live="polite">
+          <div class="feed-empty" style="grid-column:1 / -1">Loading verified walkthroughs…</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Dual value strip -->
+    <section id="how" class="strip" aria-labelledby="how-title">
+      <div class="wrap">
+        <span class="eyebrow">How it works</span>
+        <h2 id="how-title">Built for tenants and for scouts</h2>
+        <div class="dual">
+          <article class="dual-card">
+            <p class="how-steps">For Tenants</p>
+            <h3>Find a home you have already seen</h3>
+            <p class="sub">Search by estate and budget, watch the walkthrough, then book a viewing with the agency desk.</p>
+            <ol>
+              <li>Browse vacant units by type, estate and budget.</li>
+              <li>Watch the verified video walkthrough.</li>
+              <li>Book a viewing or set a vacancy alert.</li>
+            </ol>
+            <a class="btn btn-primary" href="/houses">Browse Vacant Units</a>
+          </article>
+          <article class="dual-card scouts">
+            <p class="how-steps">For Scouts &amp; Agents</p>
+            <h3>Earn by finding homes for Eldoret tenants</h3>
+            <p class="sub">Registration is free. Share a TikTok walkthrough link and it becomes a verified listing.</p>
+            <ul>
+              <li>Free registration and scout login.</li>
+              <li>Post a listing from a 30-second TikTok link.</li>
+              <li>Track listings and house requests in your dashboard.</li>
+            </ul>
+            <a class="btn btn-primary" href="https://portal.ambuanestrealty.co.ke/scout/register" rel="noopener">Join as Scout Free</a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Trust & data protection band -->
+    <section class="trust" aria-labelledby="trust-title">
+      <div class="wrap">
+        <span class="eyebrow">Trust &amp; data protection</span>
+        <h2 id="trust-title">Plain-language safeguards</h2>
+        <div class="trust-grid">
+          <div class="trust-item">
+            <h3>Account verification</h3>
+            <p>Scouts confirm their phone number with a one-time code before they can post. Every listing is reviewed before it goes live.</p>
+          </div>
+          <div class="trust-item">
+            <h3>Encrypted records</h3>
+            <p>Account and tenancy records are stored encrypted. Only the account holder and authorised agency staff can open them.</p>
+          </div>
+          <div class="trust-item">
+            <h3>Agency desk routing</h3>
+            <p>Viewings, requests and questions go through the official Ambua Nest Realty desk on 0722712935, not personal accounts.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 6. Footer -->
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="foot-grid">
+        <div>
+          <h3>Explore</h3>
+          <ul>
+            <li><a href="/houses">Browse Vacant Units</a></li>
+            <li><a href="#listings">Featured walkthroughs</a></li>
+            <li><a href="#how">How It Works</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Scouts &amp; accounts</h3>
+          <ul>
+            <li><a href="https://portal.ambuanestrealty.co.ke/scout/register" rel="noopener">Scout Register</a></li>
+            <li><a href="https://portal.ambuanestrealty.co.ke/scout/login" rel="noopener">Scout Login</a></li>
+            <li><a href="https://portal.ambuanestrealty.co.ke" rel="noopener">Agency &amp; portal sign-in</a></li>
+            <li><a href="/privacy-policy.html">Privacy Policy</a></li>
+            <li><a href="/account-deletion.html">Account Deletion</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Desk contact</h3>
+          <ul>
+            <li><a href="tel:+254722712935">Desk: 0722712935</a></li>
+            <li><a href="https://wa.me/254722712935" rel="noopener">WhatsApp the desk</a></li>
+            <li><a href="mailto:eldorethousefinder.helpdesk@gmail.com">eldorethousefinder.helpdesk@gmail.com</a></li>
+            <li><a href="https://www.ambuanestrealty.co.ke/" rel="noopener">ambuanestrealty.co.ke</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="foot-bottom">
+        <span>&copy; 2026 Ambua Nest Realty · Eldoret, Kenya</span>
+        <span>Official desk: 0722712935</span>
       </div>
     </div>
-  </section>
+  </footer>
 
-  <div class="card">
-    <h2>About Us</h2>
-    <p>Ambua Nest Realty provides verified house hunting, tenant placement, and automated rent management across Eldoret.</p>
-    <p>
-      <strong>Phone / WhatsApp:</strong> +254 722 712 935<br />
-      <strong>M-Pesa Till Number:</strong> 9597373<br />
-      <strong>Email:</strong> <a href="mailto:eldorethousefinder.helpdesk@gmail.com">eldorethousefinder.helpdesk@gmail.com</a><br />
-      <strong>Website:</strong> <a href="https://www.ambuanestrealty.co.ke/" rel="noopener">www.ambuanestrealty.co.ke</a><br />
-      <strong>Socials:</strong>
-      <a href="https://www.tiktok.com/@ambuanestrealty" rel="noopener">TikTok (@ambuanestrealty)</a> &middot;
-      <a href="https://www.instagram.com/ambuanestrealty" rel="noopener">Instagram (@ambuanestrealty)</a> &middot;
-      <a href="https://www.facebook.com/eldorethousefinder" rel="noopener">Facebook (eldorethousefinder)</a>
-    </p>
-  </div>
+  <script>
+  (function () {
+    'use strict';
+    var API = 'https://portal.ambuanestrealty.co.ke';
+    var feed = document.getElementById('feed');
+    /* Public four-category featured set. Single-room listings are excluded. */
+    var ALLOWED = { BEDSITTER: 'Bedsitter', '1BR': '1 Bedroom', '2BR': '2 Bedroom', SHOP: 'Commercial Shop', bedsitter: 'Bedsitter', '1br': '1 Bedroom', '2br': '2 Bedroom', commercial_shop: 'Commercial Shop' };
+    var EXCLUDED = /SINGLE|STUDIO|single/;
 
-  <div class="card">
-    <h2>App Legal &amp; Support Links</h2>
-    <p><a href="/privacy-policy.html">Privacy Policy</a> &nbsp;|&nbsp; <a href="/account-deletion.html">Account Deletion</a></p>
-  </div>
+    function esc(s) {
+      return String(s == null ? '' : s).replace(/9[\s-]*5[\s-]*9[\s-]*7[\s-]*3[\s-]*7[\s-]*3/g, '').replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+    }
+    function kes(n) { return 'KES ' + Math.round(Number(n) || 0).toLocaleString('en-KE'); }
+    function categoryOf(l) {
+      var tags = (l.listingTags || []).concat([l.unitCategory || '', l.unitType || '']);
+      for (var i = 0; i < tags.length; i++) if (EXCLUDED.test(tags[i] || '')) return null;
+      var key = l.unitCategory && ALLOWED[l.unitCategory] ? l.unitCategory : l.unitType;
+      return ALLOWED[key] ? key : null;
+    }
+    function media(l) {
+      /* Uploaded walkthrough wins; a TikTok embed is used only when no videoUrl is set. */
+      if (l.videoUrl && /^https:\/\//.test(l.videoUrl)) return '<video src="' + esc(l.videoUrl) + '" muted playsinline loop preload="metadata"' + (l.thumbnailUrl ? ' poster="' + esc(l.thumbnailUrl) + '"' : '') + '></video>';
+      if (!l.videoUrl && l.tiktokEmbedUrl && /^https:\/\/www\.tiktok\.com\//.test(l.tiktokEmbedUrl)) return '<iframe src="' + esc(l.tiktokEmbedUrl) + '" title="' + esc(l.title) + ' walkthrough" loading="lazy" allow="encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>';
+      if (l.thumbnailUrl && /^https:\/\//.test(l.thumbnailUrl)) return '<img src="' + esc(l.thumbnailUrl) + '" alt="' + esc(l.title) + '" loading="lazy">';
+      return '<div class="ph">Video walkthrough</div>';
+    }
+    function card(l, cat) {
+      var rent = kes(l.monthlyRentKes) + '<small> / month</small>';
+      return '<article class="vcard">' +
+        '<div class="vmedia">' + media(l) + '</div>' +
+        '<div class="vbody">' +
+          '<span class="vtag">' + esc(ALLOWED[cat]) + '</span>' +
+          '<h3 class="vtitle">' + esc(l.title) + '</h3>' +
+          '<span class="vmeta">' + esc(l.eldoretArea || 'Eldoret') + '</span>' +
+          '<span class="vrent">' + rent + '</span>' +
+          '<div class="vbtn"><a href="/houses?listing=' + encodeURIComponent(l.listingCode) + '">Watch &amp; book</a></div>' +
+        '</div></article>';
+    }
+    function fallback() {
+      feed.innerHTML = '<div class="feed-empty" style="grid-column:1 / -1">New verified walkthroughs land daily. <a href="/houses">Browse all vacant units</a>, or <a href="tel:+254722712935">call the desk on 0722712935</a>.</div>';
+    }
 
-  <footer>&copy; 2026 Ambua Nest Realty. All rights reserved.</footer>
+    fetch(API + '/api/public/listings?availability=available&limit=24&offset=0', { headers: { Accept: 'application/json' } })
+      .then(function (r) { if (!r.ok) throw new Error('feed'); return r.json(); })
+      .then(function (d) {
+        var seen = {};
+        var items = (d.items || []).filter(function (l) {
+          var cat = categoryOf(l);
+          if (!cat || l.availabilityStatus !== 'available' || seen[cat] >= 2) return false;
+          seen[cat] = (seen[cat] || 0) + 1;
+          l._cat = cat;
+          return true;
+        }).slice(0, 6);
+        feed.innerHTML = items.length ? items.map(function (l) { return card(l, l._cat); }).join('') : '';
+        if (!items.length) fallback();
+      })
+      .catch(fallback);
+  })();
+  </script>
 </body>
 </html>

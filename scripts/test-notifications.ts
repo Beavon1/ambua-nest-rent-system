@@ -9,6 +9,7 @@
  * credentials, viewing-fee text are never allowed into outbound copy).
  */
 import assert from "node:assert/strict";
+import { generateKeyPairSync, verify } from "node:crypto";
 import { test } from "node:test";
 import {
   broadcastRecipientMatches,
@@ -28,6 +29,10 @@ import {
   notificationCopyViolations,
   sanitizeNotificationCopy,
 } from "../src/lib/notifications/config";
+import {
+  buildServiceAccountJwt,
+  isInvalidFcmTokenResponse,
+} from "../src/lib/notifications/fcm";
 
 test("roles and platforms normalise, everything else falls through empty", () => {
   assert.equal(normalizeNotificationRole("ADMIN"), "admin");
@@ -191,4 +196,38 @@ test("sanitizer strips forbidden segments as defence in depth", () => {
   assert.equal(cleaned.includes("Desk: 0722712935."), true);
   const noFee = sanitizeNotificationCopy("Great unit. Viewing fee applies on arrival.");
   assert.equal(noFee.toLowerCase().includes("viewing fee"), false);
+});
+
+test("FCM service-account JWT is RS256-signed with the FCM messaging scope", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const jwt = buildServiceAccountJwt(
+    { clientEmail: "firebase-adminsdk@ambua-nest-realty.iam.gserviceaccount.com", privateKey: pem },
+    1_800_000_000
+  );
+  const [header, claims, signature] = jwt.split(".");
+  assert.deepEqual(JSON.parse(Buffer.from(header, "base64url").toString()), { alg: "RS256", typ: "JWT" });
+  const body = JSON.parse(Buffer.from(claims, "base64url").toString());
+  assert.equal(body.iss, "firebase-adminsdk@ambua-nest-realty.iam.gserviceaccount.com");
+  assert.equal(body.scope, "https://www.googleapis.com/auth/firebase.messaging");
+  assert.equal(body.aud, "https://oauth2.googleapis.com/token");
+  assert.equal(body.exp - body.iat, 3600);
+  assert.equal(
+    verify("RSA-SHA256", Buffer.from(`${header}.${claims}`), publicKey, Buffer.from(signature, "base64url")),
+    true
+  );
+});
+
+test("FCM dead-token responses are flagged for cleanup; other failures are not", () => {
+  const unregistered = {
+    error: { status: "NOT_FOUND", message: "Requested entity was not found.", details: [{ errorCode: "UNREGISTERED" }] },
+  };
+  assert.equal(isInvalidFcmTokenResponse(404, unregistered), true);
+  assert.equal(isInvalidFcmTokenResponse(404, { error: { status: "NOT_FOUND" } }), true);
+  const badToken = { error: { status: "INVALID_ARGUMENT", message: "The registration token is not a valid FCM registration token" } };
+  assert.equal(isInvalidFcmTokenResponse(400, badToken), true);
+  assert.equal(isInvalidFcmTokenResponse(500, { error: { status: "INTERNAL" } }), false);
+  assert.equal(isInvalidFcmTokenResponse(401, { error: { status: "UNAUTHENTICATED" } }), false);
+  assert.equal(isInvalidFcmTokenResponse(400, { error: { status: "INVALID_ARGUMENT", message: "Invalid JSON payload" } }), false);
+  assert.equal(isInvalidFcmTokenResponse(503, null), false);
 });

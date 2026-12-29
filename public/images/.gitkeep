@@ -1,0 +1,6 @@
+# Public images served from the site root.
+#
+# founder-beavon-atambo.png — Ambua Nest Realty founder portrait, referenced as
+# /images/founder-beavon-atambo.png by the founder profile (agencies.founder_photo_url).
+# Drop the portrait file here; until it exists (or if the URL is cleared) the
+# founder frame shows the "BA" initials fallback instead of a broken image.

@@ -7,6 +7,7 @@ import { VIEWING_BOOKING_DDL, VIEWING_BOOKING_SCHEMA_PROBE } from "./viewing-boo
 import { NOTIFICATION_DDL, NOTIFICATION_SCHEMA_PROBE } from "./notification-ddl";
 import { VENDOR_DISPATCH_DDL, VENDOR_DISPATCH_SCHEMA_PROBE } from "./vendor-dispatch-ddl";
 import { SPLIT_RAILS_DDL, SPLIT_RAILS_SCHEMA_PROBE } from "./split-rails-ddl";
+import { FOUNDER_PORTRAIT_DDL } from "./founder-portrait-ddl";
 
 export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
 
@@ -39,7 +40,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  *                rent-collection/repair-settlement modes with auto-approve
  *                limits, and three-party dispatch state on maintenance tickets.
  */
-export const BOOTSTRAP_VERSION = "2026-12-29.3";
+export const BOOTSTRAP_VERSION = "2026-12-29.4";
 
 export interface BootstrapStatus {
   version: string;
@@ -4469,6 +4470,11 @@ $$ LANGUAGE plpgsql`,
     // profile. Additive only: no ledger, commission, viewing-fee, receipt or
     // Till column is touched; the seeds are guarded by schema_meta markers.
     for (const statement of SPLIT_RAILS_DDL) await client.query(statement);
+
+    // 0034 — one-time seed of the shipped founder portrait
+    // (/images/founder-beavon-atambo.png). Data only; the UI falls back to the
+    // founder's initials whenever the URL is empty or the image fails to load.
+    for (const statement of FOUNDER_PORTRAIT_DDL) await client.query(statement);
 
     // Beavon Atambo / Ambua Nest Realty (+254 722 712 935) is the verified
     // primary agency profile on the marketplace. Optional: a stale schema must

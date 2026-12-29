@@ -72,10 +72,17 @@ landlord's rent rail.
   rent destination.
 - **/settings/account → About Ambua Nest Realty & Meet the Founder**
   (`FounderProfileCard`): name, title, city/county, bio, photo URL and up to six
-  social accounts (TikTok / Facebook / Instagram / X / YouTube / website).
+  social accounts (TikTok / Facebook / Instagram / X / YouTube / website). The
+  photo field carries a "Use shipped portrait" shortcut and a live preview.
 - **Public pages**: `/` (landing, also in JSON-LD `founder`) and `/houses` render
   `FounderProfileSection` — header "About Ambua Nest Realty & Meet the Founder",
   the bio, city, desk, penalty till and the social buttons.
+- **Founder portrait (0034)**: `agencies.founder_photo_url` is seeded once with
+  `/images/founder-beavon-atambo.png` (served from
+  `public/images/founder-beavon-atambo.png`). `FounderAvatar` renders it with
+  `object-cover object-top` inside the founder frame and falls back to the "BA"
+  initials whenever the URL is empty or the image fails to load, so a missing
+  asset never shows a broken frame. Still editable per workspace.
 
 ## Web push config
 

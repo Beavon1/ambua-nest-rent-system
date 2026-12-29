@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { CheckCircle2, Loader2, Plus, Trash2, UserRound } from "lucide-react";
+import { FounderAvatar } from "./FounderAvatar";
 
 /**
  * Public "About Ambua Nest Realty & Meet the Founder" profile editor (0033).
@@ -95,11 +96,21 @@ export function FounderProfileCard({
             never be confused.
           </p>
         </div>
-        {!canEdit ? (
-          <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold text-slate-600">
-            Owner only
-          </span>
-        ) : null}
+        <div className="flex items-center gap-2">
+          {/* Live preview: photo when the URL resolves, else the BA initials. */}
+          <FounderAvatar
+            src={form.founderPhotoUrl}
+            name={form.founderName}
+            className="h-14 w-14"
+            initialsClassName="text-base"
+            rounded="rounded-xl"
+          />
+          {!canEdit ? (
+            <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold text-slate-600">
+              Owner only
+            </span>
+          ) : null}
+        </div>
       </div>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -152,8 +163,20 @@ export function FounderProfileCard({
             maxLength={300}
             disabled={disabled}
             onChange={(e) => set("founderPhotoUrl", e.target.value)}
-            placeholder="https://…/founder.jpg"
+            placeholder="/images/founder-beavon-atambo.png"
           />
+          <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+            Empty or broken links show the founder&apos;s initials (BA).
+            {canEdit ? (
+              <button
+                type="button"
+                onClick={() => set("founderPhotoUrl", "/images/founder-beavon-atambo.png")}
+                className="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 font-bold text-slate-600 hover:bg-slate-50"
+              >
+                Use shipped portrait
+              </button>
+            ) : null}
+          </span>
         </label>
         <label className="block sm:col-span-2">
           <span className="text-[10.5px] font-black uppercase tracking-wide text-slate-500">

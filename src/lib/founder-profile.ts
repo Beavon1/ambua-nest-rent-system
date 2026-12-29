@@ -33,7 +33,7 @@ export const AMBUA_FOUNDER_FALLBACK: FounderProfile = {
   founderTitle: "Founder & CEO (Chief)",
   founderBio:
     "Beavon Atambo is the Founder & CEO of Ambua Nest Realty, an Eldoret-based real estate and property management firm serving Uasin Gishu County. Known locally as Chief, Beavon built Ambua Nest Realty to eliminate fake listings, unverified agents, and messy manual rent records—combining on-the-ground property verification across Eldoret neighborhoods with transparent digital accounting, stamped receipts, and live landlord portals. Beyond real estate, Beavon is an active Uasin Gishu County Scout and a graduate of the Tatawwar SDG + Innovation program. Direct agency desk: 0722712935 | Official M-Pesa Till: 9597373 (registered under Beavon Atambo).",
-  founderPhotoUrl: "",
+  founderPhotoUrl: "/images/founder-beavon-atambo.png",
   cityCounty: "Eldoret, Uasin Gishu County, Kenya",
   agencyPhone: "0722712935",
   agencyTill: "9597373",

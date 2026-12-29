@@ -292,3 +292,33 @@ Nest Realty & Meet the Founder" section.
 ✅ npm run check:ddl
 ✅ next build
 ```
+
+---
+
+## 2026-12-29 — Founder portrait wiring (migration 0034)
+
+**Feature:** Ambua Nest Realty's founder frame now shows the shipped portrait
+`/images/founder-beavon-atambo.png` (from `public/images/`) on `/`, `/houses` and
+the `/settings/account` founder card, with the "BA" initials kept as the fallback
+whenever the URL is empty **or** the image fails to load.
+
+- **Schema/data:** data-only, idempotent, savepoint-guarded seed
+  (`src/db/founder-portrait-ddl.ts`, `drizzle/0034_founder_portrait.sql`) sets
+  `founder_photo_url` for the platform owner once — a `schema_meta` marker means
+  an owner who clears or replaces it later keeps their choice. No column or
+  constraint is added.
+- **UI:** new `FounderAvatar` client component (photo with `object-cover
+  object-top`, initials on error/empty) used by `FounderProfileSection` and
+  `FounderProfileCard`, which also gains a live preview and a "Use shipped
+  portrait" shortcut. Still editable per workspace.
+- **Untouched:** M-Pesa split rails (rent Paybill 100400 · benom; penalties Till
+  9597373 · Beavon Atambo), 5%–6% commission math, desk 0722712935, viewing /
+  commitment fees, receipts and the single-room exclusion.
+
+**Verification:**
+```
+✅ npx tsc --noEmit
+✅ npm run lint (0 errors)
+✅ npm run check:ddl (36 migrations)
+✅ next build
+```

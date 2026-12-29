@@ -9,6 +9,7 @@ import {
   Smartphone,
 } from "lucide-react";
 import { loadFounderProfile, type FounderProfile } from "@/lib/founder-profile";
+import { FounderAvatar } from "./FounderAvatar";
 
 /**
  * Public "About Ambua Nest Realty & Meet the Founder" block (migration 0033).
@@ -43,24 +44,14 @@ export async function FounderProfileSection({
       <div className="overflow-hidden rounded-3xl border border-hairline bg-white shadow-card">
         <div className="grid gap-6 p-6 sm:p-8 lg:grid-cols-[minmax(0,240px)_minmax(0,1fr)]">
           <div className="flex flex-col items-center gap-3">
-            {data.founderPhotoUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={data.founderPhotoUrl}
-                alt={data.founderName}
-                className="h-40 w-40 rounded-2xl border border-hairline object-cover"
-              />
-            ) : (
-              <div className="flex h-40 w-40 items-center justify-center rounded-2xl bg-forest text-4xl font-black text-white">
-                {data.founderName
-                  .split(/\s+/)
-                  .map((part) => part[0])
-                  .filter(Boolean)
-                  .slice(0, 2)
-                  .join("")
-                  .toUpperCase()}
-              </div>
-            )}
+            {/* Portrait with the BA-initials fallback on an empty URL or a
+                failed load (the shipped asset is /images/founder-beavon-atambo.png). */}
+            <FounderAvatar
+              src={data.founderPhotoUrl}
+              name={data.founderName}
+              className="h-40 w-40"
+              initialsClassName="text-4xl"
+            />
             <div className="text-center">
               <p className="text-[15px] font-black text-forest">{data.founderName}</p>
               <p className="text-[11.5px] font-semibold text-slate-600">{data.founderTitle}</p>

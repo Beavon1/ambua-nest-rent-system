@@ -134,7 +134,6 @@ async function routeChange(input: {
     }
     const connection = await loadConnection(byKey.agencyId).catch(() => null);
     if (!connection) return { route: null, reason: "unknown_routing_key" };
-    // A key that belongs to agency A must never accept agency B's number.
     if (
       phoneNumberId &&
       connection.phoneNumberId &&
@@ -192,7 +191,6 @@ export async function handleWhatsAppWebhook(
         );
 
         if (!route) {
-          // Strict isolation: an unknown number is acknowledged, never guessed.
           ignored.push({ reason, phoneNumberId });
           continue;
         }
@@ -205,7 +203,6 @@ export async function handleWhatsAppWebhook(
           continue;
         }
 
-        // One signature check per agency per delivery.
         if (!verifiedAgencies.has(route.agencyId)) {
           const ok = await verifySignature(request, rawBody, route.agencyId);
           if (!ok) {
@@ -219,7 +216,6 @@ export async function handleWhatsAppWebhook(
 
         const agencyId = route.agencyId;
 
-        // ---- 1. Delivery status callbacks --------------------------------
         const statuses = Array.isArray(value?.statuses) ? value.statuses : [];
         for (const statusEvent of statuses) {
           const waMessageId = (statusEvent.id ?? "").trim();
@@ -230,7 +226,6 @@ export async function handleWhatsAppWebhook(
             const owner = await withDatabaseReady(() =>
               findAgencyForWaMessage(waMessageId)
             );
-            // Never move another agency's row forward.
             if (owner && owner.agencyId !== agencyId) {
               statusUpdates.push({
                 id: waMessageId,
@@ -265,8 +260,6 @@ export async function handleWhatsAppWebhook(
             });
           } catch (statusError) {
             if (!isUniqueViolation(statusError)) throw statusError;
-            // A concurrent delivery already wrote this row: resolve the
-            // duplicate as a no-op so the endpoint still answers 200.
             statusUpdates.push({
               id: waMessageId,
               status: nextStatus,
@@ -276,7 +269,6 @@ export async function handleWhatsAppWebhook(
           }
         }
 
-        // ---- 2. Inbound messages -----------------------------------------
         const messages = Array.isArray(value?.messages) ? value.messages : [];
         for (const msg of messages) {
           const from = (msg.from ?? "").trim();
@@ -284,8 +276,6 @@ export async function handleWhatsAppWebhook(
           const waMessageId = (msg.id ?? "").trim();
           if (!from || !bodyText) continue;
 
-          // Dedup first: Meta retries aggressively and an auto-reply is not
-          // something we ever want to send twice.
           const logged = await withDatabaseReady(() =>
             recordWhatsAppMessage({
               agencyId,
@@ -299,8 +289,6 @@ export async function handleWhatsAppWebhook(
             })
           ).catch((recordError) => {
             if (!isUniqueViolation(recordError)) throw recordError;
-            // Lost a race with a concurrent copy of this delivery: the row
-            // exists, so treat it as the duplicate it is.
             return { id: "", duplicate: true };
           });
 
@@ -317,13 +305,6 @@ export async function handleWhatsAppWebhook(
             continue;
           }
 
-          // ---- Promotional opt-out (STOP / UNSUBSCRIBE) -------------------
-          // Independent of the agency's automation keywords: a broadcast
-          // subscriber who replies STOP is suppressed immediately — the
-          // whatsapp_subscribers row flips promo_opt_in off and stamps
-          // opted_out_at, and the platform-wide opt-out ledger records the
-          // request so every channel honours it. Transactional confirmation
-          // only; never any payment or viewing-fee copy.
           if (isPromoStopKeyword(bodyText)) {
             const promoOptOut = await withDatabaseReady(() =>
               applyWhatsAppPromoOptOut(from)
@@ -346,7 +327,6 @@ export async function handleWhatsAppWebhook(
               body: confirmation,
               relatedType: "chat",
               relatedId: logged.id,
-              // The opt-out confirmation itself is transactional.
               allowOptOutReply: true,
             }).catch(() => undefined);
             processed.push({
@@ -361,10 +341,6 @@ export async function handleWhatsAppWebhook(
             continue;
           }
 
-          // Registered landlords get their portfolio digest instead of the
-          // generic automation / fallback reply: occupancy, rent collected vs
-          // due, arrears, water, pending approvals, per-plot breakdown and
-          // their private Landlord Portal link.
           const landlord = await withDatabaseReady(() =>
             findLandlordByPhone(agencyId, from)
           );
@@ -419,8 +395,6 @@ export async function handleWhatsAppWebhook(
             );
           }
 
-          // Silence is a valid answer: automation is off, or the recipient
-          // already opted out. A human can still reply from the console.
           if (decision.action === "opted_out" || decision.action === "disabled") {
             processed.push({
               from,
@@ -434,8 +408,6 @@ export async function handleWhatsAppWebhook(
             continue;
           }
 
-          // Inside office hours the assistant answers; if it has nothing to
-          // say the agency's own fallback text goes out instead.
           let reply = decision.reply;
           let intent: string = decision.action;
           let roleLabel = "recipient";
@@ -478,7 +450,6 @@ export async function handleWhatsAppWebhook(
             relatedType: "chat",
             relatedId: logged.id,
             templateName: intent === "fallback" ? "" : "ai_reply",
-            // The opt-out confirmation itself is transactional.
             allowOptOutReply: decision.action === "opt_out",
           }).catch(() => ({ status: "failed" as const }));
 
@@ -497,7 +468,6 @@ export async function handleWhatsAppWebhook(
     }
 
     if (!processed.length && !statusUpdates.length && ignored.length) {
-      // Everything was unroutable: 200 so Meta stops retrying.
       console.warn(
         "[WhatsApp Webhook] Ignored event(s):",
         ignored.map((i) => `${i.phoneNumberId || "(no number id)"}:${i.reason}`).join(", ")
@@ -507,17 +477,12 @@ export async function handleWhatsAppWebhook(
 
     return Response.json({ ok: true, processed, statusUpdates, ignored });
   } catch (error) {
-    // A unique violation means the row already exists — a concurrent
-    // delivery processed this event. Acknowledge with 200 so Meta stops
-    // retrying, and never surface (or log) a 23505.
     if (isUniqueViolation(error)) {
       console.warn(
         "[WhatsApp Webhook] Duplicate delivery detected — acknowledged without processing."
       );
       return Response.json({ ok: true, duplicate: true });
     }
-    // Anything after parsing (database, AI, send) is transient: 500 makes Meta
-    // retry, and the wa_message_id dedup makes the retry safe.
     console.error("[WhatsApp Webhook] Error:", error);
     return Response.json(
       { ok: false, error: "Temporary failure processing WhatsApp event" },
@@ -529,22 +494,21 @@ export async function handleWhatsAppWebhook(
 /**
  * GET handshake for `hub.challenge`.
  *
- * With a routing key the agency's own verify token is accepted (falling back to
- * the deployment token), so an external agency can paste its callback URL into
- * Meta without sharing Ambua Nest's secret.
+ * Accepts the agency's verify token when a routing key is present, or the
+ * deployment's `WHATSAPP_VERIFY_TOKEN` (with trimmed input to avoid hidden
+ * whitespace/encoding mismatches).
  */
 export async function handleWhatsAppVerification(
   request: NextRequest,
   options: { routingKey?: string } = {}
 ): Promise<Response> {
   const sp = request.nextUrl.searchParams;
-  const mode = sp.get("hub.mode");
-  const token = sp.get("hub.verify_token") ?? "";
-  const challenge = sp.get("hub.challenge");
+  const mode = (sp.get("hub.mode") ?? "").trim();
+  const token = (sp.get("hub.verify_token") ?? "").trim();
+  const challenge = (sp.get("hub.challenge") ?? "").trim();
 
   const routingKey = (options.routingKey ?? "").trim();
-  let expected: string[] = [];
-  let agencyId = "";
+  const expected = new Set<string>();
 
   if (routingKey) {
     const route = await withDatabaseReady(() =>
@@ -556,15 +520,13 @@ export async function handleWhatsAppVerification(
         { status: 404 }
       );
     }
-    agencyId = route.agencyId;
-    const connection = await loadConnection(agencyId).catch(() => null);
-    const agencyToken = decryptSecret(connection?.verifyTokenEnc);
-    if (agencyToken) expected.push(agencyToken);
+    const connection = await loadConnection(route.agencyId).catch(() => null);
+    const agencyToken = decryptSecret(connection?.verifyTokenEnc)?.trim() ?? "";
+    if (agencyToken) expected.add(agencyToken);
   }
 
   const platformToken = process.env.WHATSAPP_VERIFY_TOKEN?.trim() ?? "";
-  if (!platformToken && !expected.length && process.env.NODE_ENV === "production") {
-    // Never fall back to a guessable shared secret in production.
+  if (!platformToken && expected.size === 0 && process.env.NODE_ENV === "production") {
     console.error(
       "[WhatsApp Webhook] No verify token is configured; verification refused."
     );
@@ -573,10 +535,10 @@ export async function handleWhatsAppVerification(
       { status: 503 }
     );
   }
-  if (platformToken) expected.push(platformToken);
-  if (!expected.length) expected.push("ambua-nest-verify");
+  if (platformToken) expected.add(platformToken);
+  if (expected.size === 0) expected.add("ambua-nest-verify");
 
-  if (mode === "subscribe" && challenge && expected.includes(token)) {
+  if (mode === "subscribe" && challenge && expected.has(token)) {
     return new Response(challenge, {
       status: 200,
       headers: { "Content-Type": "text/plain" },

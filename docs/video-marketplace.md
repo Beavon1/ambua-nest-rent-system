@@ -142,7 +142,7 @@ Browser origins are limited to `https://www.ambuanestrealty.co.ke` and `https://
 
 ## WhatsApp auto-matcher
 
-1. In Meta → WhatsApp → Configuration set the callback URL to `https://portal.ambuanestrealty.co.ke/api/webhooks/whatsapp` and the verify token to `WHATSAPP_VERIFY_TOKEN`. Subscribe to `messages`.
+1. In Meta → WhatsApp → Configuration set the callback URL to `https://portal.ambuanestrealty.co.ke/api/webhooks/whatsapp` and the verify token to `WHATSAPP_VERIFY_TOKEN` (aliases and normalisation: [whatsapp-verify.md](whatsapp-verify.md)). Subscribe to `messages`.
 2. `WHATSAPP_APP_SECRET` **must** be set — the route answers `503` without it and `401` on a bad `X-Hub-Signature-256`.
 3. Every `messages[].id` is inserted into `whatsapp_inbound_log` with `ON CONFLICT DO NOTHING`; a retry/replay is ACKed with `200` and never answered twice.
 4. The reply is sent after the `200` is flushed (`after()`), via `WHATSAPP_PHONE_NUMBER_ID` + `WHATSAPP_CLOUD_ACCESS_TOKEN`.

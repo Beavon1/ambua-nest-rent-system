@@ -322,3 +322,48 @@ whenever the URL is empty **or** the image fails to load.
 ✅ npm run check:ddl (36 migrations)
 ✅ next build
 ```
+
+---
+
+## 2026-12-29 — WhatsApp `hub.challenge` verification: one implementation
+
+**Fix:** `GET /api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=…`
+answered `403` even with `WHATSAPP_VERIFY_TOKEN` set correctly. Cause: the
+handshake was re-implemented per route, each copy read a different variable and
+compared with plain `===`, so formatting noise in the host's value (trailing
+newline, wrapping quotes, NBSP, BOM, zero-width space, smart quotes) — or an
+alias variable name honoured by the other route only — produced a silent
+mismatch. An unset variable could also surface as `403` instead of `503`.
+
+- **`src/lib/whatsapp-verify.ts`** (new): `normalizeVerifyToken()` (Unicode
+  NFKC, invisible-whitespace collapse, wrapping-quote strip, trim),
+  `configuredVerifyTokens()` over `WHATSAPP_VERIFY_TOKEN`,
+  `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, `META_WHATSAPP_VERIFY_TOKEN`,
+  `WHATSAPP_HUB_VERIFY_TOKEN`, timing-safe comparison, and
+  `formatVerifyDebugLine()` — the `[WA Verify Debug]` trace that prints token
+  length + truncated SHA-256 (never the token) for **both** sides. The previous
+  line only printed lengths, so `platformLen=32 tokenLen=32` could not
+  distinguish "same value" from "different value of the same length".
+- **Status split:** no token configured ⇒ `503`; token configured but different
+  ⇒ `403`; wrong `hub.mode` / missing `hub.challenge` ⇒ `403`.
+- **One code path:** `/api/whatsapp/webhook`, `/api/whatsapp/webhook/[key]` and
+  `/api/webhooks/whatsapp` all use the evaluator; `verifyWebhookChallenge()`
+  and `agencyVerifyToken()` share the same normalisation, so the token shown in
+  Settings is the one Meta must use. `hub.challenge` is echoed verbatim.
+- **Tests:** `scripts/test-whatsapp-verify.ts` (`npm run test:whatsapp-verify`,
+  11 cases): the exact reported request, every formatting-nuisance variant, the
+  alias variables, the 403/503 split, routing-key agency tokens, and that no
+  token ever appears in a log line.
+- **Docs:** `docs/whatsapp-verify.md` — curl, status table, log-reading table,
+  and the checked dead ends (`next.config.ts` has no rewrites, middleware does
+  not gate this path, no duplicated route, no env/secret-file override).
+- **Untouched:** rails, commission math, fees, receipts, single-room exclusion,
+  and the `POST` webhook body/signature handling.
+
+**Verification:**
+```
+✅ npm run test:whatsapp-verify   (11/11)
+✅ npx tsc --noEmit
+✅ npm run lint (0 errors)
+✅ next build + live curl against the built server
+```

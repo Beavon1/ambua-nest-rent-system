@@ -2,7 +2,8 @@ import { NextRequest, after } from "next/server";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { extractInboundTextMessages, processInboundWhatsAppMessage } from "@/lib/marketplace/matcher";
 import { pgMatcherStore } from "@/lib/marketplace/server";
-import { verifyHubSignature, verifyWebhookChallenge } from "@/lib/marketplace/whatsapp-signature";
+import { verifyHubSignature } from "@/lib/marketplace/whatsapp-signature";
+import { evaluateVerifyHandshake, formatVerifyDebugLine } from "@/lib/whatsapp-verify";
 import { cloudApiSender } from "@/lib/marketplace/whatsapp-reply";
 import { PRIMARY_AGENT_PHONE, PUBLIC_SITE_URL } from "@/lib/marketplace/constants";
 import { HOUSE_ALERT_DESK_PHONE, houseAlertCommandStatus } from "@/lib/marketplace/house-alerts";
@@ -24,12 +25,22 @@ const MAX_BODY_BYTES = 256 * 1024;
  * Point Meta's callback URL at `https://portal.ambuanestrealty.co.ke/api/webhooks/whatsapp`.
  */
 export async function GET(request: NextRequest) {
-  const verifyToken = process.env.WHATSAPP_VERIFY_TOKEN ?? process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN ?? "";
-  const result = verifyWebhookChallenge(request.nextUrl.searchParams, verifyToken);
+  // Same evaluator as `/api/whatsapp/webhook`: both callback URLs must accept
+  // the identical token set, or Meta verifies on one path and 403s on the other.
+  const result = evaluateVerifyHandshake(request.nextUrl.searchParams, {
+    allowLegacyFallback: process.env.NODE_ENV !== "production",
+  });
+  const debugLine = formatVerifyDebugLine(result);
   if (!result.ok) {
-    return new Response("Forbidden", { status: 403, headers: { "Cache-Control": "no-store" } });
+    console.error(debugLine);
+    const notConfigured = result.reason === "not_configured";
+    return new Response(notConfigured ? "Webhook not configured" : "Forbidden", {
+      status: notConfigured ? 503 : 403,
+      headers: { "Cache-Control": "no-store" },
+    });
   }
-  return new Response(result.challenge, {
+  console.info(debugLine);
+  return new Response(result.challenge ?? "", {
     status: 200,
     headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
   });

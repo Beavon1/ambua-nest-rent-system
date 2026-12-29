@@ -14,6 +14,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { agencies, whatsappConnections } from "@/db/schema";
 import { decryptSecret, encryptSecret, hasStoredSecret } from "./whatsapp-crypto";
+import { configuredVerifyTokens } from "./whatsapp-verify";
 
 export type WhatsAppProvider = "meta_cloud" | "twilio" | "custom";
 export type WhatsAppConnectionStatus =
@@ -487,7 +488,9 @@ export async function agencyVerifyToken(
   const stored = decryptSecret(connection?.verifyTokenEnc);
   if (stored) return { token: stored, source: "agency" };
   return {
-    token: process.env.WHATSAPP_VERIFY_TOKEN?.trim() ?? "",
+    // Same variable names and normalisation the handshake itself accepts, so a
+    // value copied out of this helper into Meta always verifies.
+    token: configuredVerifyTokens()[0] ?? "",
     source: "platform",
   };
 }

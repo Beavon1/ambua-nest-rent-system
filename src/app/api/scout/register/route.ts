@@ -15,8 +15,14 @@ import { hashScoutPassword } from "@/lib/marketplace/scout-auth";
 import { issueScoutActivation, SCOUT_DESK_PHONE } from "@/lib/marketplace/scout-activation";
 import { appBaseUrl } from "@/lib/app-url";
 import { primaryAgencyForScout, scoutAgentDto } from "@/lib/marketplace/scout-server";
+import { notifyAdminsOfNewScout } from "@/lib/notifications/dispatch";
 
 export const dynamic = "force-dynamic";
+
+/** Post-commit admin push — detached so a slow FCM call never delays the reply. */
+function safelyNotifyAdminsOfScout(scout: { fullName: string; phone?: string | null; agencyName?: string | null; areas?: readonly string[] | null }): void {
+  void notifyAdminsOfNewScout(scout).catch(() => undefined);
+}
 
 /** POST /api/scout/register — public, rate-limited scout onboarding. */
 export async function POST(request: NextRequest) {
@@ -119,6 +125,15 @@ export async function POST(request: NextRequest) {
         after: { county: agent.primaryCounty, city: agent.primaryCity, estates: agent.operatingEstates, tiktokHandle: agent.tiktokHandle },
         ip,
         userAgent: request.headers.get("user-agent") ?? "",
+      });
+
+      // Post-commit admin alert (FCM push to Beavon) — best-effort, never
+      // fails the registration.
+      safelyNotifyAdminsOfScout({
+        fullName: agent.fullName,
+        phone: agent.phone,
+        agencyName: agent.agencyName,
+        areas: agent.operatingEstates,
       });
 
       return Response.json(

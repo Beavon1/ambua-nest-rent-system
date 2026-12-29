@@ -25,6 +25,7 @@ import { issueScoutActivation, SCOUT_DESK_PHONE } from "@/lib/marketplace/scout-
 import { rateLimitResponse } from "@/lib/rate-limit";
 import { shouldQueueHouseAlerts } from "@/lib/marketplace/house-alerts";
 import { queueHouseAlertMatchesSafely } from "@/lib/marketplace/house-alert-queue";
+import { notifyListingGoLiveFromRow } from "@/lib/notifications/dispatch";
 
 export const dynamic = "force-dynamic";
 
@@ -250,7 +251,10 @@ export const PATCH = withStructuredErrors(async (request: NextRequest, context: 
           .set({ ...auditPatch(audit), ...decision, updatedAt: now })
           .where(eq(propertyListings.id, candidate.listing.id))
           .returning();
-        if (row && shouldQueueHouseAlerts({ ...candidate.listing, agentVerificationStatus: agent.verificationStatus }, { ...row, agentVerificationStatus: updated.verificationStatus })) await queueHouseAlertMatchesSafely(row.id);
+        if (row && shouldQueueHouseAlerts({ ...candidate.listing, agentVerificationStatus: agent.verificationStatus }, { ...row, agentVerificationStatus: updated.verificationStatus })) {
+          await queueHouseAlertMatchesSafely(row.id);
+          notifyListingGoLiveFromRow(row);
+        }
         if (row?.moderationStatus === "live" && candidate.listing.moderationStatus !== "live") listingsAffected += 1;
       }
     }

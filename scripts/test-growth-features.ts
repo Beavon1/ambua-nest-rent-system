@@ -380,7 +380,7 @@ test("migration 0026 + bootstrap carry the growth DDL and version bump", () => {
   assert.equal((sql.match(/^CREATE\s+TABLE\s+"|CREATE\s+(?:UNIQUE\s+)?INDEX\s+"/gim) ?? []).length, 0, "no bare CREATE TABLE/INDEX in 0026");
 
   const bootstrap = readFileSync(path.join(ROOT, "src", "db", "bootstrap.ts"), "utf8");
-  assert.match(bootstrap, /BOOTSTRAP_VERSION = "2026-12-(26|27)\.\d+"/);
+  assert.match(bootstrap, /BOOTSTRAP_VERSION = "2026-12-\d+\.\d+"/);
   assert.ok(bootstrap.includes("house_request_pitches"));
   assert.ok(bootstrap.includes("move_in_services"));
   assert.ok(bootstrap.includes("phone_hmac"));

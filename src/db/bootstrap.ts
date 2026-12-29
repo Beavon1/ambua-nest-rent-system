@@ -5,6 +5,7 @@ import { pool } from "./index";
 import { HOUSE_ALERT_DDL, HOUSE_ALERT_SCHEMA_PROBE, HOUSE_REQUEST_DDL } from "./house-alert-ddl";
 import { VIEWING_BOOKING_DDL, VIEWING_BOOKING_SCHEMA_PROBE } from "./viewing-bookings-ddl";
 import { NOTIFICATION_DDL, NOTIFICATION_SCHEMA_PROBE } from "./notification-ddl";
+import { VENDOR_DISPATCH_DDL, VENDOR_DISPATCH_SCHEMA_PROBE } from "./vendor-dispatch-ddl";
 
 export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
 
@@ -33,8 +34,11 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  *                activation_expires_at) replace the SMS/WhatsApp registration OTP.
  * 2026-12-29.1 — 0031 FCM push_subscriptions + whatsapp_subscribers (multi-channel
  *                notifications: admin alerts, go-live fan-out, promo broadcasts).
+ * 2026-12-29.2 — 0032 vendors/fundis directory, workspace + per-property
+ *                rent-collection/repair-settlement modes with auto-approve
+ *                limits, and three-party dispatch state on maintenance tickets.
  */
-export const BOOTSTRAP_VERSION = "2026-12-29.1";
+export const BOOTSTRAP_VERSION = "2026-12-29.2";
 
 export interface BootstrapStatus {
   version: string;
@@ -4455,6 +4459,11 @@ $$ LANGUAGE plpgsql`,
     // 0031 — FCM push subscriptions + WhatsApp broadcast subscribers.
     for (const statement of NOTIFICATION_DDL) await client.query(statement);
 
+    // 0032 — vendors/fundis directory, workspace + per-property repair routing
+    // and three-party dispatch state. Additive only: no Till, commission,
+    // viewing-fee or receipt column is touched.
+    for (const statement of VENDOR_DISPATCH_DDL) await client.query(statement);
+
     // Beavon Atambo / Ambua Nest Realty (+254 722 712 935) is the verified
     // primary agency profile on the marketplace. Optional: a stale schema must
     // never block the boot transaction.
@@ -4749,6 +4758,57 @@ export async function withViewingBookingDatabaseReady<T>(operation: () => Promis
   catch (error) {
     if (!isHouseAlertSchemaError(error)) throw error;
     await ensureViewingBookingSchema(true);
+    return operation();
+  }
+}
+
+/** Targeted lazy repair for the vendor-dispatch schema (migration 0032). */
+export async function ensureVendorDispatchSchema(force = false): Promise<void> {
+  if (!force) {
+    const probe = await pool.query<{ missing: string[] }>(VENDOR_DISPATCH_SCHEMA_PROBE);
+    if (!probe.rows[0]?.missing?.length) return;
+  }
+
+  const raw = await pool.connect();
+  const client = wrapClientInSavepoints(raw);
+  try {
+    await client.begin();
+    // Use the same lock as the startup bootstrap so a cold start and a lazy repair cannot race.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('ambua_nest_realty_bootstrap', 0))");
+    if (!force) {
+      const probe = await client.query(VENDOR_DISPATCH_SCHEMA_PROBE);
+      if (!(probe.rows[0] as { missing?: string[] } | undefined)?.missing?.length) {
+        await client.commit();
+        return;
+      }
+      console.warn("[vendors] Repairing PostgreSQL schema:", (probe.rows[0] as { missing: string[] }).missing.join(", "));
+    }
+    for (const statement of VENDOR_DISPATCH_DDL) await client.query(statement);
+    const verification = await client.query(VENDOR_DISPATCH_SCHEMA_PROBE);
+    const missing = (verification.rows[0] as { missing?: string[] } | undefined)?.missing ?? [];
+    if (missing.length) throw new Error(`[vendors] PostgreSQL schema still missing: ${missing.join(", ")}`);
+    await client.commit();
+  } catch (error) {
+    await client.rollback();
+    throw error;
+  } finally {
+    raw.release();
+  }
+}
+
+export async function ensureVendorDispatchDatabaseReady(): Promise<void> {
+  try { await ensureDatabaseReady(); }
+  catch { /* Startup logged it; targeted repair below can still recover an unrelated failure. */ }
+  await ensureVendorDispatchSchema();
+}
+
+/** Vendor-dispatch routes repair their own schema even if a prior startup bootstrap failed. */
+export async function withVendorDispatchDatabaseReady<T>(operation: () => Promise<T>): Promise<T> {
+  await ensureVendorDispatchDatabaseReady();
+  try { return await operation(); }
+  catch (error) {
+    if (!isSchemaMissingError(error)) throw error;
+    await ensureVendorDispatchSchema(true);
     return operation();
   }
 }

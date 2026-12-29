@@ -26,6 +26,7 @@ import {
   stageOf,
 } from "@/lib/receipt-stages";
 import { sanitizeMultilineText } from "@/lib/sanitize";
+import { recordLandlordRepairDecision } from "@/lib/vendor-dispatch";
 
 export const dynamic = "force-dynamic";
 
@@ -363,6 +364,27 @@ export async function POST(
           )
         );
       summary = `Landlord ${decision} repair "${ticket.title}"`;
+
+      // Keep the dispatch state and the workflow envelope in step: an approval
+      // here is the same approval as the "Approve Agency Fundi" quick action, so
+      // it also releases the assigned fundi when one exists. Queries/rejections
+      // leave the ticket pending so the landlord can still act.
+      if (decision === "approved" && (ticket.landlordApprovalStatus ?? "pending") === "pending") {
+        const routed = await recordLandlordRepairDecision({
+          agencyId: link.agencyId,
+          ticketId: ticket.id,
+          plotId: ticket.plotId,
+          landlordName: actorName,
+          decision: "approve_agency_fundi",
+          note: parsed.data.note,
+          baseUrl: new URL(request.url).origin,
+        }).catch(() => null);
+        if (routed?.ok) {
+          summary += routed.vendor
+            ? ` and dispatched ${routed.vendor.name}`
+            : " (no fundi on file to dispatch yet)";
+        }
+      }
     }
 
     if (parsed.data.source === "inspection") {

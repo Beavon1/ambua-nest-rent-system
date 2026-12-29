@@ -22,6 +22,7 @@ import {
   portalAccessLinks,
   tenants,
   vacateNotices,
+  vendors,
 } from "@/db/schema";
 import { decodeMeta } from "./submission-meta";
 import {
@@ -36,6 +37,14 @@ import { noticePeriodDaysForTenant } from "./vacate-notice";
 import { decodeTransactionMeta } from "./mpesa-parse";
 import { payToLabel } from "./pay-to";
 import { ordinal, rentIsOverdue, resolvePlotTerms, tenantRentDueDate } from "./plot-terms";
+import {
+  effectiveRepairRules,
+  isLandlordApprovalStatus,
+  landlordApprovalStatusLabel,
+  normalizeRepairSettlementMode,
+  repairSettlementModeLabel,
+  rentCollectionModeLabel,
+} from "./repair-routing";
 import { eatDateISO } from "./time-eat";
 import {
   hashPortalToken,
@@ -348,6 +357,21 @@ export interface PortalMaintenanceEntry {
   photoCount: number;
   /** Photo ids in storage order — fetch via /maintenance-photos/[ticket]/[photo]. */
   photoIds: string[];
+  // ---- Three-party dispatch (migration 0032) ------------------------------
+  /** pending | approved | auto_approved_under_limit | landlord_self_handling */
+  landlordApprovalStatus: string;
+  landlordApprovalLabel: string;
+  /** landlord_direct | deduct_from_remittance | agency_advance (snapshotted). */
+  settlementMode: string;
+  settlementLabel: string;
+  /** TRUE only on a landlord link with maintenance permission, while pending. */
+  canDecide: boolean;
+  vendorName: string;
+  estimatedCostKes: number | null;
+  actualCostKes: number | null;
+  /** Effective property rules at read time, so the portal can explain the flow. */
+  rentCollectionLabel: string;
+  effectiveSettlementLabel: string;
 }
 
 export interface PortalVacateEntry {
@@ -618,6 +642,15 @@ export async function buildPortalPayload(
         .limit(60)
     : [];
 
+  // Fundi names for the tickets above (one query for the whole payload).
+  const vendorRows = maintenanceRows.length
+    ? await db
+        .select({ id: vendors.id, name: vendors.name, trade: vendors.trade })
+        .from(vendors)
+        .where(eq(vendors.workspaceId, link.agencyId))
+    : [];
+  const vendorById = new Map(vendorRows.map((row) => [row.id, row]));
+
   const tenantNameById = new Map(tenantRows.map((row) => [row.id, row.fullName]));
   const tenantUnitById = new Map(tenantRows.map((row) => [row.id, row.unitNumber]));
 
@@ -804,9 +837,18 @@ export async function buildPortalPayload(
   // description envelope. The portal payload strips the envelope (so base64
   // photos never bloat every refresh) and exposes photo ids instead — the
   // bytes are served by the token-scoped maintenance-photos endpoint.
+  const plotById = new Map(plotRows.map((plot) => [plot.id, plot]));
+
   const toMaintenanceEntry = (row: (typeof maintenanceRows)[number]): PortalMaintenanceEntry => {
     const { text, meta } = decodeMeta(row.description);
     const photoIds = (meta?.photos ?? []).map((photo) => photo.id).filter(Boolean);
+    const rules = effectiveRepairRules(plotById.get(row.plotId) ?? null, agency);
+    const settlementMode =
+      normalizeRepairSettlementMode(row.settlementMode) ?? rules.repairSettlementMode;
+    const approvalStatus = isLandlordApprovalStatus(row.landlordApprovalStatus)
+      ? row.landlordApprovalStatus
+      : "pending";
+    const vendor = row.vendorId ? vendorById.get(row.vendorId) : undefined;
     return {
       id: row.id,
       title: row.title,
@@ -820,6 +862,21 @@ export async function buildPortalPayload(
       category: meta?.category ?? "",
       photoCount: photoIds.length,
       photoIds,
+      landlordApprovalStatus: approvalStatus,
+      landlordApprovalLabel: landlordApprovalStatusLabel(approvalStatus),
+      settlementMode,
+      settlementLabel: repairSettlementModeLabel(settlementMode),
+      canDecide:
+        role === "landlord" &&
+        permissions.maintenance &&
+        approvalStatus === "pending" &&
+        row.status !== "resolved",
+      vendorName: vendor?.name ?? "",
+      estimatedCostKes:
+        row.estimatedCostKes === null ? null : Number(row.estimatedCostKes),
+      actualCostKes: row.actualCostKes === null ? null : Number(row.actualCostKes),
+      rentCollectionLabel: rentCollectionModeLabel(rules.rentCollectionMode),
+      effectiveSettlementLabel: repairSettlementModeLabel(rules.repairSettlementMode),
     };
   };
 

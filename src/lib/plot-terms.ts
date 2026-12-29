@@ -6,6 +6,11 @@
  * they can never disagree. Pure and client-safe.
  */
 
+import {
+  legacyCollectionMode,
+  normalizeRentCollectionMode,
+} from "./repair-routing";
+
 export type CollectionMode = "direct_to_landlord" | "agency_collected_remit";
 export type CommissionType = "percent" | "flat";
 
@@ -32,6 +37,8 @@ export function collectionModeLabel(mode: string): string {
 
 /** Agency columns holding the defaults. */
 export interface AgencyTermsRow {
+  /** New (migration 0032) workspace default; wins over the legacy column. */
+  defaultRentCollectionMode?: string | null;
   collectionModeDefault?: string | null;
   commissionTypeDefault?: string | null;
   defaultCommissionRate?: number | null;
@@ -45,6 +52,8 @@ export interface AgencyTermsRow {
 
 /** Plot columns; an empty or null value follows the agency default. */
 export interface PlotTermsRow {
+  /** New (migration 0032) property override; wins over the legacy column. */
+  rentCollectionMode?: string | null;
   collectionMode?: string | null;
   commissionType?: string | null;
   commissionRate?: number | null;
@@ -88,9 +97,15 @@ export function agencyTerms(agency: AgencyTermsRow | null | undefined): PlotTerm
   const flat = agency?.commissionTypeDefault === "flat";
   const start = day(agency?.settlementStartDayDefault, 15);
   return {
-    collectionMode: isCollectionMode(agency?.collectionModeDefault)
-      ? agency.collectionModeDefault
-      : "agency_collected_remit",
+    collectionMode:
+      // Migration 0032 column first (backfilled from the legacy one on deploy),
+      // then the legacy default, then the historical fallback.
+      (legacyCollectionMode(
+        normalizeRentCollectionMode(agency?.defaultRentCollectionMode)
+      ) as CollectionMode) ||
+      (isCollectionMode(agency?.collectionModeDefault)
+        ? agency.collectionModeDefault
+        : "agency_collected_remit"),
     commissionType: flat ? "flat" : "percent",
     commissionRate: flat ? 0 : normaliseCommissionRate(agency?.defaultCommissionRate, 0),
     commissionFlat: flat ? cents(Number(agency?.defaultCommissionFlat)) : 0,
@@ -109,7 +124,14 @@ export function resolvePlotTerms(
 ): PlotTerms {
   const terms = agencyTerms(agency);
   if (!plot) return terms;
-  if (isCollectionMode(plot.collectionMode)) terms.collectionMode = plot.collectionMode;
+  // Migration 0032 columns are authoritative; the legacy `collectionMode`
+  // column is mirrored on write and only used when the new one is empty.
+  const routedMode = normalizeRentCollectionMode(plot.rentCollectionMode);
+  if (routedMode) {
+    terms.collectionMode = legacyCollectionMode(routedMode) as CollectionMode;
+  } else if (isCollectionMode(plot.collectionMode)) {
+    terms.collectionMode = plot.collectionMode;
+  }
   if (plot.commissionType === "flat") {
     terms.commissionType = "flat";
     terms.commissionRate = 0;

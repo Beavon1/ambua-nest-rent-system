@@ -6,6 +6,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import crypto from "crypto";
 import {
+  forbiddenResponse,
   isPlotAccessibleByActor,
   requireRoles,
   resolveActorContext,
@@ -21,6 +22,13 @@ import { commissionLabel, resolvePlotTerms } from "@/lib/plot-terms";
 import { PLOT_TERMS_KEYS, plotTermsShape, windowError } from "@/lib/plot-terms-input";
 import { sanitizeMultilineText } from "@/lib/sanitize";
 import { isManagedBy } from "@/lib/property-management";
+import { plotRoutingShape, plotRoutingValues } from "@/lib/plot-routing-input";
+import {
+  normalizeRepairSettlementMode,
+  normalizeRentCollectionMode,
+  repairSettlementModeLabel,
+  rentCollectionModeLabel,
+} from "@/lib/repair-routing";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +63,8 @@ const createPlotSchema = z.object({
   restrictedAgentIds: z.array(z.string().trim()).optional(),
   /** Who manages the property: the agency (AGENT, default) or the owner (LANDLORD). */
   managedBy: z.enum(["AGENT", "LANDLORD"], { error: "Managed by must be Agent or Landlord." }).optional().default("AGENT"),
+  /** Per-property repair routing (migration 0032). */
+  ...plotRoutingShape,
 });
 
 export async function GET(request: NextRequest) {
@@ -163,6 +173,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // A new property starts empty, so there is nothing to compare against: only
+    // an *explicit* money-routing choice needs the CEO's commission permission.
+    const explicitMoneyRouting =
+      Boolean(normalizeRentCollectionMode(parsed.data.rentCollectionMode)) ||
+      Boolean(normalizeRepairSettlementMode(parsed.data.repairSettlementMode)) ||
+      Number(parsed.data.autoApproveRepairLimitKes ?? 0) > 0;
+    if (explicitMoneyRouting && !staffCan(actor, "edit_commission")) {
+      return forbiddenResponse(
+        "Forbidden: only the agency owner (CEO) can set a plot's rent flow, service-provider payment mode or auto-approve limit."
+      );
+    }
+
+    const routing = await plotRoutingValues(parsed.data, actor.agencyId);
+    if (!routing.ok) {
+      return Response.json({ error: routing.error, code: "INVALID_VENDOR" }, { status: 400 });
+    }
+
     const created = await withDatabaseReady(async () => {
       const id = `plot-${crypto.randomUUID().slice(0, 12)}`;
       const now = new Date();
@@ -184,6 +211,7 @@ export async function POST(request: NextRequest) {
           caretakerName: parsed.data.caretakerName,
           caretakerPhone: phoneForStorage(parsed.data.caretakerPhone),
           ...Object.fromEntries(PLOT_TERMS_KEYS.map((key) => [key, parsed.data[key]])),
+          ...routing.values,
           remitUtilities: parsed.data.remitUtilities,
           waterRatePerUnit: parsed.data.waterRatePerUnit,
           serviceFeeAmount: parsed.data.serviceFeeAmount,
@@ -207,7 +235,7 @@ export async function POST(request: NextRequest) {
         action: "plot_created",
         entityType: "plot",
         entityId: row.id,
-        summary: `Created plot "${row.name}" under Landlord ${row.landlordName} (${commissionLabel(resolvePlotTerms(row, agency))} commission${row.caretakerName ? `, Caretaker: ${row.caretakerName}` : ", No Caretaker"}).`,
+        summary: `Created plot "${row.name}" under Landlord ${row.landlordName} (${commissionLabel(resolvePlotTerms(row, agency))} commission${row.caretakerName ? `, Caretaker: ${row.caretakerName}` : ", No Caretaker"}). Rent flow: ${rentCollectionModeLabel(row.rentCollectionMode ?? row.collectionMode)}. Repair settlement: ${repairSettlementModeLabel(row.repairSettlementMode)}.`,
       });
 
       return row;

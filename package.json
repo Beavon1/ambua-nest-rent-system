@@ -34,7 +34,6 @@
     "dotenv": "17.3.1",
     "drizzle-orm": "0.45.2",
     "firebase": "^12.19.0",
-    "firebase-admin": "^13.10.0",
     "lucide-react": "^1.94.0",
     "next": "16.4.6",
     "pdf-lib": "^1.17.1",
@@ -60,5 +59,8 @@
     "tailwindcss": "4.1.17",
     "tsx": "^4.23.16",
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "1.14.7"
   }
 }

@@ -136,6 +136,20 @@ export function PayoutStatements({
   const flag = statement ? FLAG[statement.flag] : FLAG.upcoming;
   const minus = direct ? "" : "-";
   const agency = statement?.agencyName ?? "";
+  // Repair routing (migration 0032): landlord_direct lines are information only,
+  // deduct_from_remittance lines reduce the payout, agency_advance lines are
+  // reimbursed to the agency. `statement.amount` never includes them.
+  const repairs = statement?.repairs;
+  const repairLines = repairs?.lines ?? [];
+  const billedTotal = statement
+    ? direct
+      ? repairs && repairs.hasActivity
+        ? repairs.claimAfterRepairs
+        : statement.amount
+      : repairs && repairs.hasActivity
+        ? repairs.netPayableAfterRepairs
+        : statement.amount
+    : 0;
   const editable = statement?.status !== "approved" && statement?.status !== "paid";
   const shareNumber = readOnly ? "" : toWhatsAppMsisdn(statement?.landlordPhone ?? "");
 
@@ -295,6 +309,31 @@ export function PayoutStatements({
               {statement.otherExpenses > 0 ? (
                 <MoneyRow label="Other approved expenses" value={`${minus}${money(statement.otherExpenses)}`} />
               ) : null}
+              {repairLines.map((line) => (
+                <MoneyRow
+                  key={line.ticketId}
+                  label={`${line.title}${line.unitNumber ? ` · Unit ${line.unitNumber}` : ""}`}
+                  note={[
+                    line.categoryLabel,
+                    line.vendorName,
+                    line.date ? formatShortDate(line.date) : "",
+                    line.effect === "informational"
+                      ? "Landlord paid the fundi directly — information only, nothing deducted"
+                      : line.effect === "deducted"
+                        ? "Paid by the agency — deducted from this remittance"
+                        : "Advanced by the agency — reimbursed beside commission",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  value={
+                    line.effect === "informational" || (direct && line.effect === "deducted")
+                      ? `— (${money(line.amount)})`
+                      : direct
+                        ? `+${money(line.amount)}`
+                        : `-${money(line.amount)}`
+                  }
+                />
+              ))}
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-forest px-4 py-3 text-white">
               <span className="text-sm font-semibold">
@@ -302,8 +341,11 @@ export function PayoutStatements({
                   ? "Agency commission invoice / fee due from landlord"
                   : "Net remittance payable by agency to landlord"}
               </span>
-              <span className="num text-xl font-bold">{money(statement.amount)}</span>
+              <span className="num text-xl font-bold">{money(billedTotal)}</span>
             </div>
+            {repairs && repairs.hasActivity && repairs.note ? (
+              <p className="mt-2 text-xs text-slate-500">{repairs.note}</p>
+            ) : null}
             {statement.payments.map((payment) => (
               <MoneyRow
                 key={payment.reference}

@@ -16,6 +16,17 @@ import { staffCan } from "@/lib/staff";
 import { writeAuditLog } from "@/lib/audit";
 import { agencyTerms, commissionLabel, ordinal, settlementLabel } from "@/lib/plot-terms";
 import { AGENCY_TERMS_KEYS, agencyTermsShape, windowError } from "@/lib/plot-terms-input";
+import {
+  WORKSPACE_ROUTING_KEYS,
+  workspaceRoutingShape,
+} from "@/lib/plot-routing-input";
+import {
+  legacyCollectionMode,
+  normalizeRepairSettlementMode,
+  normalizeRentCollectionMode,
+  repairSettlementModeLabel,
+  rentCollectionModeLabel,
+} from "@/lib/repair-routing";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +35,8 @@ const updateAgencySchema = z.object({
   name: z.string().trim().min(1).max(160).optional(),
   displayName: z.string().trim().max(160).optional(),
   ...agencyTermsShape,
+  /** Workspace repair-routing defaults (migration 0032). */
+  ...workspaceRoutingShape,
   currency: z.string().trim().min(1).max(10).optional(),
   phone: z.string().trim().max(80).optional(),
   secondaryPhone: z.string().trim().max(80).optional(),
@@ -141,9 +154,15 @@ export async function PATCH(request: NextRequest) {
     void _ignored;
 
     const termsChange = AGENCY_TERMS_KEYS.some((key) => restData[key] !== undefined);
+    const routingChange = WORKSPACE_ROUTING_KEYS.some((key) => restData[key] !== undefined);
     if (termsChange && !staffCan(actor, "edit_commission")) {
       return forbiddenResponse(
         "Forbidden: commission, due dates and settlement defaults can only be changed by the agency owner (CEO)."
+      );
+    }
+    if (routingChange && !staffCan(actor, "edit_commission")) {
+      return forbiddenResponse(
+        "Forbidden: rent flow, service-provider payment and the auto-approve limit can only be changed by the agency owner (CEO)."
       );
     }
     const badWindow = windowError(
@@ -157,11 +176,48 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
+    /**
+     * Keep the two rent-flow vocabularies in lockstep.
+     *
+     * `defaultRentCollectionMode` is the new selector; `collectionModeDefault`
+     * is what the remittance/commission engine has always read. Whichever one
+     * arrives, both are written with the same value (`agency_collected` ⇄
+     * `agency_collected_remit`) so maintenance routing and settlement can never
+     * disagree.
+     */
+    const routingPatch: {
+      collectionModeDefault?: string;
+      defaultRentCollectionMode?: string;
+    } = {};
+    if (restData.defaultRentCollectionMode !== undefined) {
+      const mode = normalizeRentCollectionMode(restData.defaultRentCollectionMode);
+      if (mode) {
+        routingPatch.defaultRentCollectionMode = mode;
+        routingPatch.collectionModeDefault = legacyCollectionMode(mode);
+      }
+    } else if (restData.collectionModeDefault !== undefined) {
+      const mode = normalizeRentCollectionMode(restData.collectionModeDefault);
+      if (mode) {
+        routingPatch.defaultRentCollectionMode = mode;
+        routingPatch.collectionModeDefault = legacyCollectionMode(mode);
+      }
+    }
+    if (restData.defaultRepairSettlementMode !== undefined) {
+      const mode = normalizeRepairSettlementMode(restData.defaultRepairSettlementMode);
+      if (!mode) {
+        return Response.json(
+          { error: "Choose a service-provider payment mode.", code: "INVALID_INPUT" },
+          { status: 400 }
+        );
+      }
+      restData.defaultRepairSettlementMode = mode;
+    }
+
     const updated = await withDatabaseReady(async () => {
       // The platform credit is locked on every plan — never plan-gated.
       const [row] = await db
         .update(agencies)
-        .set({ ...restData, showPoweredBy: true, updatedAt: new Date() })
+        .set({ ...restData, ...routingPatch, showPoweredBy: true, updatedAt: new Date() })
         .where(eq(agencies.id, actor.agencyId))
         .returning();
       return row;
@@ -169,6 +225,27 @@ export async function PATCH(request: NextRequest) {
 
     if (!updated) {
       return Response.json({ error: "Agency not found" }, { status: 404 });
+    }
+
+    if (routingChange) {
+      await writeAuditLog({
+        agencyId: actor.agencyId,
+        actor,
+        action: "agency_repair_routing_updated",
+        entityType: "agency",
+        entityId: actor.agencyId,
+        summary: `Workspace repair routing: rent ${rentCollectionModeLabel(
+          updated.defaultRentCollectionMode
+        )}, service provider payment ${repairSettlementModeLabel(
+          updated.defaultRepairSettlementMode
+        )}, auto-approve limit KSh ${Number(updated.autoApproveRepairLimitKes) || 0}.`,
+        after: {
+          defaultRentCollectionMode: updated.defaultRentCollectionMode,
+          collectionModeDefault: updated.collectionModeDefault,
+          defaultRepairSettlementMode: updated.defaultRepairSettlementMode,
+          autoApproveRepairLimitKes: Number(updated.autoApproveRepairLimitKes) || 0,
+        },
+      });
     }
 
     if (termsChange) {

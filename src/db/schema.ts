@@ -129,6 +129,34 @@ export const agencies = pgTable("agencies", {
   collectionModeDefault: text("collection_mode_default")
     .notNull()
     .default("agency_collected_remit"),
+  // ---- Workspace repair-routing defaults (migration 0032) ----------------
+  /**
+   * Workspace rent-collection default for NEW tickets and statements:
+   * `direct_to_landlord` | `agency_collected`. Kept in sync with the legacy
+   * `collectionModeDefault` above, which remains the column the settlement
+   * engine reads (`agency_collected` ⇄ `agency_collected_remit`).
+   */
+  defaultRentCollectionMode: text("default_rent_collection_mode")
+    .notNull()
+    .default("direct_to_landlord"),
+  /**
+   * Who pays the fundi by default: `landlord_direct` |
+   * `deduct_from_remittance` | `agency_advance`. A property may override it.
+   */
+  defaultRepairSettlementMode: text("default_repair_settlement_mode")
+    .notNull()
+    .default("landlord_direct"),
+  /**
+   * KES a repair may cost before an assigned fundi is dispatched without the
+   * landlord's explicit approval. 0 = every repair asks the landlord first.
+   */
+  autoApproveRepairLimitKes: numeric("auto_approve_repair_limit_kes", {
+    precision: 12,
+    scale: 2,
+    mode: "number",
+  })
+    .notNull()
+    .default(0),
   /** STK Push is only offered when the agency has a Lipa Na M-Pesa shortcode. */
   // ---- Commission, rent due day and settlement defaults (see plot-terms.ts) -
   /** `percent` uses `defaultCommissionRate`; `flat` uses `defaultCommissionFlat`. */
@@ -157,6 +185,60 @@ export const agencies = pgTable("agencies", {
     .defaultNow()
     .notNull(),
 }, (table) => [index("idx_agencies_owner_phone_hash").on(table.ownerPhoneHash)]);
+
+/**
+ * Vendors / fundis directory (migration 0032).
+ *
+ * A workspace keeps ONE directory that mixes two kinds of service provider:
+ *
+ *   `landlordId === ''`  — an agency-wide fundi (plumbing, electrical, …),
+ *                          selectable on any property in the workspace.
+ *   `landlordId !== ''`  — a landlord's own preferred fundi. `landlordId`
+ *                          holds the landlord's canonical identity key for this
+ *                          database: the normalised landlord phone (2547…) that
+ *                          `plots.landlord_phone` and the Landlord Portal also
+ *                          use. There is no separate landlords table to point a
+ *                          foreign key at, so the column stays TEXT and every
+ *                          write is canonicalised by the vendors API.
+ *
+ * Vendors are scoped by `workspaceId` (= `agencies.id`), never shared across
+ * workspaces.
+ */
+export const vendors = pgTable(
+  "vendors",
+  {
+    id: text("id").primaryKey(),
+    /** The workspace (agency) that owns this fundi record. */
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "cascade" }),
+    /** '' = agency-wide fundi; canonical landlord phone = landlord's own fundi. */
+    landlordId: text("landlord_id").notNull().default(""),
+    /** Display name of the landlord ('' for agency-wide fundis). */
+    landlordName: text("landlord_name").notNull().default(""),
+    name: text("name").notNull(),
+    /** `plumbing` | `electrical` | `carpentry` | `painting` | `general` */
+    trade: text("trade").notNull().default("general"),
+    phone: text("phone").notNull().default(""),
+    /** Estate / area the fundi covers (free text, matched loosely). */
+    area: text("area").notNull().default(""),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_vendors_workspace_active").on(table.workspaceId, table.isActive),
+    index("idx_vendors_workspace_landlord").on(table.workspaceId, table.landlordId),
+    index("idx_vendors_workspace_trade").on(table.workspaceId, table.trade),
+  ]
+);
+
+/** One row per vendor (used by the tickets console and the APIs). */
+export type VendorRow = typeof vendors.$inferSelect;
 
 export const plots = pgTable(
   "plots",
@@ -236,6 +318,36 @@ export const plots = pgTable(
     // ---- Collection model & receiving rail override ------------------------
     /** `direct_to_landlord` | `agency_collected_remit` ('' = agency default). */
     collectionMode: text("collection_mode").notNull().default(""),
+    // ---- Per-property repair routing (migration 0032) ---------------------
+    /**
+     * Property rent-collection override: `direct_to_landlord` |
+     * `agency_collected` (NULL = workspace default). The plot APIs mirror the
+     * legacy `collectionMode` column above so the settlement engine keeps
+     * using the exact same value it always has.
+     */
+    rentCollectionMode: text("rent_collection_mode"),
+    /**
+     * Property repair-settlement override: `landlord_direct` |
+     * `deduct_from_remittance` | `agency_advance` (NULL = workspace default).
+     */
+    repairSettlementMode: text("repair_settlement_mode"),
+    /** KES auto-approve ceiling for this property (NULL = workspace default). */
+    autoApproveRepairLimitKes: numeric("auto_approve_repair_limit_kes", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    }),
+    /** Preferred fundi for this property (NULL = none configured). */
+    defaultVendorId: text("default_vendor_id").references(() => vendors.id, {
+      onDelete: "set null",
+    }),
+    /**
+     * Dispatch the assigned fundi for in-limit repairs without waiting for the
+     * landlord. FALSE forces every repair through landlord approval.
+     */
+    autoDispatchAssignedVendor: boolean("auto_dispatch_assigned_vendor")
+      .notNull()
+      .default(true),
     /** `paybill` | `till` | `bank` | `cash` ('' = agency default). */
     receivingMode: text("receiving_mode").notNull().default(""),
     /** Per-plot Paybill / Till the tenant actually pays into. */
@@ -1738,6 +1850,40 @@ export const maintenanceRequests = pgTable(
     priority: text("priority").notNull().default("medium"),
     /** open | in_progress | resolved */
     status: text("status").notNull().default("open"),
+    // ---- Three-party vendor dispatch (migration 0032) ----------------------
+    /** Service provider assigned or dispatched to this repair (NULL = none). */
+    vendorId: text("vendor_id").references(() => vendors.id, { onDelete: "set null" }),
+    /** Quoted KES cost (NULL = not estimated yet). */
+    estimatedCostKes: numeric("estimated_cost_kes", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    }),
+    /** Final KES cost charged by the fundi (NULL = not invoiced yet). */
+    actualCostKes: numeric("actual_cost_kes", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    }),
+    /** When the agency admin/agent was alerted about this repair. */
+    agentNotifiedAt: timestamp("agent_notified_at", { withTimezone: true }),
+    /** When the landlord was alerted (portal + WhatsApp queue). */
+    landlordNotifiedAt: timestamp("landlord_notified_at", { withTimezone: true }),
+    /** When the service provider was sent the job. */
+    vendorDispatchedAt: timestamp("vendor_dispatched_at", { withTimezone: true }),
+    /**
+     * `pending` | `approved` | `auto_approved_under_limit` |
+     * `landlord_self_handling`
+     */
+    landlordApprovalStatus: text("landlord_approval_status")
+      .notNull()
+      .default("pending"),
+    /**
+     * Service-provider payment mode snapshotted from the property's effective
+     * setting when the ticket is created. An admin may change it later if the
+     * agreed terms change; it is never recomputed silently.
+     */
+    settlementMode: text("settlement_mode").notNull().default("landlord_direct"),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()

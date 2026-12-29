@@ -129,6 +129,8 @@ import { MpesaPasteCard } from "./MpesaPasteCard";
 import { BankMessagesSection } from "./BankMessagesSection";
 import { WorkspaceSaasModal } from "./WorkspaceSaasModal";
 import { PortalLinksManager } from "./PortalLinksManager";
+import { RepairsAndVendorsSection } from "./RepairsAndVendorsSection";
+import { WorkspaceRepairRoutingCard } from "./WorkspaceRepairRoutingCard";
 import { CaretakerSubmissionsSection } from "./CaretakerSubmissionsSection";
 import { Phase2OpsSection } from "./Phase2OpsSection";
 import { TrialHeaderPill, TrialStatusBanner } from "./TrialStatusBanner";
@@ -173,6 +175,7 @@ type ActiveTab =
   | "backup"
   | "portallinks"
   | "submissions"
+  | "repairs"
   | "phase2"
   | "settings";
 
@@ -816,6 +819,11 @@ export function AmbuaDashboard({
     restrictedAgentIds: string[];
     managedBy?: "AGENT" | "LANDLORD";
     waterBillingMode?: "direct" | "metered";
+    rentCollectionMode?: string;
+    repairSettlementMode?: string;
+    autoApproveRepairLimitKes?: number | null;
+    defaultVendorId?: string | null;
+    autoDispatchAssignedVendor?: boolean;
   }) => {
     const isEdit = Boolean(payload.id);
     const res = await fetch(
@@ -1445,6 +1453,12 @@ export function AmbuaDashboard({
       icon: ClipboardCheck,
     },
     {
+      id: "repairs",
+      label: "Repairs & Fundis",
+      shortLabel: "Repairs",
+      icon: Wrench,
+    },
+    {
       id: "phase2",
       label: "Commissions, Agreements & Health",
       shortLabel: "Phase 2",
@@ -1489,7 +1503,7 @@ export function AmbuaDashboard({
       id: "tenancy",
       label: "Tenancy",
       items: pickNav("plots", "tenants", "agreements", "inspections", "water"),
-      extra: pickNav("notices", "moveouts", "evictions", "submissions", "letters"),
+      extra: pickNav("notices", "moveouts", "evictions", "submissions", "repairs", "letters"),
     },
     {
       id: "documents",
@@ -3265,6 +3279,14 @@ export function AmbuaDashboard({
                   <CaretakerSubmissionsSection onToast={pushToast} />
                 )}
 
+                {/* ---------- TAB 9c: REPAIRS & FUNDI DISPATCH ---------- */}
+                {activeTab === "repairs" && (
+                  <RepairsAndVendorsSection
+                    onToast={pushToast}
+                    canOverrideSettlement={workspace.staffRole === "agency_owner"}
+                  />
+                )}
+
                 {/* ---------- TAB 8f: PHASE 2 — COMMISSIONS, AGREEMENTS, HEALTH ---------- */}
                 {activeTab === "phase2" && (
                   <Phase2OpsSection
@@ -3297,13 +3319,19 @@ export function AmbuaDashboard({
 
                 {/* ---------- TAB 10: SETTINGS, STAMP & SAAS PLAN ---------- */}
                 {activeTab === "settings" && (
-                  <SettingsSection
-                    agency={workspace.agency}
-                    agenciesList={workspace.agenciesList}
-                    onSwitchAgency={(id) => void handleSwitchAgency(id)}
-                    onOpenNewAgencyModal={() => setSaasModalOpen(true)}
-                    onSaveAgency={handleSaveAgencySettings}
-                  />
+                  <>
+                    <WorkspaceRepairRoutingCard
+                      canEdit={workspace.staffRole === "agency_owner"}
+                      onSaved={() => void fetchWorkspace(billingPeriod)}
+                    />
+                    <SettingsSection
+                      agency={workspace.agency}
+                      agenciesList={workspace.agenciesList}
+                      onSwitchAgency={(id) => void handleSwitchAgency(id)}
+                      onOpenNewAgencyModal={() => setSaasModalOpen(true)}
+                      onSaveAgency={handleSaveAgencySettings}
+                    />
+                  </>
                 )}
               </>
             )}
@@ -3500,6 +3528,11 @@ export function AmbuaDashboard({
           phone: c.caretakerPhone,
         }))}
         agencyDefaults={workspace.agency.terms}
+        workspaceRouting={{
+          rentCollectionMode: workspace.agency.terms.collectionMode,
+          repairSettlementMode: workspace.agency.defaultRepairSettlementMode ?? "landlord_direct",
+          autoApproveRepairLimitKes: workspace.agency.autoApproveRepairLimitKes ?? 0,
+        }}
         canEditTerms={workspace.staffRole === "agency_owner"}
         fieldAgents={workspace.staffUsers.filter(
           (member) => member.role === "field_agent" && member.status === "active"

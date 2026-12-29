@@ -3,7 +3,7 @@ import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { withDatabaseReady } from "@/db/bootstrap";
 import { db } from "@/db";
-import { maintenanceRequests, systemNotifications, tenants } from "@/db/schema";
+import { maintenanceRequests, tenants } from "@/db/schema";
 import { resolvePortalLinkWithRateLimit } from "@/lib/portal-link-server";
 import { writeAuditLog } from "@/lib/audit";
 import {
@@ -15,7 +15,8 @@ import {
   type SubmissionMeta,
 } from "@/lib/submission-meta";
 import { sanitizeMultilineText, sanitizePlainLine } from "@/lib/sanitize";
-import { dispatchWhatsAppDetached } from "@/lib/whatsapp-dispatch";
+import { routeNewRepairTicket } from "@/lib/vendor-dispatch";
+import { repairSettlementModeLabel, rentCollectionModeLabel } from "@/lib/repair-routing";
 
 export const dynamic = "force-dynamic";
 
@@ -117,6 +118,7 @@ export async function POST(
       link.recipientName ||
       (role === "landlord" ? "Landlord" : role === "tenant" ? "Tenant" : "Caretaker");
     let effectivePlotId = plotId;
+    let tenantPhone = "";
 
     if (role === "tenant") {
       const [tenant] = await db
@@ -125,6 +127,7 @@ export async function POST(
           plotId: tenants.plotId,
           unitNumber: tenants.unitNumber,
           fullName: tenants.fullName,
+          phone: tenants.phone,
         })
         .from(tenants)
         .where(and(eq(tenants.id, boundTenantId), eq(tenants.agencyId, link.agencyId)))
@@ -139,9 +142,10 @@ export async function POST(
       unitNumber = tenant.unitNumber;
       effectivePlotId = tenant.plotId;
       reporterName = tenant.fullName || reporterName;
+      tenantPhone = tenant.phone || "";
     } else if (parsed.data.tenantId) {
       const [tenant] = await db
-        .select({ id: tenants.id, plotId: tenants.plotId, unitNumber: tenants.unitNumber })
+        .select({ id: tenants.id, plotId: tenants.plotId, unitNumber: tenants.unitNumber, phone: tenants.phone })
         .from(tenants)
         .where(and(eq(tenants.id, parsed.data.tenantId), eq(tenants.agencyId, link.agencyId)))
         .limit(1);
@@ -160,6 +164,7 @@ export async function POST(
       tenantId = tenant.id;
       unitNumber = tenant.unitNumber;
       effectivePlotId = tenant.plotId;
+      tenantPhone = tenant.phone || "";
     }
 
     const photoCheck = earlyPhotoCheck;
@@ -213,38 +218,27 @@ export async function POST(
       })
       .returning();
 
-    const photoCount = photoCheck.photos.length;
-    const photoNote =
-      photoCount > 0
-        ? ` (${photoCount} photo${photoCount === 1 ? "" : "s"} attached)`
-        : "";
-    await db.insert(systemNotifications).values({
-      id: `ntf-${crypto.randomUUID().slice(0, 12)}`,
+    // Three-party routing + fan-out (migration 0032): the agency admin/agent is
+    // always alerted (in-app + FCM + WhatsApp queue), the landlord is always
+    // alerted with the mode that applies to them, and an assigned fundi is
+    // dispatched only when the property's rules allow it. This replaces the
+    // single agency notification that used to live here.
+    const routing = await routeNewRepairTicket({
       agencyId: link.agencyId,
-      recipientRole: "admin",
-      category: "maintenance",
-      title: "Maintenance request raised",
-      message: `${reporterName} raised "${ticket.title}"${unitNumber ? ` for Unit ${unitNumber}` : ""} [${repairCategoryLabel(category)}]${photoNote}.`,
-      relatedId: ticket.id,
-      isRead: false,
-      createdAt: now,
+      plotId: effectivePlotId,
+      reportedByName: reporterName,
+      ticket: {
+        id: ticket.id,
+        title: ticket.title,
+        description: cleanDescription,
+        category,
+        trade: "general",
+        unitNumber,
+        tenantPhone,
+        photos: photoCheck.photos,
+      },
+      baseUrl: new URL(request.url).origin,
     });
-
-    const agencyPhone = (resolved.value.agency.phone || "").trim();
-    if (agencyPhone) {
-      dispatchWhatsAppDetached({
-        agencyId: link.agencyId,
-        to: agencyPhone,
-        body:
-          `*Maintenance request*${photoNote ? ` — ${photoCount} photo${photoCount === 1 ? "" : "s"} attached` : ""}\n` +
-          `${ticket.title}\n` +
-          `${reporterName}${unitNumber ? ` · Unit ${unitNumber}` : ""} · ${repairCategoryLabel(category)} · ${ticket.priority} priority` +
-          `${cleanDescription ? `\n${cleanDescription.slice(0, 300)}` : ""}`,
-        idempotencyKey: `maintenance:${ticket.id}`,
-        relatedType: "notice",
-        urgent: ticket.priority === "high",
-      });
-    }
 
     await writeAuditLog({
       agencyId: link.agencyId,
@@ -288,6 +282,16 @@ export async function POST(
           workflow: meta.workflow,
           createdAt: ticket.createdAt.toISOString(),
           resolvedAt: "",
+          // Snapshot of the routing decision so the portal can confirm it.
+          rentCollectionMode: routing.rentCollectionMode,
+          rentCollectionLabel: rentCollectionModeLabel(routing.rentCollectionMode),
+          settlementMode: routing.settlementMode,
+          settlementLabel: repairSettlementModeLabel(routing.settlementMode),
+          autoApproveLimitKes: routing.autoApproveLimitKes,
+          landlordApprovalStatus: routing.landlordApprovalStatus,
+          vendor: routing.vendor,
+          dispatched: routing.dispatched,
+          routingReason: routing.reason,
         },
       },
       { status: 201, headers: { "Cache-Control": "no-store" } }

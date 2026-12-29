@@ -71,6 +71,13 @@ export interface Agency {
   stkEnabled?: boolean;
   /** Agency-wide default collection mode used when a plot sets none. */
   collectionModeDefault?: string;
+  // ---- Workspace repair-routing defaults (migration 0032) ---------------
+  /** `direct_to_landlord` | `agency_collected`. */
+  defaultRentCollectionMode?: string;
+  /** `landlord_direct` | `deduct_from_remittance` | `agency_advance`. */
+  defaultRepairSettlementMode?: string;
+  /** KES auto-approve ceiling for repairs; 0 = always ask the landlord. */
+  autoApproveRepairLimitKes?: number;
   receiptThankYouNote: string;
   logoUrl: string;
   logoScale: number;
@@ -161,6 +168,19 @@ export interface PendingApprovalItem {
   makerCheckerLine: string;
 }
 
+/** Effective repair routing resolved for one property (migration 0032). */
+export interface PlotRepairRouting {
+  rentCollectionMode: "direct_to_landlord" | "agency_collected";
+  rentCollectionLabel: string;
+  repairSettlementMode: "landlord_direct" | "deduct_from_remittance" | "agency_advance";
+  repairSettlementLabel: string;
+  /** KES; 0 = every repair asks the landlord first. */
+  autoApproveRepairLimitKes: number;
+  /** '' = no default fundi on the property. */
+  defaultVendorId: string;
+  autoDispatchAssignedVendor: boolean;
+}
+
 export interface PlotSummary {
   id: string;
   agencyId: string;
@@ -174,7 +194,11 @@ export interface PlotSummary {
   /** Effective settings: the plot's own where set, otherwise the agency's. */
   terms: PlotTerms;
   /** The plot's own settings; "" or null follows the agency. */
-  overrides: Required<PlotTermsRow>;
+  /**
+   * Legacy per-plot term overrides. `rentCollectionMode` is excluded: routing
+   * lives in their own columns and its own `repairRouting` block below.
+   */
+  overrides: Required<Omit<PlotTermsRow, "rentCollectionMode">>;
   landlordPaybill: string;
   landlordTill: string;
   landlordBankName: string;
@@ -195,6 +219,12 @@ export interface PlotSummary {
   restrictedAgentIds: string;
   /** Who manages the property: `AGENT` (default) or `LANDLORD` (migration 0025). */
   managedBy?: "AGENT" | "LANDLORD";
+  /** Effective repair routing (property override → workspace default). */
+  repairRouting?: PlotRepairRouting;
+  /** Raw property overrides; '' / null means "follow the workspace". */
+  rentCollectionModeOverride?: string;
+  repairSettlementModeOverride?: string;
+  autoApproveRepairLimitOverride?: number | null;
   /** Water Paybill business number configured for this property. */
   waterPaybillBusinessNo: string;
   /** Default water account for the property (tenants may override). */

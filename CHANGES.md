@@ -202,3 +202,47 @@ bundled `houses/index.html` byte-for-byte.
 **Preserved:** readable filter chips (All, Bedsitter, 1–5 Bedroom, Own Compound, Commercial Shop),
 single rooms excluded, desk line 0722 712 935 intact, Till 9597373 still redacted from public
 listings/alerts via `publicText()`.
+
+---
+
+## 2026-12-29 — Multi-agency three-party repair routing & vendor dispatch (migration 0032)
+
+**Feature:** every agency (workspace) can now mix two independent money flows — *rent
+collection flow* (`direct_to_landlord` | `agency_collected`) and *service provider
+payment* (`landlord_direct` | `deduct_from_remittance` | `agency_advance`) — with
+workspace defaults and nullable per-property overrides that can be changed at any
+time. Repair tickets now fan out to the agency desk **and** the landlord, and
+dispatch an assigned fundi automatically under the property's limit.
+
+- **Schema (additive, idempotent, savepoint-guarded):** `agencies` gains
+  `default_rent_collection_mode`, `default_repair_settlement_mode`,
+  `auto_approve_repair_limit_kes`; `plots` gains `rent_collection_mode`,
+  `repair_settlement_mode`, `auto_approve_repair_limit_kes`, `default_vendor_id`,
+  `auto_dispatch_assigned_vendor`; new `vendors` table; `maintenance_requests`
+  gains `vendor_id`, `estimated_cost_kes`, `actual_cost_kes`, `agent_notified_at`,
+  `landlord_notified_at`, `vendor_dispatched_at`, `landlord_approval_status`,
+  `settlement_mode`.
+- **Routing:** `effectiveRepairRules()` resolves override ?? default; fundi lookup
+  prefers the landlord's own fundi, then the property's `default_vendor_id`, then
+  an agency fundi by trade. Auto-dispatch only when a fundi exists, auto-dispatch
+  is on and the estimate is within the effective limit.
+- **Landlord actions:** "Approve Agency Fundi" / "I Will Send My Own Fundi" in the
+  landlord portal, mirrored into the existing `pending_landlord_approval`
+  submission envelope so both screens agree.
+- **Statements:** `landlord_direct` repairs are information only (no deduction, no
+  commission change); `deduct_from_remittance` reduces the net payout;
+  `agency_advance` is reimbursable beside commission. Totals come from
+  `netPayableAfterRepairs` / `claimAfterRepairs`.
+- **UI:** Settings → Repair routing card, Plot modal routing fields, new **Repairs
+  & Fundis** tab (ticket console + fundi directory).
+- **Untouched:** M-Pesa Till 9597373, 5%–6% commission, viewing/commitment fee and
+  receipt logic. Single rooms still excluded; brand + desk line 0722712935 intact.
+
+**Docs:** `docs/vendor-dispatch.md`, `drizzle/0032_vendor_dispatch.sql`.
+
+**Verification:**
+```
+✅ npx tsc --noEmit
+✅ npm run lint (0 errors)
+✅ npm run check:ddl
+```

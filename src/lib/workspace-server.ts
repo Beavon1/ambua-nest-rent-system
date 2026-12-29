@@ -33,6 +33,11 @@ import {
   resolvePlotTerms,
   tenantRentDueDate,
 } from "./plot-terms";
+import {
+  effectiveRepairRules,
+  repairSettlementModeLabel,
+  rentCollectionModeLabel,
+} from "./repair-routing";
 import { payToLabel } from "./pay-to";
 import { eatDateISO } from "./time-eat";
 import { agencyUsers, mpesaIngestionEvents, pendingApprovals, portalAccessLinks } from "@/db/schema";
@@ -715,6 +720,25 @@ export async function getWorkspacePayload(
         managedBy: plot.managedBy === "LANDLORD" ? "LANDLORD" : "AGENT",
         waterPaybillBusinessNo: plot.waterPaybillBusinessNo || "",
         waterPaybillAccountNo: plot.waterPaybillAccountNo || "",
+        // Effective repair routing (property override → workspace default).
+        repairRouting: (() => {
+          const rules = effectiveRepairRules(plot, resolvedAgency);
+          return {
+            rentCollectionMode: rules.rentCollectionMode,
+            rentCollectionLabel: rentCollectionModeLabel(rules.rentCollectionMode),
+            repairSettlementMode: rules.repairSettlementMode,
+            repairSettlementLabel: repairSettlementModeLabel(rules.repairSettlementMode),
+            autoApproveRepairLimitKes: rules.autoApproveRepairLimitKes,
+            defaultVendorId: rules.defaultVendorId,
+            autoDispatchAssignedVendor: rules.autoDispatchAssignedVendor,
+          };
+        })(),
+        rentCollectionModeOverride: plot.rentCollectionMode || "",
+        repairSettlementModeOverride: plot.repairSettlementMode || "",
+        autoApproveRepairLimitOverride:
+          plot.autoApproveRepairLimitKes === null
+            ? null
+            : Number(plot.autoApproveRepairLimitKes),
         activeTenants: activeTenantsList.length,
         totalTenants: plotTenants.length,
         expectedRent,
@@ -1795,6 +1819,12 @@ export async function getWorkspacePayload(
         paymentModes: agencyRails.paymentModes,
         stkEnabled: agencyRails.stkEnabled,
         collectionModeDefault: agencyRails.collectionModeDefault,
+        // Workspace repair-routing defaults (migration 0032).
+        defaultRentCollectionMode:
+          resolvedAgency.defaultRentCollectionMode || "direct_to_landlord",
+        defaultRepairSettlementMode:
+          resolvedAgency.defaultRepairSettlementMode || "landlord_direct",
+        autoApproveRepairLimitKes: Number(resolvedAgency.autoApproveRepairLimitKes) || 0,
         receiptThankYouNote:
           resolvedAgency.receiptThankYouNote ||
           "Thank you for your timely rent payment!",

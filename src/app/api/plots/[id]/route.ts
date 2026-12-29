@@ -19,6 +19,8 @@ import { commissionLabel, resolvePlotTerms } from "@/lib/plot-terms";
 import { PLOT_TERMS_KEYS, plotTermsShape, windowError } from "@/lib/plot-terms-input";
 import { sanitizeMultilineText } from "@/lib/sanitize";
 import { normalizePaybillValue } from "@/lib/water-billing";
+import { plotRoutingShape, plotRoutingValues } from "@/lib/plot-routing-input";
+import { normalizeRentCollectionMode } from "@/lib/repair-routing";
 
 export const dynamic = "force-dynamic";
 
@@ -56,6 +58,8 @@ const updatePlotSchema = z.object({
   restrictedAgentIds: z.array(z.string().trim().max(120)).max(200).optional(),
   /** Who manages the property: the agency (AGENT) or the owner (LANDLORD). Omitted = unchanged. */
   managedBy: z.enum(["AGENT", "LANDLORD"], { error: "Managed by must be Agent or Landlord." }).optional(),
+  /** Per-property repair routing (migration 0032). */
+  ...plotRoutingShape,
 });
 
 export async function PATCH(
@@ -101,7 +105,50 @@ export async function PATCH(
 
       // `restrictedAgentIds` is stored as JSON text, so it is split off the
       // patch and serialised explicitly below.
-      const { restrictedAgentIds, ...plotPatch } = parsed.data;
+      const {
+        restrictedAgentIds,
+        rentCollectionMode: _routingRentMode,
+        repairSettlementMode: _routingSettlementMode,
+        autoApproveRepairLimitKes: _routingLimit,
+        defaultVendorId: _routingVendor,
+        autoDispatchAssignedVendor: _routingAutoDispatch,
+        ...plotPatch
+      } = parsed.data;
+      // Repair-routing keys are normalised by `plotRoutingValues` (vendor
+      // ownership, legacy collection_mode mirror), never written raw.
+      void _routingRentMode;
+      void _routingSettlementMode;
+      void _routingLimit;
+      void _routingVendor;
+      void _routingAutoDispatch;
+
+      const routing = await plotRoutingValues(parsed.data, existing.agencyId);
+      if (!routing.ok) {
+        return { status: 400 as const, error: routing.error };
+      }
+      // The money-bearing routing settings follow the commission permission:
+      // only the CEO changes who pays the fundi. The default fundi and the
+      // auto-dispatch toggle are day-to-day settings. Comparisons are made
+      // against the stored row so a non-owner re-saving the form (which always
+      // echoes the current values) is never blocked.
+      const sameNumber = (a: unknown, b: unknown) => Number(a ?? 0) === Number(b ?? 0);
+      const sameMode = (a: unknown, b: unknown) => (a ?? "") === (b ?? "");
+      const moneyRoutingTouched =
+        (routing.values.rentCollectionMode !== undefined &&
+          !sameMode(routing.values.rentCollectionMode, existing.rentCollectionMode)) ||
+        (routing.values.collectionMode !== undefined &&
+          !sameMode(routing.values.collectionMode, existing.collectionMode)) ||
+        (routing.values.repairSettlementMode !== undefined &&
+          !sameMode(routing.values.repairSettlementMode, existing.repairSettlementMode)) ||
+        (routing.values.autoApproveRepairLimitKes !== undefined &&
+          !sameNumber(routing.values.autoApproveRepairLimitKes, existing.autoApproveRepairLimitKes));
+      if (moneyRoutingTouched && !staffCan(actor, "edit_commission")) {
+        return {
+          response: forbiddenResponse(
+            "Forbidden: only the agency owner (CEO) can change a plot's rent flow, service-provider payment mode or auto-approve limit."
+          ),
+        };
+      }
 
       // Only the CEO may restrict a plot to specific field agents.
       if (restrictedAgentIds !== undefined) {
@@ -160,6 +207,7 @@ export async function PATCH(
         .update(plots)
         .set({
           ...plotPatch,
+          ...routing.values,
           ...(restrictedAgentIds !== undefined
             ? { restrictedAgentIds: serializeRestrictedAgentIds(restrictedAgentIds) }
             : {}),

@@ -5,6 +5,7 @@ import {
   AlertCircle,
   Building2,
   CalendarClock,
+  Check,
   CheckCircle2,
   Droplets,
   FileText,
@@ -104,6 +105,16 @@ interface MaintenanceEntry {
   category?: string;
   photoCount?: number;
   photoIds?: string[];
+  landlordApprovalStatus?: string;
+  landlordApprovalLabel?: string;
+  settlementMode?: string;
+  settlementLabel?: string;
+  canDecide?: boolean;
+  vendorName?: string;
+  estimatedCostKes?: number | null;
+  actualCostKes?: number | null;
+  rentCollectionLabel?: string;
+  effectiveSettlementLabel?: string;
 }
 
 interface VacateNoticeEntry {
@@ -333,6 +344,37 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
       setError(err instanceof Error ? err.message : "Could not raise the ticket.");
     } finally {
       setSavingTicket(false);
+    }
+  };
+
+  const [decidingTicket, setDecidingTicket] = useState<string | null>(null);
+  const decideRepair = async (
+    ticketId: string,
+    decision: "approve_agency_fundi" | "landlord_self_handling"
+  ) => {
+    setError(null);
+    setDecidingTicket(`${ticketId}:${decision}`);
+    try {
+      const res = await fetch(
+        `/api/portal/${encodeURIComponent(token)}/maintenance/${encodeURIComponent(ticketId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision }),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Could not record your decision.");
+      flash(
+        decision === "approve_agency_fundi"
+          ? "Agency fundi approved. The provider has been told."
+          : "Noted — you will send your own fundi. Nothing will be deducted."
+      );
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not record your decision.");
+    } finally {
+      setDecidingTicket(null);
     }
   };
 
@@ -844,6 +886,52 @@ export function PortalTokenWorkspace({ token, initial }: PortalTokenWorkspacePro
                     ticketId={ticket.id}
                     photoIds={ticket.photoIds ?? []}
                   />
+                  {isLandlord && ticket.settlementLabel ? (
+                    <p className="mt-0.5 text-[9.5px] font-semibold text-slate-500">
+                      {ticket.settlementLabel}
+                      {ticket.vendorName ? ` · ${ticket.vendorName}` : ""}
+                      {ticket.estimatedCostKes
+                        ? ` · quote KSh ${ticket.estimatedCostKes.toLocaleString()}`
+                        : ""}
+                      {ticket.landlordApprovalStatus !== "pending"
+                        ? ` · ${ticket.landlordApprovalLabel ?? ticket.landlordApprovalStatus}`
+                        : ""}
+                    </p>
+                  ) : null}
+                  {isLandlord && ticket.canDecide ? (
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={decidingTicket !== null}
+                        onClick={() => void decideRepair(ticket.id, "approve_agency_fundi")}
+                        className="inline-flex items-center gap-1 rounded-lg bg-forest px-2 py-1 text-[10px] font-bold text-white disabled:opacity-60"
+                      >
+                        {decidingTicket === `${ticket.id}:approve_agency_fundi` ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Check className="h-3 w-3" />
+                        )}
+                        Approve Agency Fundi
+                      </button>
+                      {ticket.settlementMode === "landlord_direct" ? (
+                        <button
+                          type="button"
+                          disabled={decidingTicket !== null}
+                          onClick={() =>
+                            void decideRepair(ticket.id, "landlord_self_handling")
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 disabled:opacity-60"
+                        >
+                          {decidingTicket === `${ticket.id}:landlord_self_handling` ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Wrench className="h-3 w-3" />
+                          )}
+                          I Will Send My Own Fundi
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <p className="text-[9.5px] text-slate-400">
                     Raised {formatShortDate(ticket.createdAt)} by{" "}
                     {ticket.reportedByName || "portal user"}

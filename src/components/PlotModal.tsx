@@ -6,6 +6,13 @@ import type { AgencyStaffItem, PlotSummary } from "@/lib/types";
 import type { PlotTerms } from "@/lib/plot-terms";
 import { parseRestrictedAgentIds } from "@/lib/staff";
 import { TermsFields, plotTermsForm, plotTermsPatch } from "./TermsFields";
+import {
+  RepairRoutingFields,
+  plotRepairRoutingPatch,
+  type RepairRoutingState,
+  type WorkspaceRoutingDefaults,
+} from "./RepairRoutingFields";
+import { normalizeRentCollectionMode } from "@/lib/repair-routing";
 import { Field, field } from "./ui-kit";
 
 interface PlotModalProps {
@@ -19,6 +26,8 @@ interface PlotModalProps {
   /** Only the CEO may change the per-plot agent restriction. */
   canRestrictAgents?: boolean;
   agencyDefaults: PlotTerms;
+  /** Workspace repair-routing defaults shown as the "follow workspace" options. */
+  workspaceRouting?: WorkspaceRoutingDefaults;
   /** Only the CEO may change the settings of an existing plot. */
   canEditTerms: boolean;
   onSave: (payload: {
@@ -46,6 +55,12 @@ interface PlotModalProps {
     announcements: string;
     restrictedAgentIds: string[];
     managedBy: "AGENT" | "LANDLORD";
+    /** Per-property repair routing (migration 0032). */
+    rentCollectionMode: string;
+    repairSettlementMode: string;
+    autoApproveRepairLimitKes: number | null;
+    defaultVendorId: string | null;
+    autoDispatchAssignedVendor: boolean;
   }) => Promise<void>;
 }
 
@@ -67,6 +82,7 @@ function PlotModalInner({
   fieldAgents = [],
   canRestrictAgents = false,
   agencyDefaults,
+  workspaceRouting,
   canEditTerms,
   onSave,
 }: PlotModalProps) {
@@ -89,6 +105,40 @@ function PlotModalInner({
     plotTermsForm(editingPlot?.terms ?? agencyDefaults, editingPlot?.overrides)
   );
   const termsLocked = Boolean(editingPlot) && !canEditTerms;
+  /**
+   * Repair routing state. When the property has no override the selector shows
+   * "" (follow workspace) and the effective label comes from `agencyRouting`.
+   */
+  const [routing, setRouting] = useState<RepairRoutingState>({
+    rentCollectionMode:
+      editingPlot?.rentCollectionModeOverride ||
+      (editingPlot?.overrides?.collectionMode ?? ""),
+    repairSettlementMode: editingPlot?.repairSettlementModeOverride ?? "",
+    autoApproveRepairLimitKes:
+      editingPlot?.autoApproveRepairLimitOverride === null ||
+      editingPlot?.autoApproveRepairLimitOverride === undefined
+        ? ""
+        : String(editingPlot.autoApproveRepairLimitOverride),
+    defaultVendorId: editingPlot?.repairRouting?.defaultVendorId ?? "",
+    autoDispatchAssignedVendor:
+      editingPlot?.repairRouting?.autoDispatchAssignedVendor !== false,
+  });
+  /** Keeps the legacy collection-mode selector in step with the new flow picker. */
+  const updateRouting = (patch: Partial<RepairRoutingState>) => {
+    setRouting((current) => ({ ...current, ...patch }));
+    if (patch.rentCollectionMode !== undefined) {
+      const mode = normalizeRentCollectionMode(patch.rentCollectionMode);
+      setTerms((current) => ({
+        ...current,
+        collectionMode:
+          mode === "agency_collected"
+            ? "agency_collected_remit"
+            : mode === "direct_to_landlord"
+              ? "direct_to_landlord"
+              : "",
+      }));
+    }
+  };
   const direct = (terms.collectionMode || agencyDefaults.collectionMode) === "direct_to_landlord";
   const [account, setAccount] = useState({
     landlordTill: editingPlot?.landlordTill ?? "",
@@ -150,6 +200,7 @@ function PlotModalInner({
         announcements: announcements.trim(),
         restrictedAgentIds,
         managedBy,
+        ...plotRepairRoutingPatch(routing),
       });
       onClose();
     } catch (err) {
@@ -360,6 +411,22 @@ function PlotModalInner({
               <p className="text-xs text-slate-600">Only the agency owner can change these.</p>
             ) : null}
           </fieldset>
+
+          <RepairRoutingFields
+            value={routing}
+            onChange={updateRouting}
+            workspaceDefaults={
+              workspaceRouting ?? {
+                rentCollectionMode:
+                  normalizeRentCollectionMode(agencyDefaults.collectionMode) ?? "direct_to_landlord",
+                repairSettlementMode: "landlord_direct",
+                autoApproveRepairLimitKes: 0,
+              }
+            }
+            disabled={termsLocked}
+            showVendorPicker
+            legend="Repair routing for this property"
+          />
 
           <div className="grid grid-cols-2 gap-4">
             <div>

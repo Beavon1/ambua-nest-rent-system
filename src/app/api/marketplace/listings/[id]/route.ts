@@ -20,6 +20,7 @@ import { deriveMediaKind } from "@/lib/marketplace/video-first";
 import { normalizeUnitCategory } from "@/lib/marketplace/unit-categories";
 import { shouldQueueHouseAlerts } from "@/lib/marketplace/house-alerts";
 import { queueHouseAlertMatchesSafely } from "@/lib/marketplace/house-alert-queue";
+import { notifyListingGoLiveFromRow } from "@/lib/notifications/dispatch";
 
 export const dynamic = "force-dynamic";
 
@@ -300,7 +301,10 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
         Object.assign(updated, held);
       }
     }
-    if (shouldQueueHouseAlerts({ ...listing, agentVerificationStatus: listingAgent.verificationStatus }, { ...updated, agentVerificationStatus: listingAgent.verificationStatus })) await queueHouseAlertMatchesSafely(id);
+    if (shouldQueueHouseAlerts({ ...listing, agentVerificationStatus: listingAgent.verificationStatus }, { ...updated, agentVerificationStatus: listingAgent.verificationStatus })) {
+      await queueHouseAlertMatchesSafely(id);
+      notifyListingGoLiveFromRow(updated);
+    }
     await syncApprovedListingsCount(listing.agentId);
 
     await writeAuditLog({

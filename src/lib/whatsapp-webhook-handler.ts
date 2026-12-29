@@ -45,6 +45,8 @@ import {
   readOptOutState,
   recordOptOutState,
 } from "./whatsapp-automation";
+import { isPromoStopKeyword } from "@/lib/notifications/preferences";
+import { applyWhatsAppPromoOptOut } from "@/lib/notifications/dispatch";
 
 export const dynamic = "force-dynamic";
 
@@ -312,6 +314,50 @@ export async function handleWhatsAppWebhook(
               cloudReplied: false,
               duplicate: true,
             });
+            continue;
+          }
+
+          // ---- Promotional opt-out (STOP / UNSUBSCRIBE) -------------------
+          // Independent of the agency's automation keywords: a broadcast
+          // subscriber who replies STOP is suppressed immediately — the
+          // whatsapp_subscribers row flips promo_opt_in off and stamps
+          // opted_out_at, and the platform-wide opt-out ledger records the
+          // request so every channel honours it. Transactional confirmation
+          // only; never any payment or viewing-fee copy.
+          if (isPromoStopKeyword(bodyText)) {
+            const promoOptOut = await withDatabaseReady(() =>
+              applyWhatsAppPromoOptOut(from)
+            ).catch(() => null);
+            await withDatabaseReady(() =>
+              recordOptOutState({
+                agencyId,
+                phone: from,
+                state: "opt_out",
+                reason: `Promotional STOP: ${bodyText.slice(0, 40)}`,
+                source: "webhook",
+              })
+            ).catch(() => undefined);
+            const confirmation = promoOptOut?.optedOut
+              ? "You have been unsubscribed from Ambua Nest Realty promotional broadcasts. You will no longer receive marketing alerts. Listing alerts you explicitly booked (e.g. viewing confirmations) continue. For any help, call the desk on 0722712935."
+              : "STOP received. You are not on any promotional broadcast list, and you will not be added. For any help, call the desk on 0722712935.";
+            await sendWhatsAppText({
+              agencyId,
+              to: from,
+              body: confirmation,
+              relatedType: "chat",
+              relatedId: logged.id,
+              // The opt-out confirmation itself is transactional.
+              allowOptOutReply: true,
+            }).catch(() => undefined);
+            processed.push({
+              from,
+              agencyId,
+              role: "recipient",
+              intent: "promo_opt_out",
+              automation: "promo_stop",
+              cloudReplied: true,
+            });
+            await withDatabaseReady(() => touchConnectionEvent(route.connectionId));
             continue;
           }
 

@@ -4243,6 +4243,65 @@ export const agentPushSubscriptions = pgTable(
   (table) => [index("idx_agent_push_subscriptions_agent").on(table.agentId, table.disabledAt)]
 );
 
+/**
+ * FCM device tokens for the multi-channel push layer (migration 0031).
+ *
+ * One row per device token (web PWA or Android APK/WebView). The token is
+ * unique: re-registering the same token rebinds it to the latest user/role.
+ * `preferredAreas` holds canonical Eldoret area labels (or the "all"
+ * sentinel); `promoOptIn` gates promotional broadcasts. Single rooms are
+ * never stored — validation rejects them before they reach this table.
+ */
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().default(""),
+    role: text("role").notNull().default("tenant"),
+    fcmToken: text("fcm_token").notNull(),
+    platform: text("platform").notNull().default("web"),
+    preferredAreas: text("preferred_areas").array().notNull().default(sql`'{}'::text[]`),
+    promoOptIn: boolean("promo_opt_in").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_push_subscriptions_fcm_token").on(table.fcmToken),
+    index("idx_push_subscriptions_role_opt_in").on(table.role, table.promoOptIn),
+    index("idx_push_subscriptions_user").on(table.userId),
+  ]
+);
+
+/**
+ * Opted-in WhatsApp broadcast recipients (migration 0031).
+ *
+ * One row per canonical phone number (254…). A STOP / UNSUBSCRIBE reply sets
+ * `promoOptIn = FALSE` and stamps `optedOutAt`; broadcasts only ever target
+ * rows with `promoOptIn = TRUE` and `optedOutAt IS NULL`. `unitTypes` holds
+ * canonical unit categories (BEDSITTER, 1BR, 2BR, …) — single rooms are
+ * rejected in validation and never stored.
+ */
+export const whatsappSubscribers = pgTable(
+  "whatsapp_subscribers",
+  {
+    id: text("id").primaryKey(),
+    phone: text("phone").notNull(),
+    name: text("name").notNull().default(""),
+    role: text("role").notNull().default("tenant"),
+    preferredAreas: text("preferred_areas").array().notNull().default(sql`'{}'::text[]`),
+    unitTypes: text("unit_types").array().notNull().default(sql`'{}'::text[]`),
+    promoOptIn: boolean("promo_opt_in").notNull().default(false),
+    optedOutAt: timestamp("opted_out_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_whatsapp_subscribers_phone").on(table.phone),
+    index("idx_whatsapp_subscribers_role_opt_in").on(table.role, table.promoOptIn),
+    index("idx_whatsapp_subscribers_opted_out").on(table.optedOutAt),
+  ]
+);
+
 export type MarketplaceAgentRow = typeof marketplaceAgents.$inferSelect;
 export type RegistrationVerificationRow = typeof registrationVerifications.$inferSelect;
 export type PropertyListingRow = typeof propertyListings.$inferSelect;
@@ -4267,3 +4326,5 @@ export type HouseRequestPitchRow = typeof houseRequestPitches.$inferSelect;
 export type MoveInServiceRow = typeof moveInServices.$inferSelect;
 export type ViewingBookingRow = typeof viewingBookings.$inferSelect;
 export type AgentPushSubscriptionRow = typeof agentPushSubscriptions.$inferSelect;
+export type PushSubscriptionRow = typeof pushSubscriptions.$inferSelect;
+export type WhatsAppSubscriberRow = typeof whatsappSubscribers.$inferSelect;

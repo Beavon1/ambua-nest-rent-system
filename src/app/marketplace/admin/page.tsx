@@ -6,6 +6,7 @@ import { actorFromSession } from "@/lib/rbac";
 import { findAgentForActor, isPlatformOwnerActor } from "@/lib/marketplace/server";
 import { AdminQueue } from "@/components/marketplace/AdminQueue";
 import { MoveInServicesAdmin } from "@/components/marketplace/MoveInServices";
+import { EnableNotificationsBanner } from "@/components/notifications/EnableNotificationsBanner";
 import { PoweredByCredit } from "@/components/ComplianceFooter";
 
 export const dynamic = "force-dynamic";
@@ -44,6 +45,9 @@ export default async function MarketplaceAdminPage() {
             <Link href="/marketplace" className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50">My listings</Link>
             <Link href="/houses" className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50">Public feed ↗</Link>
           </div>
+        </div>
+        <div className="mb-4">
+          <EnableNotificationsBanner role="admin" />
         </div>
         <AdminQueue />
         <MoveInServicesAdmin />

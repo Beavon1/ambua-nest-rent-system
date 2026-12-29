@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import { pool } from "./index";
 import { HOUSE_ALERT_DDL, HOUSE_ALERT_SCHEMA_PROBE, HOUSE_REQUEST_DDL } from "./house-alert-ddl";
 import { VIEWING_BOOKING_DDL, VIEWING_BOOKING_SCHEMA_PROBE } from "./viewing-bookings-ddl";
+import { NOTIFICATION_DDL, NOTIFICATION_SCHEMA_PROBE } from "./notification-ddl";
 
 export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
 
@@ -30,8 +31,10 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-27.1 — public viewing bookings + scout/agent push subscriptions (0029).
  * 2026-12-27.2 — 0030 one-time scout activation links (activation_token_hash,
  *                activation_expires_at) replace the SMS/WhatsApp registration OTP.
+ * 2026-12-29.1 — 0031 FCM push_subscriptions + whatsapp_subscribers (multi-channel
+ *                notifications: admin alerts, go-live fan-out, promo broadcasts).
  */
-export const BOOTSTRAP_VERSION = "2026-12-27.2";
+export const BOOTSTRAP_VERSION = "2026-12-29.1";
 
 export interface BootstrapStatus {
   version: string;
@@ -4449,6 +4452,9 @@ $$ LANGUAGE plpgsql`,
     // 0029 — public viewing bookings + scout/agent push subscriptions.
     for (const statement of VIEWING_BOOKING_DDL) await client.query(statement);
 
+    // 0031 — FCM push subscriptions + WhatsApp broadcast subscribers.
+    for (const statement of NOTIFICATION_DDL) await client.query(statement);
+
     // Beavon Atambo / Ambua Nest Realty (+254 722 712 935) is the verified
     // primary agency profile on the marketplace. Optional: a stale schema must
     // never block the boot transaction.
@@ -4641,6 +4647,57 @@ export async function withHouseAlertDatabaseReady<T>(operation: () => Promise<T>
   catch (error) {
     if (!isHouseAlertSchemaError(error)) throw error;
     await ensureHouseAlertSchema(true);
+    return operation();
+  }
+}
+
+/** Targeted lazy repair for the notification layer, mirroring `ensureViewingBookingSchema`. */
+export async function ensureNotificationSchema(force = false): Promise<void> {
+  if (!force) {
+    const probe = await pool.query<{ missing: string[] }>(NOTIFICATION_SCHEMA_PROBE);
+    if (!probe.rows[0]?.missing?.length) return;
+  }
+
+  const raw = await pool.connect();
+  const client = wrapClientInSavepoints(raw);
+  try {
+    await client.begin();
+    // Use the same lock as the startup bootstrap so a cold start and a lazy repair cannot race.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('ambua_nest_realty_bootstrap', 0))");
+    if (!force) {
+      const probe = await client.query(NOTIFICATION_SCHEMA_PROBE);
+      if (!(probe.rows[0] as { missing?: string[] } | undefined)?.missing?.length) {
+        await client.commit();
+        return;
+      }
+      console.warn("[notifications] Repairing PostgreSQL schema:", (probe.rows[0] as { missing: string[] }).missing.join(", "));
+    }
+    for (const statement of NOTIFICATION_DDL) await client.query(statement);
+    const verification = await client.query(NOTIFICATION_SCHEMA_PROBE);
+    const missing = (verification.rows[0] as { missing?: string[] } | undefined)?.missing ?? [];
+    if (missing.length) throw new Error(`[notifications] PostgreSQL schema still missing: ${missing.join(", ")}`);
+    await client.commit();
+  } catch (error) {
+    await client.rollback();
+    throw error;
+  } finally {
+    raw.release();
+  }
+}
+
+export async function ensureNotificationDatabaseReady(): Promise<void> {
+  try { await ensureDatabaseReady(); }
+  catch { /* Startup logged it; targeted repair below can still recover an unrelated failure. */ }
+  await ensureNotificationSchema();
+}
+
+/** Notification routes repair their own schema even if a prior startup bootstrap failed. */
+export async function withNotificationDatabaseReady<T>(operation: () => Promise<T>): Promise<T> {
+  await ensureNotificationDatabaseReady();
+  try { return await operation(); }
+  catch (error) {
+    if (!isHouseAlertSchemaError(error)) throw error;
+    await ensureNotificationSchema(true);
     return operation();
   }
 }

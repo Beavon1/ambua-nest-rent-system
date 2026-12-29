@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type { StaffRole } from "@/lib/types";
 import { TemplateCopyCard } from "./TemplateCopyCard";
+import { BroadcastCampaignsPanel } from "./notifications/BroadcastCampaignsPanel";
 
 /* ------------------------------------------------------------------ types */
 
@@ -1114,6 +1115,8 @@ export function WhatsAppSettingsSection({
         )}
       </div>
       <TemplateCopyCard />
+      {/* Broadcast & Campaigns — agency owners only (canManage gate). */}
+      {canManage ? <BroadcastCampaignsPanel scope="agency" /> : null}
     </section>
   );
 }

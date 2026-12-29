@@ -45,6 +45,7 @@ import {
   houseAlertVapidConfig,
   type HouseAlertProviderResult,
 } from "./house-alert-delivery";
+import { notifyAdminsOfNewViewingBooking } from "@/lib/notifications/dispatch";
 
 function newBookingId(): string {
   return `vbkg_${crypto.randomBytes(10).toString("hex")}`;
@@ -671,6 +672,26 @@ export async function notifyViewingBooking(booking: ViewingBookingRow, listing: 
     if (hookSent && status !== "sent_admin_fallback") status = "hook_sent";
     if (status === "pending") status = push.kind === "failed" ? "failed" : "unconfigured";
     if (status === "no_push_subscription" && hookSent) status = "hook_sent";
+
+    // FCM push to the platform admins (Beavon) — always, independent of the
+    // scout push result, so a missed scout subscription still alerts the desk.
+    // Best-effort: a failure only appends to the booking's error field.
+    try {
+      const fcm = await notifyAdminsOfNewViewingBooking({
+        id: booking.id,
+        listingCode: listing.listingCode,
+        listingTitle: listing.title,
+        eldoretArea: listing.eldoretArea,
+        clientName: booking.clientName,
+        clientPhone: booking.clientPhone,
+        preferredDayTime: booking.preferredDayTime,
+        isBackup: booking.isBackup,
+      });
+      if (fcm.kind === "sent") channels.push("fcm_admin");
+      else if (fcm.error) lastError = lastError ? `${lastError}; ${fcm.error}` : fcm.error;
+    } catch (fcmError) {
+      lastError = lastError ? lastError : fcmError instanceof Error ? fcmError.message.slice(0, 200) : "";
+    }
 
     await db
       .update(viewingBookings)

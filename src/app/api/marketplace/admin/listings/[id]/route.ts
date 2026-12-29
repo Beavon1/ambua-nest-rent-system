@@ -12,6 +12,7 @@ import { withStructuredErrors } from "@/lib/marketplace/admin-errors";
 import { auditPatch, getListingPhoneHistory, runListingAudit, syncApprovedListingsCount } from "@/lib/marketplace/audit-server";
 import { shouldQueueHouseAlerts } from "@/lib/marketplace/house-alerts";
 import { queueHouseAlertMatchesSafely } from "@/lib/marketplace/house-alert-queue";
+import { notifyListingGoLiveFromRow } from "@/lib/notifications/dispatch";
 
 export const dynamic = "force-dynamic";
 
@@ -88,7 +89,10 @@ export const PATCH = withStructuredErrors(async (request: NextRequest, context: 
       }
     }
     const [updated] = await db.update(propertyListings).set(patch).where(eq(propertyListings.id, id)).returning();
-    if (shouldQueueHouseAlerts({ ...listing, agentVerificationStatus: agent.verificationStatus }, { ...updated, agentVerificationStatus: agent.verificationStatus })) await queueHouseAlertMatchesSafely(id);
+    if (shouldQueueHouseAlerts({ ...listing, agentVerificationStatus: agent.verificationStatus }, { ...updated, agentVerificationStatus: agent.verificationStatus })) {
+      await queueHouseAlertMatchesSafely(id);
+      notifyListingGoLiveFromRow(updated);
+    }
     await syncApprovedListingsCount(agent.id);
     await writeAuditLog({
       agencyId: actor.agencyId,

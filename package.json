@@ -25,6 +25,7 @@
     "test:houses-update": "tsx --test scripts/test-houses-scout-update.ts",
     "test:house-alerts": "tsx --test scripts/test-house-alerts.ts",
     "test:viewing-bookings": "tsx --test scripts/test-viewing-bookings.ts",
+    "test:notifications": "tsx --test scripts/test-notifications.ts",
     "verify:github-pages": "node scripts/verify-github-pages.mjs"
   },
   "dependencies": {
@@ -32,6 +33,8 @@
     "@fontsource/plus-jakarta-sans": "^5.3.1",
     "dotenv": "17.3.1",
     "drizzle-orm": "0.45.2",
+    "firebase": "^12.19.0",
+    "firebase-admin": "^13.10.0",
     "lucide-react": "^1.94.0",
     "next": "16.4.6",
     "pdf-lib": "^1.17.1",

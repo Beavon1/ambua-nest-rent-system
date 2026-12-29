@@ -545,6 +545,13 @@ export async function handleWhatsAppVerification(
     });
   }
 
+  console.error("[WA Verify Debug]", {
+    hasPlatformToken: Boolean(platformToken),
+    platformLen: platformToken.length,
+    tokenLen: token.length,
+    expectedSizes: expected.size,
+  });
+
   return Response.json(
     { ok: false, error: "Webhook verification failed (invalid hub.verify_token)." },
     { status: 403 }

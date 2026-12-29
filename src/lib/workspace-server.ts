@@ -38,6 +38,12 @@ import {
   repairSettlementModeLabel,
   rentCollectionModeLabel,
 } from "./repair-routing";
+import {
+  normalizeSocialLinks,
+  resolvePenaltyRail,
+  resolveRentRail,
+  resolveWorkspaceRentRail,
+} from "./split-rails";
 import { payToLabel } from "./pay-to";
 import { eatDateISO } from "./time-eat";
 import { agencyUsers, mpesaIngestionEvents, pendingApprovals, portalAccessLinks } from "@/db/schema";
@@ -739,6 +745,16 @@ export async function getWorkspacePayload(
           plot.autoApproveRepairLimitKes === null
             ? null
             : Number(plot.autoApproveRepairLimitKes),
+        // Split payment rails (0033): where RENT goes vs where penalties and
+        // agency fees go. Property override → landlord rail → workspace rail.
+        rentRail: resolveRentRail(plot, resolvedAgency),
+        penaltyRail: resolvePenaltyRail(plot, resolvedAgency),
+        rentPaybillOverride: plot.rentPaybill || "",
+        rentTillOverride: plot.rentTill || "",
+        rentAccountNameOverride: plot.rentAccountName || "",
+        penaltyTillOverride: plot.penaltyTill || "",
+        penaltyPaybillOverride: plot.penaltyPaybill || "",
+        penaltyAccountNameOverride: plot.penaltyAccountName || "",
         activeTenants: activeTenantsList.length,
         totalTenants: plotTenants.length,
         expectedRent,
@@ -1863,6 +1879,21 @@ export async function getWorkspacePayload(
         showPoweredBy: true,
         isPrimary: Boolean(resolvedAgency.isPrimary),
         ownerName: resolvedAgency.ownerName || "Agency Admin",
+        // Split payment rails + public founder profile (0033).
+        rentPaybill: resolvedAgency.rentPaybill || "",
+        rentTill: resolvedAgency.rentTill || "",
+        rentAccountName: resolvedAgency.rentAccountName || "",
+        penaltyTill: resolvedAgency.penaltyTill || "",
+        penaltyPaybill: resolvedAgency.penaltyPaybill || "",
+        penaltyAccountName: resolvedAgency.penaltyAccountName || "",
+        rentRail: resolveWorkspaceRentRail(resolvedAgency),
+        penaltyRail: resolvePenaltyRail(null, resolvedAgency),
+        founderName: resolvedAgency.founderName || "",
+        founderTitle: resolvedAgency.founderTitle || "",
+        founderBio: resolvedAgency.founderBio || "",
+        founderPhotoUrl: resolvedAgency.founderPhotoUrl || "",
+        cityCounty: resolvedAgency.cityCounty || "",
+        socialLinks: normalizeSocialLinks(resolvedAgency.socialLinks),
         businessRegNo: resolvedAgency.businessRegNo || "",
         kraPin: resolvedAgency.kraPin || "",
         contactEmail: resolvedAgency.contactEmail || "",

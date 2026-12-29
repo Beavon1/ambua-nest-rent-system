@@ -70,6 +70,35 @@ export function firebaseWebConfig():
   };
 }
 
+let cachedVapidKey: string | null = null;
+
+/**
+ * Web Push certificate key.
+ *
+ * Prefers the build-time NEXT_PUBLIC_FIREBASE_VAPID_KEY; when the deployment
+ * only sets FIREBASE_VAPID_KEY server-side, `/api/notifications/config` exposes
+ * it so the browser can still subscribe instead of showing a false "missing
+ * Firebase web config" banner. A VAPID key is a public identifier.
+ */
+async function resolveVapidKey(): Promise<string | undefined> {
+  const buildTime = process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY?.trim();
+  if (buildTime) return buildTime;
+  if (cachedVapidKey !== null) return cachedVapidKey || undefined;
+  try {
+    const res = await fetch("/api/notifications/config", { cache: "no-store" });
+    if (!res.ok) {
+      cachedVapidKey = "";
+      return undefined;
+    }
+    const json = (await res.json()) as { vapidKey?: string };
+    cachedVapidKey = (json.vapidKey ?? "").trim();
+    return cachedVapidKey || undefined;
+  } catch {
+    cachedVapidKey = "";
+    return undefined;
+  }
+}
+
 async function getWebToken(): Promise<string | null> {
   const config = firebaseWebConfig();
   if (!config) return null;
@@ -81,7 +110,7 @@ async function getWebToken(): Promise<string | null> {
     const app = getApps().length ? getApp() : initializeApp(config);
     const messaging = messagingModule.getMessaging(app);
     const registration = await navigator.serviceWorker.register("/firebase-messaging-sw.js", { scope: "/" });
-    const vapidKey = process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY || undefined;
+    const vapidKey = await resolveVapidKey();
     const token = await messagingModule.getToken(messaging, {
       vapidKey,
       serviceWorkerRegistration: registration,

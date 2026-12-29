@@ -131,6 +131,7 @@ import { WorkspaceSaasModal } from "./WorkspaceSaasModal";
 import { PortalLinksManager } from "./PortalLinksManager";
 import { RepairsAndVendorsSection } from "./RepairsAndVendorsSection";
 import { WorkspaceRepairRoutingCard } from "./WorkspaceRepairRoutingCard";
+import { SplitRailsCard } from "./SplitRailsCard";
 import { CaretakerSubmissionsSection } from "./CaretakerSubmissionsSection";
 import { Phase2OpsSection } from "./Phase2OpsSection";
 import { TrialHeaderPill, TrialStatusBanner } from "./TrialStatusBanner";
@@ -824,6 +825,12 @@ export function AmbuaDashboard({
     autoApproveRepairLimitKes?: number | null;
     defaultVendorId?: string | null;
     autoDispatchAssignedVendor?: boolean;
+    rentPaybill?: string;
+    rentTill?: string;
+    rentAccountName?: string;
+    penaltyTill?: string;
+    penaltyPaybill?: string;
+    penaltyAccountName?: string;
   }) => {
     const isEdit = Boolean(payload.id);
     const res = await fetch(
@@ -3320,6 +3327,18 @@ export function AmbuaDashboard({
                 {/* ---------- TAB 10: SETTINGS, STAMP & SAAS PLAN ---------- */}
                 {activeTab === "settings" && (
                   <>
+                    <SplitRailsCard
+                      canEdit={workspace.staffRole === "agency_owner"}
+                      initial={{
+                        rentPaybill: workspace.agency.rentPaybill ?? "",
+                        rentTill: workspace.agency.rentTill ?? "",
+                        rentAccountName: workspace.agency.rentAccountName ?? "",
+                        penaltyTill: workspace.agency.penaltyTill ?? "",
+                        penaltyPaybill: workspace.agency.penaltyPaybill ?? "",
+                        penaltyAccountName: workspace.agency.penaltyAccountName ?? "",
+                      }}
+                      onSaved={() => void fetchWorkspace(billingPeriod)}
+                    />
                     <WorkspaceRepairRoutingCard
                       canEdit={workspace.staffRole === "agency_owner"}
                       onSaved={() => void fetchWorkspace(billingPeriod)}

@@ -20,6 +20,7 @@ import { PLOT_TERMS_KEYS, plotTermsShape, windowError } from "@/lib/plot-terms-i
 import { sanitizeMultilineText } from "@/lib/sanitize";
 import { normalizePaybillValue } from "@/lib/water-billing";
 import { plotRoutingShape, plotRoutingValues } from "@/lib/plot-routing-input";
+import { plotSplitRailsShape, splitRailsPatch } from "@/lib/split-rails-input";
 import { normalizeRentCollectionMode } from "@/lib/repair-routing";
 
 export const dynamic = "force-dynamic";
@@ -60,6 +61,8 @@ const updatePlotSchema = z.object({
   managedBy: z.enum(["AGENT", "LANDLORD"], { error: "Managed by must be Agent or Landlord." }).optional(),
   /** Per-property repair routing (migration 0032). */
   ...plotRoutingShape,
+  /** Per-property split payment rails (migration 0033). */
+  ...plotSplitRailsShape,
 });
 
 export async function PATCH(
@@ -125,6 +128,20 @@ export async function PATCH(
       const routing = await plotRoutingValues(parsed.data, existing.agencyId);
       if (!routing.ok) {
         return { status: 400 as const, error: routing.error };
+      }
+
+      // Split payment rails (0033). Empty string = inherit the workspace rail,
+      // which is a change only the CEO may make on a live property.
+      const splitRails = splitRailsPatch(parsed.data);
+      const railsChanged = Object.entries(splitRails).some(
+        ([key, value]) => value !== ((existing as Record<string, unknown>)[key] ?? "")
+      );
+      if (railsChanged && !staffCan(actor, "edit_paybill")) {
+        return {
+          response: forbiddenResponse(
+            "Forbidden: only the agency owner (CEO) can change a property's rent or penalty payment rail."
+          ),
+        };
       }
       // The money-bearing routing settings follow the commission permission:
       // only the CEO changes who pays the fundi. The default fundi and the
@@ -208,6 +225,7 @@ export async function PATCH(
         .set({
           ...plotPatch,
           ...routing.values,
+          ...splitRails,
           ...(restrictedAgentIds !== undefined
             ? { restrictedAgentIds: serializeRestrictedAgentIds(restrictedAgentIds) }
             : {}),

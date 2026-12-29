@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { HouseFeed } from "@/components/marketplace/HouseFeed";
+import { FounderProfileSection } from "@/components/FounderProfileSection";
 import { MoveInServicesDirectory } from "@/components/marketplace/MoveInServices";
 import { EnableNotificationsBanner } from "@/components/notifications/EnableNotificationsBanner";
 import { withDatabaseReady } from "@/db/bootstrap";
@@ -143,6 +144,8 @@ export default async function HousesPage({ searchParams }: { searchParams: Promi
       </div>
       <MoveInServicesDirectory />
     </div>
+    {/* About the agency & the founder (migration 0033) */}
+    <FounderProfileSection className="pb-12" />
     </>
   );
 }

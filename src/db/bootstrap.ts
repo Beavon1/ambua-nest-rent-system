@@ -6,6 +6,7 @@ import { HOUSE_ALERT_DDL, HOUSE_ALERT_SCHEMA_PROBE, HOUSE_REQUEST_DDL } from "./
 import { VIEWING_BOOKING_DDL, VIEWING_BOOKING_SCHEMA_PROBE } from "./viewing-bookings-ddl";
 import { NOTIFICATION_DDL, NOTIFICATION_SCHEMA_PROBE } from "./notification-ddl";
 import { VENDOR_DISPATCH_DDL, VENDOR_DISPATCH_SCHEMA_PROBE } from "./vendor-dispatch-ddl";
+import { SPLIT_RAILS_DDL, SPLIT_RAILS_SCHEMA_PROBE } from "./split-rails-ddl";
 
 export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
 
@@ -38,7 +39,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  *                rent-collection/repair-settlement modes with auto-approve
  *                limits, and three-party dispatch state on maintenance tickets.
  */
-export const BOOTSTRAP_VERSION = "2026-12-29.2";
+export const BOOTSTRAP_VERSION = "2026-12-29.3";
 
 export interface BootstrapStatus {
   version: string;
@@ -4464,6 +4465,11 @@ $$ LANGUAGE plpgsql`,
     // viewing-fee or receipt column is touched.
     for (const statement of VENDOR_DISPATCH_DDL) await client.query(statement);
 
+    // 0033 — split rent vs penalty/agency payment rails and the public founder
+    // profile. Additive only: no ledger, commission, viewing-fee, receipt or
+    // Till column is touched; the seeds are guarded by schema_meta markers.
+    for (const statement of SPLIT_RAILS_DDL) await client.query(statement);
+
     // Beavon Atambo / Ambua Nest Realty (+254 722 712 935) is the verified
     // primary agency profile on the marketplace. Optional: a stale schema must
     // never block the boot transaction.
@@ -4809,6 +4815,58 @@ export async function withVendorDispatchDatabaseReady<T>(operation: () => Promis
   catch (error) {
     if (!isSchemaMissingError(error)) throw error;
     await ensureVendorDispatchSchema(true);
+    return operation();
+  }
+}
+
+/** Targeted lazy repair for the split rails / founder profile schema (0033). */
+export async function ensureSplitRailsSchema(force = false): Promise<void> {
+  if (!force) {
+    const probe = await pool.query<{ missing: string[] }>(SPLIT_RAILS_SCHEMA_PROBE);
+    if (!probe.rows[0]?.missing?.length) return;
+  }
+
+  const raw = await pool.connect();
+  const client = wrapClientInSavepoints(raw);
+  try {
+    await client.begin();
+    // Same advisory lock as the startup bootstrap: a cold start and a lazy
+    // repair must never race on the same columns.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('ambua_nest_realty_bootstrap', 0))");
+    if (!force) {
+      const probe = await client.query(SPLIT_RAILS_SCHEMA_PROBE);
+      if (!(probe.rows[0] as { missing?: string[] } | undefined)?.missing?.length) {
+        await client.commit();
+        return;
+      }
+      console.warn("[split-rails] Repairing PostgreSQL schema:", (probe.rows[0] as { missing: string[] }).missing.join(", "));
+    }
+    for (const statement of SPLIT_RAILS_DDL) await client.query(statement);
+    const verification = await client.query(SPLIT_RAILS_SCHEMA_PROBE);
+    const missing = (verification.rows[0] as { missing?: string[] } | undefined)?.missing ?? [];
+    if (missing.length) throw new Error(`[split-rails] PostgreSQL schema still missing: ${missing.join(", ")}`);
+    await client.commit();
+  } catch (error) {
+    await client.rollback();
+    throw error;
+  } finally {
+    raw.release();
+  }
+}
+
+export async function ensureSplitRailsDatabaseReady(): Promise<void> {
+  try { await ensureDatabaseReady(); }
+  catch { /* Startup logged it; the targeted repair below can still recover. */ }
+  await ensureSplitRailsSchema();
+}
+
+/** Split-rail routes repair their own schema even if a prior startup bootstrap failed. */
+export async function withSplitRailsDatabaseReady<T>(operation: () => Promise<T>): Promise<T> {
+  await ensureSplitRailsDatabaseReady();
+  try { return await operation(); }
+  catch (error) {
+    if (!isSchemaMissingError(error)) throw error;
+    await ensureSplitRailsSchema(true);
     return operation();
   }
 }

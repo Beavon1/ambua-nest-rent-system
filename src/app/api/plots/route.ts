@@ -23,6 +23,7 @@ import { PLOT_TERMS_KEYS, plotTermsShape, windowError } from "@/lib/plot-terms-i
 import { sanitizeMultilineText } from "@/lib/sanitize";
 import { isManagedBy } from "@/lib/property-management";
 import { plotRoutingShape, plotRoutingValues } from "@/lib/plot-routing-input";
+import { plotSplitRailsShape, splitRailsPatch } from "@/lib/split-rails-input";
 import {
   normalizeRepairSettlementMode,
   normalizeRentCollectionMode,
@@ -65,6 +66,8 @@ const createPlotSchema = z.object({
   managedBy: z.enum(["AGENT", "LANDLORD"], { error: "Managed by must be Agent or Landlord." }).optional().default("AGENT"),
   /** Per-property repair routing (migration 0032). */
   ...plotRoutingShape,
+  /** Per-property split payment rails (migration 0033). */
+  ...plotSplitRailsShape,
 });
 
 export async function GET(request: NextRequest) {
@@ -190,6 +193,18 @@ export async function POST(request: NextRequest) {
       return Response.json({ error: routing.error, code: "INVALID_VENDOR" }, { status: 400 });
     }
 
+    // Split payment rails (0033): only an explicit rail choice needs the CEO's
+    // paybill permission — like the workspace Paybill it is money routing.
+    const splitRails = splitRailsPatch(parsed.data);
+    if (
+      Object.values(splitRails).some((value) => value) &&
+      !staffCan(actor, "edit_paybill")
+    ) {
+      return forbiddenResponse(
+        "Forbidden: only the agency owner (CEO) can set the rent or penalty payment rail of a property."
+      );
+    }
+
     const created = await withDatabaseReady(async () => {
       const id = `plot-${crypto.randomUUID().slice(0, 12)}`;
       const now = new Date();
@@ -212,6 +227,7 @@ export async function POST(request: NextRequest) {
           caretakerPhone: phoneForStorage(parsed.data.caretakerPhone),
           ...Object.fromEntries(PLOT_TERMS_KEYS.map((key) => [key, parsed.data[key]])),
           ...routing.values,
+          ...splitRails,
           remitUtilities: parsed.data.remitUtilities,
           waterRatePerUnit: parsed.data.waterRatePerUnit,
           serviceFeeAmount: parsed.data.serviceFeeAmount,

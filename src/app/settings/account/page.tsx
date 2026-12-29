@@ -7,6 +7,7 @@ import { agencies, agencyUsers } from "@/db/schema";
 import { getServerSession } from "@/lib/session";
 import { normalizeStaffRole, STAFF_ROLE_LABELS } from "@/lib/staff";
 import { AccountPasswordSection } from "@/components/AccountPasswordSection";
+import { FounderProfileCard } from "@/components/FounderProfileCard";
 import { PoweredByCredit } from "@/components/ComplianceFooter";
 
 export const dynamic = "force-dynamic";
@@ -50,15 +51,26 @@ export default async function AccountSettingsPage() {
     redirect("/agency-login?suspended=1");
   }
 
-  const agencyRow = session.userId
-    ? undefined
-    : (
-        await db
-          .select({ name: agencies.name, ownerName: agencies.ownerName, ownerEmail: agencies.ownerEmail })
-          .from(agencies)
-          .where(eq(agencies.id, session.agencyId))
-          .limit(1)
-      )[0];
+  const profileRow = (
+    await db
+      .select({
+        name: agencies.name,
+        displayName: agencies.displayName,
+        ownerName: agencies.ownerName,
+        ownerEmail: agencies.ownerEmail,
+        founderName: agencies.founderName,
+        founderTitle: agencies.founderTitle,
+        founderBio: agencies.founderBio,
+        founderPhotoUrl: agencies.founderPhotoUrl,
+        cityCounty: agencies.cityCounty,
+        socialLinks: agencies.socialLinks,
+      })
+      .from(agencies)
+      .where(eq(agencies.id, session.agencyId))
+      .limit(1)
+  )[0];
+
+  const agencyRow = session.userId ? undefined : profileRow;
 
   const fullName = staffRow?.fullName || agencyRow?.ownerName || session.actorName || "Agency owner";
   const email = staffRow?.email || agencyRow?.ownerEmail || "";
@@ -92,6 +104,25 @@ export default async function AccountSettingsPage() {
           roleLabel={roleLabel}
           mustChangePassword={Boolean(staffRow?.mustChangePassword)}
           accountKind={session.userId ? "staff" : "agency"}
+        />
+
+        {/* Public founder & agency profile (migration 0033). CEO-only edit. */}
+        <FounderProfileCard
+          canEdit={!session.userId || session.staffRole === "agency_owner"}
+          initial={{
+            founderName: profileRow?.founderName ?? "",
+            founderTitle: profileRow?.founderTitle ?? "",
+            founderBio: profileRow?.founderBio ?? "",
+            founderPhotoUrl: profileRow?.founderPhotoUrl ?? "",
+            cityCounty: profileRow?.cityCounty ?? "",
+            socialLinks: Array.isArray(profileRow?.socialLinks)
+              ? profileRow.socialLinks.map((link) => ({
+                  platform: link.platform ?? "",
+                  label: link.label ?? "",
+                  url: link.url ?? "",
+                }))
+              : [],
+          }}
         />
 
         <footer className="mt-6 text-center">

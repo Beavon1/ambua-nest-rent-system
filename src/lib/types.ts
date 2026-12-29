@@ -43,6 +43,25 @@ export interface AgencySummaryItem {
   isPrimary: boolean;
 }
 
+/**
+ * One resolved M-Pesa destination (0033). `line` is pre-composed for printing:
+ * "Paybill 100400 · Account: benom" or "Till 9597373 (Beavon Atambo)".
+ */
+export interface PayoutRail {
+  kind: "paybill" | "till" | "";
+  number: string;
+  account: string;
+  line: string;
+  configured: boolean;
+  source: "property" | "landlord" | "receiving" | "workspace" | "agency-default" | "none";
+}
+
+export interface SocialLink {
+  platform: string;
+  label: string;
+  url: string;
+}
+
 export interface Agency {
   id: string;
   slug: string;
@@ -78,6 +97,26 @@ export interface Agency {
   defaultRepairSettlementMode?: string;
   /** KES auto-approve ceiling for repairs; 0 = always ask the landlord. */
   autoApproveRepairLimitKes?: number;
+  // ---- Split payment rails (migration 0033) ------------------------------
+  /** Workspace rent rail (direct-to-landlord default). */
+  rentPaybill?: string;
+  rentTill?: string;
+  rentAccountName?: string;
+  /** Residual workspace penalty rail as stored ('' = platform default). */
+  penaltyTill?: string;
+  penaltyPaybill?: string;
+  penaltyAccountName?: string;
+  /** Effective penalty / agency-fee rail — always configured or desk fallback. */
+  penaltyRail?: PayoutRail;
+  /** Effective workspace-level rent rail (no property context). */
+  rentRail?: PayoutRail;
+  // ---- Public founder & agency profile (migration 0033) -----------------
+  founderName?: string;
+  founderTitle?: string;
+  founderBio?: string;
+  founderPhotoUrl?: string;
+  cityCounty?: string;
+  socialLinks?: SocialLink[];
   receiptThankYouNote: string;
   logoUrl: string;
   logoScale: number;
@@ -225,6 +264,18 @@ export interface PlotSummary {
   rentCollectionModeOverride?: string;
   repairSettlementModeOverride?: string;
   autoApproveRepairLimitOverride?: number | null;
+  // ---- Split payment rails (migration 0033) -----------------------------
+  /** Effective rent rail for this property ('' fallback when unset). */
+  rentRail?: PayoutRail;
+  /** Effective penalty / agency-fee rail for this property. */
+  penaltyRail?: PayoutRail;
+  /** Raw per-property overrides ('' = inherit the workspace rail). */
+  rentPaybillOverride?: string;
+  rentTillOverride?: string;
+  rentAccountNameOverride?: string;
+  penaltyTillOverride?: string;
+  penaltyPaybillOverride?: string;
+  penaltyAccountNameOverride?: string;
   /** Water Paybill business number configured for this property. */
   waterPaybillBusinessNo: string;
   /** Default water account for the property (tenants may override). */

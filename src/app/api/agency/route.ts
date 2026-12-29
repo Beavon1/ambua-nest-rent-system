@@ -16,10 +16,12 @@ import { staffCan } from "@/lib/staff";
 import { writeAuditLog } from "@/lib/audit";
 import { agencyTerms, commissionLabel, ordinal, settlementLabel } from "@/lib/plot-terms";
 import { AGENCY_TERMS_KEYS, agencyTermsShape, windowError } from "@/lib/plot-terms-input";
+import { normalizeSocialLinks } from "@/lib/split-rails";
 import {
   WORKSPACE_ROUTING_KEYS,
   workspaceRoutingShape,
 } from "@/lib/plot-routing-input";
+import { workspaceSplitRailsShape } from "@/lib/split-rails-input";
 import {
   legacyCollectionMode,
   normalizeRepairSettlementMode,
@@ -72,6 +74,24 @@ const updateAgencySchema = z.object({
   planTier: z.enum(["trial", "starter_1000", "pro"]).optional(),
   subscriptionStatus: z.enum(["trialing", "active", "past_due"]).optional(),
   ownerName: z.string().trim().max(120).optional(),
+  // ---- Split payment rails (migration 0033) ------------------------------
+  ...workspaceSplitRailsShape,
+  // ---- Public founder & agency profile (migration 0033) ------------------
+  founderName: z.string().trim().max(160).optional(),
+  founderTitle: z.string().trim().max(160).optional(),
+  founderBio: z.string().trim().max(4000).optional(),
+  founderPhotoUrl: z.string().max(4_000_000).optional(),
+  cityCounty: z.string().trim().max(200).optional(),
+  socialLinks: z
+    .array(
+      z.object({
+        platform: z.string().trim().max(24).optional().default(""),
+        label: z.string().trim().max(60).optional().default(""),
+        url: z.string().trim().max(300).optional().default(""),
+      })
+    )
+    .max(6)
+    .optional(),
   // ---- Kenyan statutory identity, printed on every agency document --------
   businessRegNo: z.string().trim().max(60).optional(),
   kraPin: z.string().trim().max(40).optional(),
@@ -213,6 +233,15 @@ export async function PATCH(request: NextRequest) {
       restData.defaultRepairSettlementMode = mode;
     }
 
+    // Social links are JSONB: drop blanks, require http(s) URLs, cap the list.
+    if (restData.socialLinks !== undefined) {
+      restData.socialLinks = normalizeSocialLinks(restData.socialLinks).map((link) => ({
+        platform: link.platform,
+        label: link.label,
+        url: link.url,
+      }));
+    }
+
     const updated = await withDatabaseReady(async () => {
       // The platform credit is locked on every plan — never plan-gated.
       const [row] = await db
@@ -225,6 +254,56 @@ export async function PATCH(request: NextRequest) {
 
     if (!updated) {
       return Response.json({ error: "Agency not found" }, { status: 404 });
+    }
+
+    const railsChange =
+      restData.rentPaybill !== undefined ||
+      restData.rentTill !== undefined ||
+      restData.rentAccountName !== undefined ||
+      restData.penaltyTill !== undefined ||
+      restData.penaltyPaybill !== undefined ||
+      restData.penaltyAccountName !== undefined;
+    if (railsChange) {
+      await writeAuditLog({
+        agencyId: actor.agencyId,
+        actor,
+        action: "agency_split_rails_updated",
+        entityType: "agency",
+        entityId: actor.agencyId,
+        summary: `Split payment rails updated — rent ${updated.rentPaybill || updated.rentTill ? `${updated.rentPaybill || updated.rentTill}${updated.rentAccountName ? ` · ${updated.rentAccountName}` : ""}` : "inherit"}, penalty ${updated.penaltyTill || updated.penaltyPaybill || "platform till"}.`,
+        after: {
+          rentPaybill: updated.rentPaybill,
+          rentTill: updated.rentTill,
+          rentAccountName: updated.rentAccountName,
+          penaltyTill: updated.penaltyTill,
+          penaltyPaybill: updated.penaltyPaybill,
+          penaltyAccountName: updated.penaltyAccountName,
+        },
+      });
+    }
+
+    const profileChange =
+      restData.founderName !== undefined ||
+      restData.founderTitle !== undefined ||
+      restData.founderBio !== undefined ||
+      restData.founderPhotoUrl !== undefined ||
+      restData.cityCounty !== undefined ||
+      restData.socialLinks !== undefined;
+    if (profileChange) {
+      await writeAuditLog({
+        agencyId: actor.agencyId,
+        actor,
+        action: "agency_founder_profile_updated",
+        entityType: "agency",
+        entityId: actor.agencyId,
+        summary: `Founder & agency profile updated (${updated.founderName || "unnamed founder"}, ${updated.cityCounty || "no city set"}).`,
+        after: {
+          founderName: updated.founderName,
+          founderTitle: updated.founderTitle,
+          cityCounty: updated.cityCounty,
+          socialLinks: normalizeSocialLinks(updated.socialLinks),
+        },
+      });
     }
 
     if (routingChange) {

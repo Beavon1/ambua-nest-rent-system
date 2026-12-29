@@ -19,6 +19,12 @@ import {
 } from "./format";
 import { tenantPayTo } from "./pay-to";
 import { ordinal } from "./plot-terms";
+import {
+  resolvePenaltyRail,
+  resolveRentRail,
+  resolveWorkspaceRentRail,
+  type Rail,
+} from "./split-rails";
 import { logAuditEntry } from "./whatsapp-receipt";
 import type { ViewRole, WorkspacePayload } from "./types";
 
@@ -322,19 +328,68 @@ function buildRuleBasedReply(
       q
     );
 
+  /**
+   * Split payment rails (0033). Rent and penalties/agency fees never share a
+   * destination: rent follows the property's rail (landlord Paybill 100400 ·
+   * account benom on Ambua Nest Realty's direct plots), while penalties,
+   * viewing/commitment fees and agency charges go to the agency Till
+   * (9597373 · Beavon Atambo).
+   */
+  const agencyPenaltyRail: Rail =
+    ws.agency.penaltyRail ?? resolvePenaltyRail(null, ws.agency);
+  /** Never blank: a real destination, or the desk as the fallback. */
+  const penaltyText = agencyPenaltyRail.configured
+    ? `${agencyPenaltyRail.kind === "till" ? "M-Pesa Till" : "Paybill"} ${agencyPenaltyRail.number}${
+        agencyPenaltyRail.account ? ` (${agencyPenaltyRail.account})` : ""
+      }`
+    : `the agency desk on ${ws.agency.phone}`;
+  /** Guest language: English + Swahili greetings and "where do I pay" phrasing. */
+  const isGreeting =
+    /\b(hi|hello|hey|habari|mambo|jambo|salama|alisemaje|sasa|niaje|good morning|good afternoon|good evening)\b/i.test(
+      q
+    );
+  const asksWhereToPay =
+    /\b(pay|paying|payment|lipa|malipo|rent|kodi|penalty|faini|fine|account|akaunti|paybill|till|mpesa|m-pesa)\b/i.test(
+      q
+    );
+
   // ---- GUEST (UNVERIFIED NUMBER) ----
   if (identity.role === "guest") {
     const probingPrivate =
-      /\b(balance|arrears|tenant|rent paid|statement|commission|receipt|unit|a1|a2|b1|c1)\b/i.test(
+      /\b(balance|arrears|rent paid|statement|commission|receipt|unit number|my rent|my balance)\b/i.test(
         q
       );
+    if (probingPrivate) {
+      return {
+        intent: "privacy_blocked_guest",
+        handoffRequired: wantsHandoff,
+        privacyBlocked: true,
+        reply: `🔒 *Privacy Protection — ${brand}*\n\nYour phone number is not verified on any active tenancy, caretaker, or landlord account, so rent balances, statements and receipts stay private.\n\nPlease message us from your registered number, or call our desk on *${ws.agency.phone}* to verify.`,
+      };
+    }
+
     return {
-      intent: probingPrivate ? "privacy_blocked_guest" : "public_greeting",
+      intent: asksWhereToPay
+        ? "public_payment_rails"
+        : isGreeting
+          ? "public_greeting"
+          : "public_info",
       handoffRequired: wantsHandoff,
-      privacyBlocked: probingPrivate,
-      reply: probingPrivate
-        ? `🔒 *Privacy Protection — ${brand}*\n\nYour phone number is not verified on any active tenancy, caretaker, or landlord account. For strict privacy, rent balances, receipts, and unit records can only be shared with verified phone numbers.\n\nPlease contact our office at *${ws.agency.phone}* to verify your number.`
-        : `Hello! Welcome to *${brand}* (${ws.agency.address}).\n\n• Official M-Pesa Paybill: *${ws.agency.paybillNumber}*\n• Office Contact: *${ws.agency.phone}*\n• Rent is due on the *${ordinal(ws.agency.terms.rentDueDay)} of each month* unless your plot has its own date\n\nIf you are an existing tenant, caretaker, or landlord, please message us from your registered phone number to access your account details.`,
+      privacyBlocked: false,
+      reply: [
+        `Hello! Welcome to *${brand}*${ws.agency.address ? ` (${ws.agency.address})` : ""}.`,
+        "",
+        `• Agency desk: *${ws.agency.phone}*`,
+        `• Penalties, viewing & commitment fees, agency charges: *${penaltyText}*`,
+        // Rent rails are property-specific: a guest never sees a landlord's
+        // Paybill/account — the desk confirms it once the unit is verified.
+        "• Rent: Paybill and account details are provided per verified unit",
+        `• Rent is due on the *${ordinal(ws.agency.terms.rentDueDay)} of each month* unless your plot has its own date`,
+        "",
+        asksWhereToPay
+          ? "Rent goes to the Paybill/Account for *your* unit — send this message from your registered phone number and I will confirm the exact account. Penalties and agency fees go to the destination above."
+          : "If you are an existing tenant, caretaker or landlord, message us from your registered phone number to access your account, rent account and receipts.",
+      ].join("\n"),
     };
   }
 
@@ -349,6 +404,24 @@ function buildRuleBasedReply(
         reply: `Hello ${identity.actorName}, we could not find an active unit linked to your profile. Our Managing Agent (${ws.agency.phone}) has been notified to assist you.`,
       };
     }
+
+    /**
+     * This tenant's own split rails (0033). Rent follows the property's rail
+     * (e.g. Paybill 100400 · Account benom on Ambua's direct plots); penalties,
+     * viewing/commitment fees and agency charges go to the agency Till.
+     */
+    const tenantPlot = ws.plots.find((plot) => plot.id === tenant.plotId) ?? null;
+    const tenantRentRail: Rail = tenantPlot?.rentRail ?? resolveRentRail(tenantPlot, ws.agency);
+    const tenantPenaltyRail: Rail =
+      tenantPlot?.penaltyRail ?? agencyPenaltyRail;
+    const rentText = tenantRentRail.configured
+      ? tenantRentRail.line
+      : tenantPayTo(tenant, ws.agency);
+    const tenantPenaltyText = tenantPenaltyRail.configured
+      ? `${tenantPenaltyRail.kind === "till" ? "M-Pesa Till" : "Paybill"} ${tenantPenaltyRail.number}${
+          tenantPenaltyRail.account ? ` (${tenantPenaltyRail.account})` : ""
+        }`
+      : `the agency desk on ${ws.agency.phone}`;
 
     // Privacy guard: block asking about other tenants, other units, or landlord/commission figures
     const asksOtherUnit =
@@ -381,7 +454,7 @@ function buildRuleBasedReply(
           intent: "tenant_receipt_status",
           handoffRequired: false,
           privacyBlocked: false,
-          reply: `Hello *${tenant.fullName}* (*${tenant.plotName} — Unit ${tenant.unitNumber}*):\n\nNo payment is recorded yet for *${periodLabel}*.\n• Expected Rent: *${formatKES(tenant.expectedForPeriod, cur)}*\n• Pay to *${tenantPayTo(tenant, ws.agency)}*, Account *${ws.agency.accountPrefix}-${tenant.unitNumber}* (due ${formatShortDate(tenant.rentDueDate)}).`,
+          reply: `Hello *${tenant.fullName}* (*${tenant.plotName} — Unit ${tenant.unitNumber}*):\n\nNo payment is recorded yet for *${periodLabel}*.\n• Expected Rent: *${formatKES(tenant.expectedForPeriod, cur)}*\n• Rent: *${rentText}* (due ${formatShortDate(tenant.rentDueDate)})\n• Penalties / agency fees only: *${tenantPenaltyText}*`,
         };
       }
       return {
@@ -392,12 +465,29 @@ function buildRuleBasedReply(
       };
     }
 
-    if (/\b(paybill|how to pay|account|bank|due|lockout|penalty)\b/i.test(q)) {
+    if (
+      /\b(pay|paying|paybill|how to pay|where to pay|account|akaunti|bank|due|lockout|penalty|faini|lipa|malipo|kodi|rent|till)\b/i.test(
+        q
+      )
+    ) {
       return {
         intent: "tenant_payment_policy",
         handoffRequired: false,
         privacyBlocked: false,
-        reply: `💳 *Payment & Policy Info — ${tenant.plotName} (Unit ${tenant.unitNumber})*\n• Pay to: *${tenantPayTo(tenant, ws.agency)}*\n• Account Number: *${ws.agency.accountPrefix}-${tenant.unitNumber}*\n• Rent Due Date: *${ordinal(tenant.rentDueDay)} of every month* (${formatShortDate(tenant.rentDueDate)})\n• Lockout Policy: If locked for arrears, unlocking requires clearing *all arrears in full + KES 1,000 lockout penalty*.\n• Your Balance (${periodLabel}): *${formatKES(Math.max(0, tenant.balanceForPeriod), cur)}*${tenant.lockoutActive ? ` (includes KES ${tenant.lockoutPenaltyDue} lockout penalty)` : ""}`,
+        reply: [
+          `💳 *Payment Details — ${tenant.plotName} (Unit ${tenant.unitNumber})*`,
+          "",
+          `*Rent* → ${rentText}`,
+          `*Late penalties, viewing & commitment fees, agency charges* → ${tenantPenaltyText}`,
+          "",
+          `• Rent Due Date: *${ordinal(tenant.rentDueDay)} of every month* (${formatShortDate(tenant.rentDueDate)})`,
+          `• Lockout Policy: If locked for arrears, unlocking requires clearing *all arrears in full + KES 1,000 lockout penalty* (the penalty goes to the penalty rail above).`,
+          `• Your Balance (${periodLabel}): *${formatKES(Math.max(0, tenant.balanceForPeriod), cur)}*${
+            tenant.lockoutActive ? ` (includes KES ${tenant.lockoutPenaltyDue} lockout penalty)` : ""
+          }`,
+          "",
+          `Only rent goes to the rent destination. Never send a penalty or agency fee there.`,
+        ].join("\n"),
       };
     }
 
@@ -425,7 +515,7 @@ function buildRuleBasedReply(
       intent: wantsHandoff ? "human_handoff" : "tenant_balance_overview",
       handoffRequired: wantsHandoff,
       privacyBlocked: false,
-      reply: `Hello *${tenant.fullName}* (*${tenant.plotName} — Unit ${tenant.unitNumber}*):\n\n• Billing Period: *${periodLabel}*\n• Expected: *${formatKES(tenant.expectedForPeriod, cur)}*\n• Paid: *${formatKES(tenant.paidForPeriod, cur)}*\n• Remaining Balance: *${formatKES(Math.max(0, tenant.balanceForPeriod), cur)}*\n• Paybill: *${ws.agency.paybillNumber}* · Account: *${ws.agency.accountPrefix}-${tenant.unitNumber}*${
+      reply: `Hello *${tenant.fullName}* (*${tenant.plotName} — Unit ${tenant.unitNumber}*):\n\n• Billing Period: *${periodLabel}*\n• Expected: *${formatKES(tenant.expectedForPeriod, cur)}*\n• Paid: *${formatKES(tenant.paidForPeriod, cur)}*\n• Remaining Balance: *${formatKES(Math.max(0, tenant.balanceForPeriod), cur)}*\n• Rent: *${rentText}*\n• Penalties & agency fees: *${tenantPenaltyText}*${
         wantsHandoff
           ? `\n\n🙋 *Agent Handoff Logged:* I have alerted our Managing Agent (${ws.agency.phone}) to follow up with you directly.`
           : `\n\nAsk me about your *receipt*, *Paybill*, *lease/deposit*, or *30-day vacate notice*.`
@@ -571,6 +661,14 @@ function buildRuleBasedReply(
   };
 }
 
+/** "M-Pesa Till 9597373 (Beavon Atambo)" / "Paybill 522533 (AMBUA)" / desk. */
+function agencyPenaltyRailText(rail: Rail, agencyPhone: string): string {
+  if (!rail.configured) return `agency desk ${agencyPhone}`;
+  return `${rail.kind === "till" ? "M-Pesa Till" : "Paybill"} ${rail.number}${
+    rail.account ? ` (${rail.account})` : ""
+  }`;
+}
+
 async function tryOpenAiScopedReply(
   identity: VerifiedIdentity,
   ws: WorkspacePayload,
@@ -583,13 +681,18 @@ async function tryOpenAiScopedReply(
   }
 
   // Build strictly minimal scoped context JSON (zero cross-agency or cross-role fields)
+  const agencyPenaltyRail = ws.agency.penaltyRail ?? resolvePenaltyRail(null, ws.agency);
   const scopedContext = {
     agency: {
       name: ws.agency.name,
       displayName: ws.agency.displayName,
       phone: ws.agency.phone,
-      paybillNumber: ws.agency.paybillNumber,
-      accountPrefix: ws.agency.accountPrefix,
+      /** Split rails (0033): rent vs penalties/agency fees. Never blank. */
+      rentRail: (ws.agency.rentRail ?? resolveWorkspaceRentRail(ws.agency)).line || "",
+      penaltyRail: agencyPenaltyRailText(agencyPenaltyRail, ws.agency.phone),
+      // Omit blank legacy values so the model can never echo an empty Paybill.
+      paybillNumber: ws.agency.paybillNumber || undefined,
+      accountPrefix: ws.agency.accountPrefix || undefined,
       currency: ws.agency.currency,
     },
     billingPeriod: ws.billingPeriod,
@@ -602,6 +705,14 @@ async function tryOpenAiScopedReply(
       name: p.name,
       location: p.location,
       landlordName: p.landlordName,
+      rentRail:
+        (p.rentRail ?? resolveRentRail(p, ws.agency)).line ||
+        (p.terms.collectionMode === "direct_to_landlord"
+          ? "the landlord's own account (confirm with the desk)"
+          : "the agency receiving account (confirm with the desk)"),
+      penaltyRail:
+        (p.penaltyRail ?? resolvePenaltyRail(p, ws.agency)).line ||
+        agencyPenaltyRailText(agencyPenaltyRail, ws.agency.phone),
       caretakerName: p.caretakerName || "None",
       activeTenants: p.activeTenants,
       expectedRent: identity.role === "tenant" ? undefined : p.expectedRent,
@@ -629,7 +740,13 @@ async function tryOpenAiScopedReply(
       paidForPeriod: t.paidForPeriod,
       balanceForPeriod: t.balanceForPeriod,
       rentDueDate: t.rentDueDate,
-      payRentTo: tenantPayTo(t, ws.agency),
+      payRentTo:
+        (ws.plots.find((plot) => plot.id === t.plotId)?.rentRail ??
+          resolveRentRail(ws.plots.find((plot) => plot.id === t.plotId) ?? null, ws.agency)
+        ).line || tenantPayTo(t, ws.agency),
+      payPenaltyTo:
+        (ws.plots.find((plot) => plot.id === t.plotId)?.penaltyRail ?? agencyPenaltyRail).line ||
+        agencyPenaltyRailText(agencyPenaltyRail, ws.agency.phone),
       status: t.status,
       lockoutActive: t.lockoutActive,
       lastMpesaCode: t.lastMpesaCode,
@@ -665,8 +782,16 @@ STRICT PRIVACY & RBAC RULES:
    - If tenant: discuss ONLY their own unit/balance/receipts/policies. Refuse any request about other tenants, units, or landlord financials.
    - If caretaker: NEVER reveal management commission or landlord payout totals, and refuse plot editing requests.
    - If landlord: discuss ONLY their own plots, collections, tenant phones, commission, and net payout. Refuse plot editing or other landlords' data.
-   - If guest: provide ONLY public contact/Paybill info.
+   - If guest: provide ONLY public info — the agency desk, the penalty/agency-fee Till, and the
+     fact that rent Paybill/Account details are confirmed per verified unit. Never list plots,
+     tenants or balances.
 3. Keep replies concise, WhatsApp-friendly (clear bullet points, KES formatting).
+4. SPLIT PAYMENT RAILS — never mix them and never print an empty destination:
+   - RENT is paid to the rent rail for that tenant/plot (SCOPED_DATA plots[].rentRail or tenants[].payRentTo).
+   - LATE PENALTIES, viewing/commitment fees and agency charges go to agency.penaltyRailText
+     (the agency Till), never to the landlord's rent rail.
+   - If a rent rail is unknown, say the desk will confirm the account for the unit — never print
+     "Paybill" with an empty number, and never invent a Paybill or till number.
 SCOPED_DATA: ${JSON.stringify(scopedContext)}`,
           },
           { role: "user", content: userMessage },

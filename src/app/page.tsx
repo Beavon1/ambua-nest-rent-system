@@ -23,6 +23,8 @@ import {
   Wallet,
 } from "lucide-react";
 import { CAPABILITY_STRIP, PLANS, PLATFORM_TRIAL_NOTE, TRIAL_DAYS, TRIAL_HEADLINE } from "@/lib/plans";
+import { FounderProfileSection } from "@/components/FounderProfileSection";
+import { loadFounderProfile } from "@/lib/founder-profile";
 
 /**
  * Public marketing entry point.
@@ -172,6 +174,9 @@ export default async function LandingPage() {
   const context = await loadPortalContext().catch(() => null);
   if (context) redirect(portalPathForRole(context.session.role));
 
+  // Public founder & agency profile (migration 0033) — also used for JSON-LD.
+  const founder = await loadFounderProfile();
+
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
@@ -183,6 +188,13 @@ export default async function LandingPage() {
     description: DESCRIPTION,
     inLanguage: "en-KE",
     featureList: CAPABILITY_STRIP,
+    founder: {
+      "@type": "Person",
+      name: founder.founderName,
+      jobTitle: founder.founderTitle,
+      description: founder.founderBio,
+      ...(founder.founderPhotoUrl ? { image: founder.founderPhotoUrl } : {}),
+    },
     publisher: {
       "@type": "Organization",
       name: "Ambua Nest Realty",
@@ -687,6 +699,9 @@ export default async function LandingPage() {
         </section>
       </main>
 
+      {/* --------------------------------------- about & founder (migration 0033) --- */}
+      <FounderProfileSection profile={founder} />
+
       {/* ---------------------------------------------------------------- footer --- */}
       <footer className="border-t border-hairline bg-forest text-white/75">
         <div className="mx-auto grid max-w-6xl gap-6 px-4 py-8 sm:px-6 lg:grid-cols-[1.4fr_1fr_1fr]">
@@ -734,7 +749,8 @@ export default async function LandingPage() {
         </div>
 
         <div className="border-t border-white/10 px-4 py-3 text-center text-[10px] text-white/50 sm:px-6">
-          © {new Date().getFullYear()} Ambua Nest Realty. All rights reserved. · Rent Paybill 522533
+          © {new Date().getFullYear()} Ambua Nest Realty. All rights reserved. · Rent: the Paybill /
+          Account confirmed for your unit · Penalties &amp; agency fees: Till 9597373 (Beavon Atambo)
         </div>
       </footer>
     </div>

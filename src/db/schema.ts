@@ -129,6 +129,36 @@ export const agencies = pgTable("agencies", {
   collectionModeDefault: text("collection_mode_default")
     .notNull()
     .default("agency_collected_remit"),
+  // ---- Split payment rails (migration 0033) ------------------------------
+  /**
+   * Where RENT goes. On a direct-to-landlord property this is the landlord's
+   * own Paybill/Till; agency-collected properties keep using the agency's
+   * receiving rail (`paybill_number` / `till_number` / receiving accounts), so a
+   * landlord rail can never capture agency-collected rent.
+   */
+  rentPaybill: text("rent_paybill").notNull().default(""),
+  rentTill: text("rent_till").notNull().default(""),
+  /** Account / reference tenants quote, e.g. `benom`. */
+  rentAccountName: text("rent_account_name").notNull().default(""),
+  /**
+   * Where late penalties, viewing/commitment fees and other agency charges go —
+   * Ambua Nest Realty: Till 9597373 (registered under Beavon Atambo).
+   */
+  penaltyTill: text("penalty_till").notNull().default(""),
+  penaltyPaybill: text("penalty_paybill").notNull().default(""),
+  penaltyAccountName: text("penalty_account_name").notNull().default(""),
+  // ---- Public founder & agency profile (migration 0033) ------------------
+  founderName: text("founder_name").notNull().default(""),
+  founderTitle: text("founder_title").notNull().default(""),
+  founderBio: text("founder_bio").notNull().default(""),
+  founderPhotoUrl: text("founder_photo_url").notNull().default(""),
+  cityCounty: text("city_county").notNull().default(""),
+  /** JSON array of `{ platform, label, url }`; never null. */
+  socialLinks: jsonb("social_links")
+    .$type<Array<{ platform: string; label: string; url: string }>>()
+    .notNull()
+    .default(sql`'[]'::jsonb`),
+
   // ---- Workspace repair-routing defaults (migration 0032) ----------------
   /**
    * Workspace rent-collection default for NEW tickets and statements:
@@ -359,6 +389,16 @@ export const plots = pgTable(
     receivingBankAccount: text("receiving_bank_account").notNull().default(""),
     /** Account-reference rule (e.g. `HFCB` → HFCB-<unit>). */
     receivingAccountRef: text("receiving_account_ref").notNull().default(""),
+    // ---- Split payment rail overrides (migration 0033) -------------------
+    /** `''` = inherit the workspace rent rail (direct-to-landlord default). */
+    rentPaybill: text("rent_paybill").notNull().default(""),
+    rentTill: text("rent_till").notNull().default(""),
+    rentAccountName: text("rent_account_name").notNull().default(""),
+    /** `''` = inherit the workspace penalty / agency-fee rail. */
+    penaltyTill: text("penalty_till").notNull().default(""),
+    penaltyPaybill: text("penalty_paybill").notNull().default(""),
+    penaltyAccountName: text("penalty_account_name").notNull().default(""),
+
     /** Landlord's own payout destination (direct-to-landlord settlement). */
     landlordPaybill: text("landlord_paybill").notNull().default(""),
     landlordTill: text("landlord_till").notNull().default(""),

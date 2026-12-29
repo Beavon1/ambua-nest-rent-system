@@ -55,6 +55,13 @@ interface PlotModalProps {
     announcements: string;
     restrictedAgentIds: string[];
     managedBy: "AGENT" | "LANDLORD";
+    /** Per-property split payment rails (migration 0033). */
+    rentPaybill: string;
+    rentTill: string;
+    rentAccountName: string;
+    penaltyTill: string;
+    penaltyPaybill: string;
+    penaltyAccountName: string;
     /** Per-property repair routing (migration 0032). */
     rentCollectionMode: string;
     repairSettlementMode: string;
@@ -146,6 +153,18 @@ function PlotModalInner({
     landlordBankName: editingPlot?.landlordBankName ?? "",
     landlordBankAccount: editingPlot?.landlordBankAccount ?? "",
   });
+  /**
+   * Split payment rails (migration 0033). `''` inherits: rent from the landlord
+   * rail / workspace rent rail, penalties from the workspace penalty Till.
+   */
+  const [splitRails, setSplitRails] = useState({
+    rentPaybill: editingPlot?.rentPaybillOverride ?? "",
+    rentTill: editingPlot?.rentTillOverride ?? "",
+    rentAccountName: editingPlot?.rentAccountNameOverride ?? "",
+    penaltyTill: editingPlot?.penaltyTillOverride ?? "",
+    penaltyPaybill: editingPlot?.penaltyPaybillOverride ?? "",
+    penaltyAccountName: editingPlot?.penaltyAccountNameOverride ?? "",
+  });
   const [remitUtilities, setRemitUtilities] = useState(editingPlot?.remitUtilities ?? true);
   const [waterRate, setWaterRate] = useState(String(editingPlot?.waterRatePerUnit ?? 0));
   const [waterBillingMode, setWaterBillingMode] = useState<"direct" | "metered">(
@@ -189,6 +208,7 @@ function PlotModalInner({
         caretakerPhone: caretakerPhone.trim(),
         ...plotTermsPatch(terms),
         ...account,
+        ...splitRails,
         remitUtilities,
         waterRatePerUnit: Math.max(Number(waterRate) || 0, 0),
         waterBillingMode,
@@ -405,8 +425,88 @@ function PlotModalInner({
                     </Field>
                   ))}
                 </div>
+                <div className="mt-3 rounded-xl border border-hairline bg-group p-2.5">
+                  <p className="mb-2 text-[11px] font-bold text-slate-700">
+                    Split rail — where RENT goes (override; empty follows the landlord / workspace rail)
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <Field label="Rent Paybill">
+                      <input
+                        className={field}
+                        maxLength={40}
+                        disabled={termsLocked}
+                        placeholder="100400"
+                        value={splitRails.rentPaybill}
+                        onChange={(e) =>
+                          setSplitRails({ ...splitRails, rentPaybill: e.target.value })
+                        }
+                      />
+                    </Field>
+                    <Field label="Rent Till">
+                      <input
+                        className={field}
+                        maxLength={40}
+                        disabled={termsLocked}
+                        value={splitRails.rentTill}
+                        onChange={(e) => setSplitRails({ ...splitRails, rentTill: e.target.value })}
+                      />
+                    </Field>
+                    <Field label="Rent account name">
+                      <input
+                        className={field}
+                        maxLength={60}
+                        disabled={termsLocked}
+                        placeholder="benom"
+                        value={splitRails.rentAccountName}
+                        onChange={(e) =>
+                          setSplitRails({ ...splitRails, rentAccountName: e.target.value })
+                        }
+                      />
+                    </Field>
+                  </div>
+                </div>
               </div>
             ) : null}
+
+            <div className="rounded-xl border border-hairline bg-group p-2.5">
+              <p className="mb-2 text-[11px] font-bold text-slate-700">
+                Split rail — penalties, viewing &amp; commitment fees, agency charges (empty follows
+                the workspace Till 9597373)
+              </p>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <Field label="Penalty Till">
+                  <input
+                    className={field}
+                    maxLength={40}
+                    disabled={termsLocked}
+                    placeholder="9597373"
+                    value={splitRails.penaltyTill}
+                    onChange={(e) => setSplitRails({ ...splitRails, penaltyTill: e.target.value })}
+                  />
+                </Field>
+                <Field label="Penalty Paybill">
+                  <input
+                    className={field}
+                    maxLength={40}
+                    disabled={termsLocked}
+                    value={splitRails.penaltyPaybill}
+                    onChange={(e) => setSplitRails({ ...splitRails, penaltyPaybill: e.target.value })}
+                  />
+                </Field>
+                <Field label="Penalty account / owner">
+                  <input
+                    className={field}
+                    maxLength={120}
+                    disabled={termsLocked}
+                    placeholder="Beavon Atambo"
+                    value={splitRails.penaltyAccountName}
+                    onChange={(e) =>
+                      setSplitRails({ ...splitRails, penaltyAccountName: e.target.value })
+                    }
+                  />
+                </Field>
+              </div>
+            </div>
             {termsLocked ? (
               <p className="text-xs text-slate-600">Only the agency owner can change these.</p>
             ) : null}

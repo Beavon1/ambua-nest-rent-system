@@ -246,3 +246,49 @@ dispatch an assigned fundi automatically under the property's limit.
 ✅ npm run lint (0 errors)
 ✅ npm run check:ddl
 ```
+
+---
+
+## 2026-12-29 — Split Rent vs Penalty/Agency payment rails, web-push config and Founder & Agency Profile (migration 0033)
+
+**Feature:** rent and penalties/fees now have independent, configurable M-Pesa
+destinations per workspace and per property, the WhatsApp AI can no longer print
+a blank Paybill and answers in English or Swahili, the web-push config exposes
+`vapidKey`, and the public landing/houses pages carry an editable "About Ambua
+Nest Realty & Meet the Founder" section.
+
+- **Schema (additive, idempotent, savepoint-guarded):** `agencies` gains
+  `rent_paybill`, `rent_till`, `rent_account_name`, `penalty_till`,
+  `penalty_paybill`, `penalty_account_name`, `founder_name`, `founder_title`,
+  `founder_bio`, `founder_photo_url`, `city_county`, `social_links` (JSONB);
+  `plots` gains the six rail columns as `''`-means-inherit overrides. One-time
+  seeds (`schema_meta` markers): rent Paybill **100400** · Account **benom** on
+  Ambua's direct-to-landlord plots, penalties to Till **9597373** (Beavon
+  Atambo), and the founder profile.
+- **Resolution:** `src/lib/split-rails.ts` — rent = property override → landlord
+  rail → workspace rent rail (direct), or property receiving rail → agency
+  Paybill/Till (agency-collected); penalties = property override → workspace
+  penalty rail → platform Till 9597373 → agency rail. The workspace rent seed
+  can never capture agency-collected rent.
+- **WhatsApp AI:** guest greetings (hello / habari / mambo / alisemaje) share the
+  desk 0722712935 and Till 9597373 with "rent details per verified unit";
+  verified tenants asking pay / lipa / kodi / faini get the two rails clearly
+  separated; the OpenAI prompt carries both rails and a never-blank rule.
+- **Web push:** `GET /api/notifications/config` returns `vapidKey`, and the
+  browser client falls back to it when the build-time value is absent.
+- **Founder profile:** editable from `/settings/account` (CEO-only) and rendered
+  on `/` (plus JSON-LD `founder`) and `/houses`; social links for Explore
+  Eldoret, Just Chief KE and Eldoret House Finder are seeded and editable.
+- **Untouched:** M-Pesa Till 9597373, the 5%–6% commission engine, viewing /
+  commitment fees, receipts and the single-room exclusion. Brand "Ambua Nest
+  Realty", desk 0722712935.
+
+**Docs:** `docs/split-payment-rails.md`, `drizzle/0033_split_rails_founder_profile.sql`.
+
+**Verification:**
+```
+✅ npx tsc --noEmit
+✅ npm run lint (0 errors)
+✅ npm run check:ddl
+✅ next build
+```

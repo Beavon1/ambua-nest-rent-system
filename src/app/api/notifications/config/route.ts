@@ -21,6 +21,16 @@ export async function GET(_request: NextRequest) {
     projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || serverConfig.projectId,
     messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID ?? "",
     appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID ?? "",
+    /**
+     * Web Push certificate key. The browser push client reads it from here when
+     * the NEXT_PUBLIC_ build-time value was not baked in, so the service worker
+     * can subscribe without a false "missing Firebase web config" banner.
+     * A VAPID key is public by design (it is sent to FCM with every subscribe).
+     */
+    vapidKey:
+      process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY ??
+      process.env.FIREBASE_VAPID_KEY ??
+      "",
   };
   return Response.json(webConfig, {
     headers: {

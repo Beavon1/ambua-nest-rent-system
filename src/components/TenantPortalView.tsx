@@ -263,6 +263,19 @@ export function TenantPortalView({
                   {accountRef}
                 </span>
               </div>
+              {/* Split rails (0033): penalties and agency fees never go to rent. */}
+              <div className="border-t border-emerald-100 pt-2">
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Penalties &amp; agency fees</span>
+                  <span className="text-right font-extrabold text-slate-900">
+                    {workspace.agency.penaltyRail?.line || `M-Pesa Till 9597373 (Beavon Atambo)`}
+                  </span>
+                </div>
+                <p className="mt-1 text-[10.5px] text-slate-500">
+                  Rent goes only to the destination above. Late penalties, viewing/commitment fees
+                  and agency charges go to the penalty rail.
+                </p>
+              </div>
             </div>
           </div>
 

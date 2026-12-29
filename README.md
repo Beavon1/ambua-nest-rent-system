@@ -72,7 +72,7 @@ auto-submit the code.
 | `DATABASE_URL` | yes | PostgreSQL connection string |
 | `ADMIN_ACCESS_CODE` | recommended | Pins the admin access code (rotate by changing it) |
 | `WHATSAPP_CONFIG_KEY` | for per-agency WhatsApp | Encryption key for the credentials agencies store in **Settings → WhatsApp** (AES-256-GCM). Falls back to `SESSION_SECRET` → `AUTH_SECRET` → `ADMIN_ACCESS_CODE`. |
-| `WHATSAPP_VERIFY_TOKEN` | for webhook | Meta `hub.verify_token`. **In production the webhook refuses to verify when this is unset (503).** An agency that stores its own verify token uses that one instead. |
+| `WHATSAPP_VERIFY_TOKEN` | for webhook | Meta `hub.verify_token`. **In production the webhook refuses to verify when this is unset (503).** Also accepted: `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, `META_WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_HUB_VERIFY_TOKEN`. The value is normalised (trimmed, wrapping quotes and invisible whitespace stripped) on both sides, and every attempt logs one `[WA Verify Debug]` line with a token length + truncated SHA-256 instead of the token — see [docs/whatsapp-verify.md](docs/whatsapp-verify.md). An agency that stores its own verify token uses that one instead. |
 | `WHATSAPP_APP_SECRET` | recommended | Enables `X-Hub-Signature-256` HMAC verification of inbound WhatsApp payloads. An agency that stores its own app secret uses that one instead. |
 | `WHATSAPP_CLOUD_ACCESS_TOKEN` / `WHATSAPP_TOKEN` | platform owner only | Cloud API bearer token for **the platform owner's own workspace**. External agencies must connect their own number — there is no fallback. |
 | `WHATSAPP_PHONE_NUMBER_ID` | platform owner only | Sender phone number id that belongs to the platform owner's workspace. |

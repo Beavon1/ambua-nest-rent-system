@@ -3,6 +3,7 @@
  * is unit-testable and shared by every WhatsApp entry point.
  */
 import crypto from "crypto";
+import { normalizeVerifyToken } from "../whatsapp-verify";
 
 export function computeHubSignature(rawBody: string | Buffer, appSecret: string): string {
   return "sha256=" + crypto.createHmac("sha256", appSecret).update(rawBody).digest("hex");
@@ -27,15 +28,21 @@ export function verifyHubSignature(
   return crypto.timingSafeEqual(a, b);
 }
 
-/** Meta's GET verification handshake. */
+/**
+ * Meta's GET verification handshake.
+ *
+ * Kept for callers that only have one token in hand; it normalises both sides
+ * exactly like `evaluateVerifyHandshake()` (Unicode NFKC, invisible whitespace,
+ * wrapping quotes) so the two helpers can never disagree.
+ */
 export function verifyWebhookChallenge(
   params: { get(name: string): string | null },
   verifyToken: string | null | undefined
 ): { ok: true; challenge: string } | { ok: false } {
-  const mode = params.get("hub.mode");
-  const token = params.get("hub.verify_token") ?? "";
+  const mode = (params.get("hub.mode") ?? "").trim();
+  const token = normalizeVerifyToken(params.get("hub.verify_token"));
   const challenge = params.get("hub.challenge") ?? "";
-  const expected = (verifyToken ?? "").trim();
+  const expected = normalizeVerifyToken(verifyToken);
   if (mode !== "subscribe" || !expected || !challenge) return { ok: false };
   const a = Buffer.from(token);
   const b = Buffer.from(expected);

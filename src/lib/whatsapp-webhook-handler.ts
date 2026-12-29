@@ -47,6 +47,10 @@ import {
 } from "./whatsapp-automation";
 import { isPromoStopKeyword } from "@/lib/notifications/preferences";
 import { applyWhatsAppPromoOptOut } from "@/lib/notifications/dispatch";
+import {
+  evaluateVerifyHandshake,
+  formatVerifyDebugLine,
+} from "./whatsapp-verify";
 
 export const dynamic = "force-dynamic";
 
@@ -494,21 +498,24 @@ export async function handleWhatsAppWebhook(
 /**
  * GET handshake for `hub.challenge`.
  *
- * Accepts the agency's verify token when a routing key is present, or the
- * deployment's `WHATSAPP_VERIFY_TOKEN` (with trimmed input to avoid hidden
- * whitespace/encoding mismatches).
+ * With a routing key the agency's own verify token is accepted (falling back to
+ * the deployment token), so an external agency can paste its callback URL into
+ * Meta without sharing Ambua Nest's secret.
+ *
+ * The comparison itself lives in `whatsapp-verify.ts` so this route, the
+ * `/api/webhooks/whatsapp` alias and the token shown in Settings all agree. A
+ * trailing newline, wrapping quotes, a non-breaking space or a BOM pasted into
+ * the host's environment variable used to make a "correctly set" token compare
+ * unequal and return a phantom 403.
  */
 export async function handleWhatsAppVerification(
   request: NextRequest,
   options: { routingKey?: string } = {}
 ): Promise<Response> {
   const sp = request.nextUrl.searchParams;
-  const mode = (sp.get("hub.mode") ?? "").trim();
-  const token = (sp.get("hub.verify_token") ?? "").trim();
-  const challenge = (sp.get("hub.challenge") ?? "").trim();
-
   const routingKey = (options.routingKey ?? "").trim();
-  const expected = new Set<string>();
+
+  const agencyTokens: string[] = [];
 
   if (routingKey) {
     const route = await withDatabaseReady(() =>
@@ -521,37 +528,43 @@ export async function handleWhatsAppVerification(
       );
     }
     const connection = await loadConnection(route.agencyId).catch(() => null);
-    const agencyToken = decryptSecret(connection?.verifyTokenEnc)?.trim() ?? "";
-    if (agencyToken) expected.add(agencyToken);
+    const agencyToken = decryptSecret(connection?.verifyTokenEnc);
+    if (agencyToken) agencyTokens.push(agencyToken);
   }
 
-  const platformToken = process.env.WHATSAPP_VERIFY_TOKEN?.trim() ?? "";
-  if (!platformToken && expected.size === 0 && process.env.NODE_ENV === "production") {
+  const result = evaluateVerifyHandshake(sp, {
+    agencyTokens,
+    // Never fall back to a guessable shared secret in production.
+    allowLegacyFallback: process.env.NODE_ENV !== "production",
+  });
+
+  // One log-safe line per attempt: outcome, mode, and a length + truncated
+  // SHA-256 of both sides. Never the token itself.
+  const debugLine = formatVerifyDebugLine(result);
+
+  if (result.ok) {
+    console.info(debugLine);
+    return new Response(result.challenge ?? "", {
+      status: 200,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
+  if (result.reason === "not_configured") {
     console.error(
-      "[WhatsApp Webhook] No verify token is configured; verification refused."
+      "[WhatsApp Webhook] No verify token is configured; verification refused.",
+      debugLine
     );
     return Response.json(
       { ok: false, error: "Webhook is not configured for this deployment." },
       { status: 503 }
     );
   }
-  if (platformToken) expected.add(platformToken);
-  if (expected.size === 0) expected.add("ambua-nest-verify");
 
-  if (mode === "subscribe" && challenge && expected.has(token)) {
-    return new Response(challenge, {
-      status: 200,
-      headers: { "Content-Type": "text/plain" },
-    });
-  }
-
-  console.error("[WA Verify Debug]", {
-    hasPlatformToken: Boolean(platformToken),
-    platformLen: platformToken.length,
-    tokenLen: token.length,
-    expectedSizes: expected.size,
-  });
-
+  console.error(debugLine);
   return Response.json(
     { ok: false, error: "Webhook verification failed (invalid hub.verify_token)." },
     { status: 403 }

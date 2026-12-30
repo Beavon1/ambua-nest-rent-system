@@ -24,8 +24,10 @@ import {
  *     form, called cross-origin from the www site) use the wider public
  *     allowlist in `src/lib/marketplace/cors.ts` — apex domain,
  *     `PUBLIC_API_EXTRA_ORIGINS`, and localhost/preview origins outside
- *     production. Every other API keeps the strict billing-origin list, so
- *     widening the public feed can never widen payment or workspace calls.
+ *     production. `/api/assistant` (the chat widget reachable from public
+ *     pages) joins them. Every other API keeps the strict billing-origin
+ *     list, so widening the public feed can never widen payment or workspace
+ *     calls.
  *  2. DARAJA IP ALLOWLIST — when `MPESA_CALLBACK_ALLOWED_IPS` is set, Safaricom
  *     callbacks are checked at the edge before any route handler runs.
  *  3. BILLING KILL SWITCH — `MPESA_BILLING_KILL_SWITCH=true` rejects new STK
@@ -122,6 +124,9 @@ const SCOUT_ALLOWED_API_PREFIXES = [
   "/api/scout",
   "/api/marketplace/listings",
   "/api/public",
+  // Public chat widget: scout_only sessions browse the public pages and use the
+  // same assistant as logged-out visitors.
+  "/api/assistant",
   // Client Requests board (list / claim 24h / unlock / pitch). The route
   // handlers themselves re-check verified-scout status server-side; without
   // this prefix the edge rejected every verified scout (e.g. Calvin Kyaye,
@@ -224,10 +229,30 @@ function isPublicApiPath(pathname: string): boolean {
   return pathname === "/api/public" || pathname.startsWith("/api/public/");
 }
 
+/**
+ * Logged-out endpoints that must stay reachable without a session cookie.
+ * `/api/assistant` is the portal chat widget: it is called from the public
+ * marketing pages (`/`, `/houses`, `/marketplace`) by visitors who have never
+ * signed in, so it shares the public CORS allowlist with `/api/public/*`.
+ * It exposes nothing private — the handler only reads the public listings feed
+ * and answers with the desk prompt.
+ */
+function isAssistantApiPath(pathname: string): boolean {
+  return pathname === "/api/assistant";
+}
+
+/** Paths that use the wider public marketplace CORS allowlist. */
+function isPublicCorsPath(pathname: string): boolean {
+  return isPublicApiPath(pathname) || isAssistantApiPath(pathname);
+}
+
 export function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const isApi = pathname === "/api" || pathname.startsWith("/api/");
   const publicApi = isPublicApiPath(pathname);
+  // `/api/public/*` and the public chat widget both answer to any allowed
+  // public origin, not just the strict billing-origin list.
+  const publicCors = isPublicCorsPath(pathname);
   const origin = request.headers.get("origin");
   // CORS headers matching this path's allowlist. Computed once so preflights,
   // middleware-generated errors and pass-through responses all agree — an
@@ -235,11 +260,18 @@ export function middleware(request: NextRequest) {
   // browser as an opaque CORS failure instead of the real JSON error (this
   // is what broke "Post a House Request" from the apex/preview origins: the
   // edge rejected origins the route-level public CORS would have allowed).
-  const corsForPath = publicApi
-    ? publicApiCorsHeaders(request, pathname === "/api/public/house-alerts" ? "GET, POST, PATCH, DELETE, OPTIONS" : "GET, POST, OPTIONS")
+  const corsForPath = publicCors
+    ? publicApiCorsHeaders(
+        request,
+        isAssistantApiPath(pathname)
+          ? "POST, OPTIONS"
+          : pathname === "/api/public/house-alerts"
+            ? "GET, POST, PATCH, DELETE, OPTIONS"
+            : "GET, POST, OPTIONS"
+      )
     : corsHeadersForOrigin(origin);
   const originAllowedForPath = (value: string | null) =>
-    publicApi ? isPublicApiOriginAllowed(value) : isEdgeAllowedOrigin(value);
+    publicCors ? isPublicApiOriginAllowed(value) : isEdgeAllowedOrigin(value);
 
   const scoutMarked = request.cookies.get(SCOUT_ONLY_COOKIE)?.value === "1";
   if (scoutMarked && isScoutForbiddenPath(pathname)) {

@@ -4,6 +4,7 @@ import localFont from "next/font/local";
 import "./globals.css";
 import { ServiceWorkerRegistration } from "@/components/ServiceWorkerRegistration";
 import { SessionRefreshProvider } from "@/components/SessionRefreshProvider";
+import { PortalAiAssistant } from "@/components/PortalAiAssistant";
 
 /**
  * Self-hosted fonts (same typefaces as before, served from npm packages
@@ -122,6 +123,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body className="min-h-screen bg-[#F8FAFC] font-sans text-slate-900 antialiased selection:bg-emerald-100 selection:text-emerald-950">
         <ServiceWorkerRegistration />
         <SessionRefreshProvider>{children}</SessionRefreshProvider>
+        <PortalAiAssistant />
       </body>
     </html>
   );

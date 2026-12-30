@@ -62,6 +62,25 @@ export function PortalAiAssistant() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading, open]);
 
+  // Never render the floating widget on printable / signing surfaces:
+  // `/print/*` (A4 + 80mm thermal receipts, E-sign, tick sheet) and
+  // `/sign/*` (public agreement / document / notice signing). A fixed overlay
+  // there would (a) print into the receipt itself and (b) sit on top of the
+  // signature pad. The early return is placed after every hook so the hook
+  // order stays stable across renders.
+  //
+  // `!pathname.startsWith("/signup")` — `/signup` is a distinct public,
+  // indexable trial-signup route that only shares the `/sign` string prefix
+  // (the edge middleware notes the same collision). Without this exclusion the
+  // chat button would vanish from the primary conversion page; it should only
+  // hide on the signing documents themselves.
+  if (
+    pathname?.startsWith("/print") ||
+    (pathname?.startsWith("/sign") && !pathname.startsWith("/signup"))
+  ) {
+    return null;
+  }
+
   async function sendMessage(text: string) {
     const trimmed = text.trim();
     if (!trimmed || loading) return;
@@ -112,7 +131,7 @@ export function PortalAiAssistant() {
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 font-sans">
+    <div className="fixed bottom-5 right-5 z-[9999] font-sans">
       {open ? (
         <div className="flex h-[500px] w-[350px] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-[#EFEAE2] shadow-2xl sm:w-[380px]">
           {/* WhatsApp-style top bar */}

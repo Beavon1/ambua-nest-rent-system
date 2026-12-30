@@ -7,13 +7,15 @@ async function getLiveAvailableUnits(): Promise<string> {
   try {
     const baseUrl =
       process.env.NEXT_PUBLIC_APP_URL || "https://portal.ambuanestrealty.co.ke";
-    const res = await fetch(`${baseUrl}/api/houses?status=available`, {
+    const res = await fetch(`${baseUrl}/api/public/listings?limit=25`, {
       cache: "no-store",
     });
 
     if (!res.ok) return "Live listings feed temporarily unavailable.";
     const data = await res.json();
-    const rows = Array.isArray(data) ? data : data.houses || [];
+    const rows = Array.isArray(data)
+      ? data
+      : data.listings || data.houses || data.items || [];
 
     if (rows.length === 0) {
       return "Currently 0 vacant units posted on the web. Advise the user to submit a custom house request (with Commitment Fee) or contact 0722712935.";
@@ -23,7 +25,7 @@ async function getLiveAvailableUnits(): Promise<string> {
       .slice(0, 25)
       .map(
         (u: Record<string, unknown>) =>
-          `- ID: ${u.id} | Title: ${u.title || u.name} | Type: ${u.unitType || u.type} | Area: ${u.area || u.location} | Rent: KES ${u.rent || u.price}/mo | Link: /houses/${u.id}`
+          `- ID: ${u.id} | Title: ${u.title || u.name} | Type: ${u.unitType || u.type} | Area: ${u.eldoretArea || u.area || u.location} | Rent: KES ${u.monthlyRentKes ?? u.rent ?? u.price}/mo | Link: /houses/${u.id}`
       )
       .join("\n");
   } catch (e) {

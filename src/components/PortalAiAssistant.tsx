@@ -112,7 +112,7 @@ export function PortalAiAssistant() {
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 font-sans">
+    <div className="fixed bottom-5 right-5 z-[9999] font-sans">
       {open ? (
         <div className="flex h-[500px] w-[350px] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-[#EFEAE2] shadow-2xl sm:w-[380px]">
           {/* WhatsApp-style top bar */}

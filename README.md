@@ -110,7 +110,9 @@ auto-submit the code.
 | `PUBLIC_SITE_URL` | optional | Public marketing site that hosts `/houses` (default `https://www.ambuanestrealty.co.ke`); used in WhatsApp auto-matcher links. |
 | `PUBLIC_API_EXTRA_ORIGINS` | optional | Comma list of extra origins allowed to call `/api/public/*` from a browser (default: www + portal.ambuanestrealty.co.ke). |
 | `DARAJA_BASE_URL` / `MPESA_ENVIRONMENT` | optional | Defaults to `https://api.safaricom.co.ke`; `sandbox` switches to `https://sandbox.safaricom.co.ke`. |
-| `WHATSAPP_AI_API_KEY` etc. | optional | Outbound WhatsApp AI provider settings (unchanged) |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | for AI desk | Server-side Google Gemini key and optional model (default `gemini-2.5-flash`). Both web chat and WhatsApp use `@google/genai` Function Calling; financial figures are returned only by role/workspace-scoped tools. |
+| `WHATSAPP_TEMPLATE_ASSISTANT_OTP` | recommended for public financial queries | Approved Meta Authentication template (language `en`) with the 4-digit code as body `{{1}}` and copy-code button. Public website users must complete this WhatsApp OTP before tenant, landlord or agency records are released. Without a template, delivery falls back to free-form text inside Meta's 24-hour window and the local delivery preview is immediately redacted. |
+| `WHATSAPP_ASSISTANT_OTP_COPY_CODE_BUTTON` | optional | Default on. Set `false` only when the assistant OTP template has no copy-code button. |
 | `DATABASE_SSL_CA` | optional | PEM CA bundle; enables certificate verification |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | optional | `true` / `false`, overrides the TLS policy |
 | `DATABASE_SSL` | optional | `false` disables TLS entirely (local only) |

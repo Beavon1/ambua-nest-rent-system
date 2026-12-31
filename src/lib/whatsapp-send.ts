@@ -74,6 +74,8 @@ export interface SendWhatsAppTextInput {
   /** Tenant phone in any notation; normalised to 254… before sending. */
   to: string;
   body: string;
+  /** Optional redacted preview for secrets such as one-time codes. */
+  logBodyPreview?: string;
   relatedType?: WhatsAppRelatedType;
   relatedId?: string;
   templateName?: string;
@@ -219,12 +221,13 @@ export async function sendWhatsAppText(
    */
   const config = await resolveWhatsAppConfig(input.agencyId);
   const body = input.body ?? "";
+  const logBody = input.logBodyPreview ?? body;
   const queueId = (
     await enqueueOutbound({
       agencyId: input.agencyId,
       kind: queueKindFromRelated(input.relatedType),
       recipientPhone: msisdn || input.to,
-      bodyPreview: body,
+      bodyPreview: logBody,
       templateName: input.templateName,
       relatedType: input.relatedType,
       relatedId: input.relatedId,
@@ -241,7 +244,7 @@ export async function sendWhatsAppText(
       relatedId: input.relatedId,
       recipientPhone: input.to,
       templateName: input.templateName,
-      bodyPreview: body,
+      bodyPreview: logBody,
       status: "failed",
       error: "Recipient phone is not a valid Kenyan number.",
       provider: "manual",
@@ -279,7 +282,7 @@ export async function sendWhatsAppText(
       relatedId: input.relatedId,
       recipientPhone: msisdn,
       templateName: input.templateName,
-      bodyPreview: body,
+      bodyPreview: logBody,
       status: "failed",
       error: reason,
       provider: "manual",
@@ -315,7 +318,7 @@ export async function sendWhatsAppText(
       relatedId: input.relatedId,
       recipientPhone: msisdn,
       templateName: input.templateName,
-      bodyPreview: body,
+      bodyPreview: logBody,
       status: "queued",
       error: reason,
       provider: "manual",
@@ -348,7 +351,7 @@ export async function sendWhatsAppText(
     relatedId: input.relatedId,
     recipientPhone: msisdn,
     templateName: input.templateName,
-    bodyPreview: body,
+    bodyPreview: logBody,
     status: "queued",
     provider: "cloud",
   });

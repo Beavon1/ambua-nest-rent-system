@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { db } from "@/db";
 import {
   agencies,
+  agencyUsers,
   plots,
   systemNotifications,
   tenants,
@@ -27,6 +28,8 @@ import {
 } from "./split-rails";
 import { logAuditEntry } from "./whatsapp-receipt";
 import type { ViewRole, WorkspacePayload } from "./types";
+import { runGeminiAssistant } from "./gemini-assistant";
+import type { FinancialIdentity } from "./assistant-financial-tools";
 
 export type VerifiedWhatsAppRole = ViewRole | "guest";
 
@@ -54,7 +57,7 @@ export interface WhatsAppAiResult {
   intent: string;
   handoffRequired: boolean;
   privacyBlocked: boolean;
-  provider: "openai" | "rule_engine";
+  provider: "gemini" | "rule_engine";
 }
 
 function phoneMatches(a: string | null | undefined, b: string | null | undefined): boolean {
@@ -71,6 +74,8 @@ interface VerifiedIdentity {
   landlordName?: string;
   caretakerName?: string;
   tenantId?: string;
+  staffUserId?: string;
+  staffRole?: string;
   scopeSummary: string;
 }
 
@@ -94,6 +99,21 @@ async function resolveVerifiedIdentity(
         role: "admin",
         actorName: matchedAgency.agentSignatureName || matchedAgency.name,
         scopeSummary: `Full Agency Workspace (${matchedAgency.name})`,
+      };
+    }
+
+    const allUsers = await db.select().from(agencyUsers);
+    const matchedUser = allUsers.find(
+      (u) => u.status === "active" && phoneMatches(u.phone, req.senderPhone)
+    );
+    if (matchedUser) {
+      return {
+        agencyId: matchedUser.agencyId,
+        role: "admin",
+        actorName: matchedUser.fullName,
+        scopeSummary: `Authorized Agency Team Member (${matchedUser.role})`,
+        staffUserId: matchedUser.id,
+        staffRole: matchedUser.role,
       };
     }
 
@@ -248,6 +268,24 @@ async function resolveVerifiedIdentity(
         role: "admin",
         actorName: agency.agentSignatureName || agency.name,
         scopeSummary: `Full Agency Workspace (${agency.name})`,
+      };
+    }
+
+    const agencyStaff = await db
+      .select()
+      .from(agencyUsers)
+      .where(eq(agencyUsers.agencyId, agencyId));
+    const matchedStaff = agencyStaff.find(
+      (u) => u.status === "active" && phoneMatches(u.phone, req.senderPhone)
+    );
+    if (matchedStaff) {
+      return {
+        agencyId,
+        role: "admin",
+        actorName: matchedStaff.fullName,
+        scopeSummary: `Authorized Agency Team Member (${matchedStaff.role})`,
+        staffUserId: matchedStaff.id,
+        staffRole: matchedStaff.role,
       };
     }
 
@@ -669,147 +707,50 @@ function agencyPenaltyRailText(rail: Rail, agencyPhone: string): string {
   }`;
 }
 
-async function tryOpenAiScopedReply(
+async function tryGeminiScopedReply(
   identity: VerifiedIdentity,
-  ws: WorkspacePayload,
+  senderPhone: string,
   userMessage: string,
   fallbackReply: string
-): Promise<{ reply: string; provider: "openai" | "rule_engine" }> {
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
-  if (!apiKey) {
+): Promise<{ reply: string; provider: "gemini" | "rule_engine" }> {
+  if (!process.env.GEMINI_API_KEY?.trim()) {
     return { reply: fallbackReply, provider: "rule_engine" };
   }
 
-  // Build strictly minimal scoped context JSON (zero cross-agency or cross-role fields)
-  const agencyPenaltyRail = ws.agency.penaltyRail ?? resolvePenaltyRail(null, ws.agency);
-  const scopedContext = {
-    agency: {
-      name: ws.agency.name,
-      displayName: ws.agency.displayName,
-      phone: ws.agency.phone,
-      /** Split rails (0033): rent vs penalties/agency fees. Never blank. */
-      rentRail: (ws.agency.rentRail ?? resolveWorkspaceRentRail(ws.agency)).line || "",
-      penaltyRail: agencyPenaltyRailText(agencyPenaltyRail, ws.agency.phone),
-      // Omit blank legacy values so the model can never echo an empty Paybill.
-      paybillNumber: ws.agency.paybillNumber || undefined,
-      accountPrefix: ws.agency.accountPrefix || undefined,
-      currency: ws.agency.currency,
-    },
-    billingPeriod: ws.billingPeriod,
-    verifiedActor: {
-      role: identity.role,
-      name: identity.actorName,
-      scope: identity.scopeSummary,
-    },
-    plots: ws.plots.map((p) => ({
-      name: p.name,
-      location: p.location,
-      landlordName: p.landlordName,
-      rentRail:
-        (p.rentRail ?? resolveRentRail(p, ws.agency)).line ||
-        (p.terms.collectionMode === "direct_to_landlord"
-          ? "the landlord's own account (confirm with the desk)"
-          : "the agency receiving account (confirm with the desk)"),
-      penaltyRail:
-        (p.penaltyRail ?? resolvePenaltyRail(p, ws.agency)).line ||
-        agencyPenaltyRailText(agencyPenaltyRail, ws.agency.phone),
-      caretakerName: p.caretakerName || "None",
-      activeTenants: p.activeTenants,
-      expectedRent: identity.role === "tenant" ? undefined : p.expectedRent,
-      collectedRent: identity.role === "tenant" ? undefined : p.collectedRent,
-      balanceArrears: identity.role === "tenant" ? undefined : p.balanceArrears,
-      commissionAmount:
-        identity.role === "admin" || identity.role === "landlord"
-          ? p.commissionAmount
-          : undefined,
-      netLandlordPayable:
-        identity.role === "admin" || identity.role === "landlord"
-          ? p.netLandlordPayable
-          : undefined,
-      commissionDueToAgency:
-        identity.role === "admin" || identity.role === "landlord"
-          ? p.commissionReceivable
-          : undefined,
-    })),
-    tenants: ws.tenants.slice(0, 25).map((t) => ({
-      plotName: t.plotName,
-      unitNumber: t.unitNumber,
-      fullName: t.fullName,
-      phone: t.phone,
-      monthlyRent: t.monthlyRent,
-      paidForPeriod: t.paidForPeriod,
-      balanceForPeriod: t.balanceForPeriod,
-      rentDueDate: t.rentDueDate,
-      payRentTo:
-        (ws.plots.find((plot) => plot.id === t.plotId)?.rentRail ??
-          resolveRentRail(ws.plots.find((plot) => plot.id === t.plotId) ?? null, ws.agency)
-        ).line || tenantPayTo(t, ws.agency),
-      payPenaltyTo:
-        (ws.plots.find((plot) => plot.id === t.plotId)?.penaltyRail ?? agencyPenaltyRail).line ||
-        agencyPenaltyRailText(agencyPenaltyRail, ws.agency.phone),
-      status: t.status,
-      lockoutActive: t.lockoutActive,
-      lastMpesaCode: t.lastMpesaCode,
-    })),
-    policies: {
-      rentDue: `${ordinal(ws.agency.terms.rentDueDay)} of every month by default; each tenant row has its own rentDueDate`,
-      lockoutPenalty: "KES 1,000 + full outstanding arrears before unlocking",
-      tenancyAgreementFee: "KES 1,000",
-      vacateNotice: "30 days formal written notice",
-      automatedReminders: "Before and after the due date until paid",
-    },
+  const landlordPlotIds = identity.role === "landlord"
+    ? (await db.select({ id: plots.id, landlordName: plots.landlordName }).from(plots).where(eq(plots.agencyId, identity.agencyId)))
+        .filter((p) => p.landlordName.trim().toLowerCase() === (identity.landlordName ?? "").trim().toLowerCase())
+        .map((p) => p.id)
+    : [];
+
+  const toolIdentity: FinancialIdentity = {
+    verified: identity.role !== "guest",
+    source: "whatsapp",
+    role:
+      identity.role === "tenant" || identity.role === "landlord" || identity.role === "admin"
+        ? identity.role
+        : "guest",
+    agencyId: identity.agencyId,
+    actorName: identity.actorName,
+    phone: toWhatsAppPhone(senderPhone),
+    tenantId: identity.tenantId ?? "",
+    landlordName: identity.landlordName ?? "",
+    plotIds: landlordPlotIds,
+    staffUserId: identity.staffUserId ?? "",
+    staffRole: identity.staffRole ?? "",
+    portalToken: "",
   };
 
+  // The signed webhook supplied the phone, but send tools must target the
+  // registered number from the scoped records. resolveVerifiedIdentity has
+  // already matched that number; retain it via the caller below.
   try {
-    const model = process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini";
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        max_tokens: 380,
-        messages: [
-          {
-            role: "system",
-            content: `You are the official WhatsApp Property Management AI Assistant for ${ws.agency.name}.
-STRICT PRIVACY & RBAC RULES:
-1. Answer ONLY using the verified SCOPED_DATA below. NEVER invent numbers or mention data outside SCOPED_DATA.
-2. Verified caller role is "${identity.role}".
-   - If tenant: discuss ONLY their own unit/balance/receipts/policies. Refuse any request about other tenants, units, or landlord financials.
-   - If caretaker: NEVER reveal management commission or landlord payout totals, and refuse plot editing requests.
-   - If landlord: discuss ONLY their own plots, collections, tenant phones, commission, and net payout. Refuse plot editing or other landlords' data.
-   - If guest: provide ONLY public info — the agency desk, the penalty/agency-fee Till, and the
-     fact that rent Paybill/Account details are confirmed per verified unit. Never list plots,
-     tenants or balances.
-3. Keep replies concise, WhatsApp-friendly (clear bullet points, KES formatting).
-4. SPLIT PAYMENT RAILS — never mix them and never print an empty destination:
-   - RENT is paid to the rent rail for that tenant/plot (SCOPED_DATA plots[].rentRail or tenants[].payRentTo).
-   - LATE PENALTIES, viewing/commitment fees and agency charges go to agency.penaltyRailText
-     (the agency Till), never to the landlord's rent rail.
-   - If a rent rail is unknown, say the desk will confirm the account for the unit — never print
-     "Paybill" with an empty number, and never invent a Paybill or till number.
-SCOPED_DATA: ${JSON.stringify(scopedContext)}`,
-          },
-          { role: "user", content: userMessage },
-        ],
-      }),
+    const generated = await runGeminiAssistant({
+      messages: [{ role: "user", content: userMessage }],
+      identity: toolIdentity,
+      systemInstruction: `You are the official human WhatsApp property desk. Reply warmly and concisely in natural Kenyan English/light Swahili. Use KES. Call a live financial tool for any invoice, receipt, balance, landlord report or agency portfolio question. Never invent figures. If a request is outside the verified role, refuse briefly. If no tool is needed, use this safe rule-engine draft as factual context: ${fallbackReply}`,
     });
-
-    if (!res.ok) {
-      return { reply: fallbackReply, provider: "rule_engine" };
-    }
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const content = json.choices?.[0]?.message?.content?.trim();
-    if (!content) {
-      return { reply: fallbackReply, provider: "rule_engine" };
-    }
-    return { reply: content, provider: "openai" };
+    return { reply: generated.text, provider: "gemini" };
   } catch {
     return { reply: fallbackReply, provider: "rule_engine" };
   }
@@ -835,6 +776,8 @@ export async function processWhatsAppAiChat(
           landlordName: identity.landlordName,
           caretakerName: identity.caretakerName,
           tenantId: identity.tenantId,
+          staffUserId: identity.staffUserId,
+          staffRole: identity.staffRole,
         }
   );
 
@@ -843,9 +786,9 @@ export async function processWhatsAppAiChat(
   // If privacy guard tripped, never even invoke LLM — respond deterministically with hard block
   const finalOutput = ruleResult.privacyBlocked
     ? { reply: ruleResult.reply, provider: "rule_engine" as const }
-    : await tryOpenAiScopedReply(
+    : await tryGeminiScopedReply(
         identity,
-        scopedWs,
+        req.senderPhone ?? "",
         req.message,
         ruleResult.reply
       );

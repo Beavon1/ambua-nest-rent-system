@@ -2314,6 +2314,33 @@ export const whatsappTemplates = pgTable(
   ]
 );
 
+/**
+ * Short-lived OTP challenges used only by the public AI desk before it may
+ * disclose a financial report. The plaintext code is never stored. A challenge
+ * is bound to one canonical Kenyan phone and the browser receives only its
+ * random id in an httpOnly cookie.
+ */
+export const assistantOtpChallenges = pgTable(
+  "assistant_otp_challenges",
+  {
+    id: text("id").primaryKey(),
+    phone: text("phone").notNull(),
+    codeHash: text("code_hash").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_assistant_otp_phone").on(table.phone, table.createdAt),
+    index("idx_assistant_otp_expires").on(table.expiresAt),
+  ]
+);
+
+export type AssistantOtpChallengeRow = typeof assistantOtpChallenges.$inferSelect;
 export type WhatsAppConnectionRow = typeof whatsappConnections.$inferSelect;
 export type WhatsAppAutomationRow = typeof whatsappAutomation.$inferSelect;
 export type WhatsAppOptOutRow = typeof whatsappOptOuts.$inferSelect;

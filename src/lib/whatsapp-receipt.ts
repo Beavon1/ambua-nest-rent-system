@@ -22,6 +22,7 @@ import { writeAuditLog } from "./audit";
 import { chargeLabel, rentCredit, waterCredit } from "./payment-allocation";
 import { netWater } from "./water-balance";
 import { recordWhatsAppMessage } from "./whatsapp-log";
+import { sendWhatsAppText } from "./whatsapp-send";
 
 export interface WhatsAppReceiptFormatInput {
   agencyName: string;
@@ -249,80 +250,45 @@ export async function dispatchWhatsAppReceipt(options: {
   const waPhone = toWhatsAppPhone(tenantPhone);
   const waLink = buildWhatsAppLink(tenantPhone, receiptText);
 
-  const accessToken = process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() || "";
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || "";
-  const apiVersion = process.env.WHATSAPP_API_VERSION?.trim() || "v20.0";
-  const cloudConfigured = Boolean(accessToken && phoneNumberId);
-
   const nowIso = new Date().toISOString();
   let status: WhatsAppReceiptStatus = "manual_ready";
   let sentAt = "";
   let errorMsg = "";
   let messageId = "";
+  let cloudConfigured = false;
+  let deliveryLogged = false;
 
   if (mode === "manual_sent") {
     status = "sent";
     sentAt = nowIso;
     messageId = `wa-manual-${Date.now()}`;
-  } else if (!waPhone) {
+  } else if (!waPhone || !plot) {
     status = "failed";
     errorMsg = "Tenant has no valid WhatsApp phone number on file.";
   } else if (mode === "auto" && agency && agency.whatsappAutoSend === false) {
     status = "manual_ready";
     errorMsg = "Auto-send paused in Settings — ready for one-click WhatsApp send.";
-  } else if (cloudConfigured) {
-    try {
-      const response = await fetch(
-        `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            messaging_product: "whatsapp",
-            recipient_type: "individual",
-            to: waPhone,
-            type: "text",
-            text: {
-              preview_url: false,
-              body: receiptText,
-            },
-          }),
-        }
-      );
-
-      const json = (await response.json().catch(() => ({}))) as {
-        messages?: Array<{ id?: string }>;
-        error?: { message?: string };
-      };
-
-      if (response.ok) {
-        status = "sent";
-        sentAt = nowIso;
-        messageId = json.messages?.[0]?.id || `wa-cloud-${Date.now()}`;
-      } else {
-        status = "failed";
-        errorMsg =
-          json.error?.message ||
-          `WhatsApp Cloud API returned HTTP ${response.status}`;
-      }
-    } catch (err) {
-      status = "failed";
-      errorMsg =
-        err instanceof Error
-          ? err.message
-          : "Network error calling WhatsApp Business Cloud API.";
-    }
   } else {
-    status = "manual_ready";
-    errorMsg =
-      "WhatsApp Cloud API env vars not configured — one-click wa.me receipt ready.";
+    // Multi-tenant safe path: this resolves the owning agency's encrypted WABA
+    // credentials. Only the platform-owner workspace may use deployment creds.
+    const sent = await sendWhatsAppText({
+      agencyId: plot.agencyId,
+      to: waPhone,
+      body: receiptText,
+      relatedType: "payment",
+      relatedId: payment.id,
+      templateName: "rent_receipt",
+    });
+    deliveryLogged = true;
+    cloudConfigured = sent.provider === "cloud";
+    messageId = sent.waMessageId;
+    errorMsg = sent.error;
+    status = sent.status === "sent" ? "sent" : sent.status === "failed" ? "failed" : "manual_ready";
+    sentAt = status === "sent" ? nowIso : "";
   }
 
   // Delivery log entry (queued/sent/delivered/read is advanced by the webhook).
-  if (plot && tenant) {
+  if (plot && tenant && !deliveryLogged) {
     await recordWhatsAppMessage({
       agencyId: plot.agencyId,
       direction: "outbound",

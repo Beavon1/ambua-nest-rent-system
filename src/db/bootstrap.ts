@@ -40,7 +40,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  *                rent-collection/repair-settlement modes with auto-approve
  *                limits, and three-party dispatch state on maintenance tickets.
  */
-export const BOOTSTRAP_VERSION = "2026-12-29.4";
+export const BOOTSTRAP_VERSION = "2026-12-31.1";
 
 export interface BootstrapStatus {
   version: string;
@@ -4475,6 +4475,24 @@ $$ LANGUAGE plpgsql`,
     // (/images/founder-beavon-atambo.png). Data only; the UI falls back to the
     // founder's initials whenever the URL is empty or the image fails to load.
     for (const statement of FOUNDER_PORTRAIT_DDL) await client.query(statement);
+
+    // 0035 — short-lived, hashed OTP challenges for public financial queries.
+    // Authenticated sessions, portal links and signed WhatsApp webhooks bypass
+    // this table because their identity is already server-verified.
+    for (const statement of [
+      `CREATE TABLE IF NOT EXISTS assistant_otp_challenges (
+        id TEXT PRIMARY KEY,
+        phone TEXT NOT NULL,
+        code_hash TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        expires_at TIMESTAMPTZ NOT NULL,
+        verified_at TIMESTAMPTZ,
+        consumed_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_assistant_otp_phone ON assistant_otp_challenges(phone, created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_assistant_otp_expires ON assistant_otp_challenges(expires_at)`,
+    ]) await client.query(statement);
 
     // Beavon Atambo / Ambua Nest Realty (+254 722 712 935) is the verified
     // primary agency profile on the marketplace. Optional: a stale schema must

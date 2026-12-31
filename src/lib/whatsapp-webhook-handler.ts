@@ -23,12 +23,6 @@ import {
   recordWhatsAppMessage,
 } from "./whatsapp-log";
 import { sendWhatsAppText } from "./whatsapp-send";
-import { dispatchWhatsApp } from "./whatsapp-dispatch";
-import {
-  buildLandlordPortfolioSummary,
-  findLandlordByPhone,
-  formatLandlordPortfolioMessage,
-} from "./landlord-portfolio";
 import { toWhatsAppMsisdn } from "./phone";
 import { decryptSecret } from "./whatsapp-crypto";
 import {
@@ -340,36 +334,6 @@ export async function handleWhatsAppWebhook(
               intent: "promo_opt_out",
               automation: "promo_stop",
               cloudReplied: true,
-            });
-            await withDatabaseReady(() => touchConnectionEvent(route.connectionId));
-            continue;
-          }
-
-          const landlord = await withDatabaseReady(() =>
-            findLandlordByPhone(agencyId, from)
-          );
-          if (landlord) {
-            const summary = await withDatabaseReady(() =>
-              buildLandlordPortfolioSummary(agencyId, landlord)
-            );
-            const portalUrl = summary.portalToken
-              ? `${request.nextUrl.origin}/portal/landlord/${summary.portalToken}`
-              : "";
-            const body = formatLandlordPortfolioMessage({ summary, portalUrl });
-            const digest = await dispatchWhatsApp({
-              agencyId,
-              to: from,
-              body,
-              idempotencyKey: `landlord-portfolio:${waMessageId}`,
-              urgent: true,
-            });
-            processed.push({
-              from,
-              agencyId,
-              role: "landlord",
-              intent: "portfolio_update",
-              automation: "landlord_portfolio",
-              cloudReplied: digest.outcome === "sent",
             });
             await withDatabaseReady(() => touchConnectionEvent(route.connectionId));
             continue;

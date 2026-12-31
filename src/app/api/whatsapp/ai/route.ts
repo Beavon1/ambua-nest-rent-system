@@ -13,6 +13,7 @@ import {
   type VerifiedWhatsAppRole,
 } from "@/lib/whatsapp-ai";
 import { sanitizeMultilineText } from "@/lib/sanitize";
+import { resolveFinancialIdentity } from "@/lib/assistant-financial-tools";
 
 export const dynamic = "force-dynamic";
 
@@ -64,9 +65,9 @@ export async function GET(request: NextRequest) {
         process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() &&
           process.env.WHATSAPP_PHONE_NUMBER_ID?.trim()
       );
-      const openAiConfigured = Boolean(process.env.OPENAI_API_KEY?.trim());
+      const geminiConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
 
-      return { logs: rows, cloudConfigured, openAiConfigured };
+      return { logs: rows, cloudConfigured, geminiConfigured };
     });
 
     return Response.json(data);
@@ -111,10 +112,17 @@ export async function POST(request: NextRequest) {
       effectiveTenantId = actor.tenantId;
     }
 
+    // The simulator's sender number is resolved from the authenticated account,
+    // never trusted from the request body. This also gives send-report tools the
+    // registered WhatsApp destination for the current owner/team member.
+    const financialIdentity = await withDatabaseReady(() =>
+      resolveFinancialIdentity({ actor })
+    );
+
     const result = await withDatabaseReady(() =>
       processWhatsAppAiChat({
         agencyId: actor.agencyId,
-        senderPhone: parsed.data.senderPhone,
+        senderPhone: financialIdentity.phone,
         message: sanitizeMultilineText(parsed.data.message, 2000),
         channel: "simulator",
         billingPeriod: parsed.data.billingPeriod,

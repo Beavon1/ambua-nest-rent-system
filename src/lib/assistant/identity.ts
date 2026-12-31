@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { agencies, agencyUsers, tenants } from "@/db/schema";
 import { and, eq } from "drizzle-orm";
 import { toWhatsAppPhone } from "@/lib/format";
-import { resolveActorContext } from "@/lib/rbac";
+import { resolveActorContext, type ActorContext } from "@/lib/rbac";
 import { resolvePortalLink } from "@/lib/portal-link-server";
 import { resolveOtpSessionIdentity } from "./otp";
 
@@ -146,7 +146,10 @@ export async function resolveAssistantIdentity(
     if (byPortal) return byPortal;
   }
 
-  // 4. Authenticated dashboard session.
+  // 4. Authenticated dashboard session — the same `ambua_session` cookie
+  //    `/api/workspace` reads via `resolveActorContext`. An agency admin or
+  //    team member already signed into `/dashboard` is verified automatically
+  //    for their `agencyId`; they never need the WhatsApp OTP.
   if (request) {
     const bySession = await resolveIdentityBySession(request);
     if (bySession) return bySession;
@@ -284,11 +287,20 @@ export async function resolveIdentityByPortalToken(
   return null;
 }
 
-/** Resolves an authenticated dashboard session into an assistant identity. */
-export async function resolveIdentityBySession(
-  request: NextRequest
-): Promise<AssistantIdentity | null> {
-  const actor = await resolveActorContext(request);
+/**
+ * Maps a server-resolved dashboard actor into an assistant identity.
+ *
+ * This is the "already logged in" path: an agency admin or team member signed
+ * into `/dashboard` (the same `ambua_session` cookie `/api/workspace` reads)
+ * is verified automatically for their `agencyId` — no WhatsApp OTP needed.
+ *
+ * Pure and synchronous on purpose, so the session decision can be unit-tested
+ * without a database or a request object. `resolveIdentityBySession` only has
+ * to read the cookie and hand over the actor.
+ */
+export function assistantIdentityFromActor(
+  actor: ActorContext
+): AssistantIdentity | null {
   if (!actor.authenticated || !actor.agencyId) return null;
 
   if (actor.role === "admin") {
@@ -341,6 +353,14 @@ export async function resolveIdentityBySession(
 
   // Caretaker and scout sessions get no financial scope.
   return null;
+}
+
+/** Resolves an authenticated dashboard session into an assistant identity. */
+export async function resolveIdentityBySession(
+  request: NextRequest
+): Promise<AssistantIdentity | null> {
+  const actor = await resolveActorContext(request);
+  return assistantIdentityFromActor(actor);
 }
 
 /**

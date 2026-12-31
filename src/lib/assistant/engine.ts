@@ -1,4 +1,9 @@
-import { GoogleGenAI, type Content, type Part } from "@google/genai";
+import {
+  GoogleGenAI,
+  type Content,
+  type FunctionCall,
+  type Part,
+} from "@google/genai";
 import { createToolRuntime } from "./tools";
 import type { AssistantIdentity } from "./identity";
 import { deskContactPhrase, type AssistantBranding } from "./branding";
@@ -18,13 +23,67 @@ import {
  */
 
 /**
- * Fast model by default. `gemini-helium` added multi-second latency to every
- * turn, which is fatal for a chat widget; `gemini-2.5-flash` answers in
- * 1–2 seconds. Override with `ASSISTANT_MODEL` when a workspace wants a
- * different tier.
+ * Fast model by default.
+ *
+ * `gemini-2.5-flash` was retired for new API keys, which is why the desk fell
+ * back to "Sorry, something went wrong on my side": every call returned
+ * `404 NOT_FOUND — This model models/gemini-2.5-flash is no longer available to
+ * new users. Please update your code to use models/gemini-3.5-flash-lite`.
+ * The desk now runs on `gemini-3.5-flash-lite`, overridable per deployment with
+ * `GEMINI_MODEL` (the older `ASSISTANT_MODEL` name is still honoured).
  */
+export const DEFAULT_ASSISTANT_MODEL = "gemini-3.5-flash-lite";
+
+/**
+ * Replacements tried, in order, when the configured model answers 404
+ * NOT_FOUND (retired / renamed / not enabled for this key). The first entry is
+ * the same fast model the desk wants; the second is Google's rolling alias so a
+ * future retirement cannot take the widget down again.
+ */
+export const ASSISTANT_MODEL_FALLBACKS = [
+  "gemini-3.5-flash-lite",
+  "gemini-flash-latest",
+] as const;
+
 export const ASSISTANT_MODEL =
-  (process.env.ASSISTANT_MODEL ?? "").trim() || "gemini-2.5-flash";
+  (process.env.GEMINI_MODEL ?? "").trim() ||
+  (process.env.ASSISTANT_MODEL ?? "").trim() ||
+  DEFAULT_ASSISTANT_MODEL;
+
+/**
+ * Upstream capability memory, per process.
+ *
+ *   * `retiredModels` — models the API has already 404'd, so later turns go
+ *     straight to the working replacement instead of paying for the failed hop.
+ *   * `thinkingUnsupported` — models that rejected `thinkingConfig` with a 400,
+ *     so the optional knob is not sent to them again.
+ */
+const retiredModels = new Set<string>();
+const thinkingUnsupported = new Set<string>();
+
+/** The model to try first right now (skips any model already 404'd). */
+export function resolveAssistantModel(): string {
+  if (!retiredModels.has(ASSISTANT_MODEL)) return ASSISTANT_MODEL;
+  return (
+    ASSISTANT_MODEL_FALLBACKS.find((model) => !retiredModels.has(model)) ??
+    ASSISTANT_MODEL_FALLBACKS[0]
+  );
+}
+
+/** Next untried replacement after a 404, or null when every one is exhausted. */
+function nextModelAfter404(model: string): string | null {
+  for (const candidate of ASSISTANT_MODEL_FALLBACKS) {
+    if (candidate === model || retiredModels.has(candidate)) continue;
+    return candidate;
+  }
+  return null;
+}
+
+/** Test hook: forget capability probes so a suite can re-exercise both paths. */
+export function resetAssistantModelState(): void {
+  retiredModels.clear();
+  thinkingUnsupported.clear();
+}
 
 /**
  * Whole-turn ceiling for Gemini calls. A stalled upstream request must never
@@ -96,13 +155,57 @@ export function thinkingConfigFor(
   return /flash/i.test(model) ? { thinkingBudget: 0 } : undefined;
 }
 
+/**
+ * HTTP-ish status of an SDK/API error. `ApiError` puts it on `status`; wrapped
+ * or proxied errors often only carry it inside the JSON body in `message`, e.g.
+ * `Error [ApiError]: {"error":{"code":404,"message":"...","status":"NOT_FOUND"}}`.
+ */
+function errorStatus(error: unknown): number | null {
+  if (!error || typeof error !== "object") return null;
+  const e = error as {
+    status?: unknown;
+    code?: unknown;
+    error?: { code?: unknown; status?: unknown };
+    message?: unknown;
+  };
+  for (const candidate of [
+    e.status,
+    e.code,
+    e.error?.code,
+    e.error?.status,
+  ]) {
+    if (typeof candidate === "number" && Number.isFinite(candidate)) {
+      return candidate;
+    }
+  }
+  const message = String(e.message ?? "");
+  const match = message.match(/"?code"?\s*[:=]\s*(\d{3})/);
+  return match ? Number(match[1]) : null;
+}
+
 function isInvalidArgument(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const e = error as { status?: unknown; code?: unknown; message?: unknown };
   return (
     e.status === 400 ||
     e.code === 400 ||
+    errorStatus(error) === 400 ||
     /INVALID_ARGUMENT|"code":\s*400/.test(String(e.message ?? ""))
+  );
+}
+
+/**
+ * `404 NOT_FOUND` means the *model name* is not usable for this API key —
+ * retired ("no longer available to new users"), renamed, or not enabled. The
+ * only sensible repair is to retry with a supported model.
+ */
+function isNotFound(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const status = errorStatus(error);
+  // A definitive non-404 status wins: a model that answered 400 is not retired.
+  if (status !== null) return status === 404;
+  return /NOT_FOUND|no longer available|is not found|does not exist/i.test(
+    String((error as { message?: unknown }).message ?? "")
   );
 }
 
@@ -112,6 +215,18 @@ function ai(): GoogleGenAI {
     client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
   }
   return client;
+}
+
+/**
+ * Test seam. `scripts/test-assistant-tools.ts` swaps in a stub client to
+ * exercise the 404 / 400 recovery paths and the round-2 tool history without a
+ * network call. Application code never calls this: pass `null` to fall back to
+ * the real SDK client.
+ */
+export function setAssistantModelClientForTests(
+  next: GoogleGenAI | null
+): void {
+  client = next;
 }
 
 export function isAssistantModelConfigured(): boolean {
@@ -174,22 +289,23 @@ export async function runAssistantTurn(
   // One deadline covers every tool round, so a multi-round tool flow cannot
   // stretch the turn past the ceiling either.
   const deadline = Date.now() + ASSISTANT_TIMEOUT_MS;
-  // Set after a 400 so the retry drops the optional thinking knob.
-  let thinkingEnabled = true;
 
-  const callModel = (
+  const generateOnce = (
     turnContents: Content[],
-    withTools: boolean
-  ) => {
-    const thinking = thinkingEnabled ? thinkingConfigFor(ASSISTANT_MODEL) : undefined;
-    return ai().models.generateContent({
-      model: ASSISTANT_MODEL,
+    model: string,
+    withTools: boolean,
+    thinking: { thinkingBudget: number } | undefined
+  ) =>
+    ai().models.generateContent({
+      model,
       contents: turnContents,
       config: {
         systemInstruction,
         temperature: 0.7,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         // Thinking off on Flash: the desk needs a fast reply, not a chain of thought.
+        // Only sent where it is supported (see `thinkingConfigFor`), and dropped
+        // automatically if the model rejects it.
         ...(thinking ? { thinkingConfig: thinking } : {}),
         // Client-side abort for a stalled upstream call. The SDK cancels the
         // HTTP request; the catch below turns it into a clean fallback.
@@ -204,23 +320,87 @@ export async function runAssistantTurn(
           : {}),
       },
     });
+
+  /**
+   * Calls the model and repairs the two *recoverable* upstream refusals — the
+   * only ones where retrying can succeed:
+   *
+   *   1. `404 NOT_FOUND` — the configured model name is not usable for this
+   *      API key (retired, renamed, or not enabled). Retry once with the next
+   *      supported model and remember the switch, so this turn answers instead
+   *      of degrading to "something went wrong on my side", and later turns go
+   *      straight to the working model.
+   *   2. `400 INVALID_ARGUMENT` on a request that carried `thinkingConfig` —
+   *      retry the identical request without the optional thinking knob.
+   *
+   * Anything else is rethrown to the turn-level catch, which returns the
+   * user-facing fallback.
+   */
+  const callModel = async (turnContents: Content[], withTools: boolean) => {
+    let model = resolveAssistantModel();
+    let thinking = thinkingUnsupported.has(model)
+      ? undefined
+      : thinkingConfigFor(model);
+    let lastError: unknown = null;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await generateOnce(turnContents, model, withTools, thinking);
+      } catch (error) {
+        lastError = error;
+
+        const fallbackModel = isNotFound(error) ? nextModelAfter404(model) : null;
+        if (fallbackModel) {
+          console.error("[/api/assistant] error:", error);
+          console.error(
+            `[/api/assistant] model ${model} is not available for this key; retrying with ${fallbackModel}`
+          );
+          retiredModels.add(model);
+          model = fallbackModel;
+          thinking = thinkingUnsupported.has(model)
+            ? undefined
+            : thinkingConfigFor(model);
+          continue;
+        }
+
+        if (thinking && isInvalidArgument(error)) {
+          console.error("[/api/assistant] error:", error);
+          console.error(
+            `[/api/assistant] model ${model} rejected thinkingConfig; retrying without it`
+          );
+          thinkingUnsupported.add(model);
+          thinking = undefined;
+          continue;
+        }
+
+        throw error;
+      }
+    }
+
+    throw lastError ?? new Error("assistant model unavailable");
   };
 
   try {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-      let response;
-      try {
-        response = await callModel(contents, true);
-      } catch (error) {
-        if (!isInvalidArgument(error) || !thinkingConfigFor(ASSISTANT_MODEL)) {
-          throw error;
-        }
-        console.error("[/api/assistant] error:", error);
-        thinkingEnabled = false;
-        response = await callModel(contents, true);
-      }
+      const response = await callModel(contents, true);
 
-      const calls = response.functionCalls ?? [];
+      /**
+       * Round-2 compatibility: the function calls are read straight out of
+       * `candidate.content.parts`, so the model turn we echo back is the one
+       * Gemini produced — including any `thought` / `thoughtSignature` parts.
+       * Rebuilding a "clean" turn from `response.functionCalls` (name + args
+       * only) drops those signatures, and `gemini-3.5-flash-lite` then rejects
+       * the following `functionResponse` with a 400, which is what broke
+       * `lookup_agent_portfolio_report` / `lookup_tenant_invoice`.
+       */
+      const candidateContent = response.candidates?.[0]?.content;
+      const candidateParts = candidateContent?.parts ?? [];
+      const calls: FunctionCall[] =
+        candidateParts.filter((part) => Boolean(part.functionCall)).length > 0
+          ? candidateParts
+              .map((part) => part.functionCall)
+              .filter((call): call is FunctionCall => Boolean(call))
+          : response.functionCalls ?? [];
 
       if (calls.length === 0) {
         const text = response.text?.trim();
@@ -233,9 +413,17 @@ export async function runAssistantTurn(
         };
       }
 
-      // Echo the model's own turn back into the history, then answer each call.
-      const modelContent = response.candidates?.[0]?.content;
-      if (modelContent) contents.push(modelContent);
+      // Echo the model's own turn back verbatim, then answer each call. If the
+      // SDK gave us calls but no raw content, synthesise the model turn from
+      // the calls: a `functionResponse` with no preceding model turn is a 400.
+      if (candidateContent && candidateParts.length > 0) {
+        contents.push(candidateContent);
+      } else {
+        contents.push({
+          role: "model",
+          parts: calls.map((call) => ({ functionCall: call })),
+        });
+      }
 
       const responseParts: Part[] = [];
       for (const call of calls) {
@@ -246,6 +434,9 @@ export async function runAssistantTurn(
           functionResponse: {
             name,
             response: result.data,
+            // Echo the call id when the model supplied one, so the pairing of
+            // call → response stays unambiguous across multi-tool rounds.
+            ...(call.id ? { id: call.id } : {}),
           },
         });
       }

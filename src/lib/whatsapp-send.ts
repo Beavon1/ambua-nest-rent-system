@@ -199,6 +199,60 @@ export function sanitizeTemplateParameter(value: string, max = 240): string {
   return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned;
 }
 
+/** Meta's hard limit for a WhatsApp text message. */
+export const WHATSAPP_TEXT_LIMIT = 4096;
+
+/**
+ * Leaving headroom under `WHATSAPP_TEXT_LIMIT`: the report header and the
+ * per-plot breakdown can grow, and a body that lands exactly on the limit is
+ * rejected by Graph.
+ */
+const SAFE_TEXT_LIMIT = 4000;
+
+/**
+ * Cleans a free-form WhatsApp text body so Graph never answers
+ * `(#100) Invalid parameter`:
+ *
+ *  - strips NUL and the other C0/C1 control characters Meta refuses (newline
+ *    and tab are kept — they are valid message formatting);
+ *  - normalises Windows line endings and collapses 3+ blank lines;
+ *  - trims and caps the result well under the 4096-character limit.
+ *
+ * Pure and exported so the assistant tool layer can apply exactly the same
+ * rule before it builds its delivery payload.
+ */
+export function sanitizeWhatsAppTextBody(
+  body: string | null | undefined,
+  max: number = SAFE_TEXT_LIMIT
+): string {
+  const cleaned = (body ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!cleaned) return "";
+  if (cleaned.length <= max) return cleaned;
+  return `${cleaned.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
+/**
+ * Graph API v21+ text payload. Kept in one place so every send path sends the
+ * exact shape Meta expects: `messaging_product`, `recipient_type`, `type` and
+ * `text.body` (with link preview off).
+ */
+export function buildTextMessagePayload(
+  msisdn: string,
+  body: string
+): Record<string, unknown> {
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: msisdn,
+    type: "text",
+    text: { preview_url: false, body },
+  };
+}
+
 function msisdnOrError(to: string): string {
   return toWhatsAppMsisdn(to);
 }
@@ -218,7 +272,12 @@ export async function sendWhatsAppText(
    * token — an external agency never borrows Ambua Nest's number.
    */
   const config = await resolveWhatsAppConfig(input.agencyId);
-  const body = input.body ?? "";
+  /**
+   * Clean the body before it is logged or handed to Graph. Meta rejects a text
+   * carrying NUL/control characters (or one past the 4096 limit) with
+   * `(#100) Invalid parameter`, which is exactly what Render logged.
+   */
+  const body = sanitizeWhatsAppTextBody(input.body);
   const queueId = (
     await enqueueOutbound({
       agencyId: input.agencyId,
@@ -260,6 +319,41 @@ export async function sendWhatsAppText(
       errorCode: 0,
       provider: "manual",
       waLinkTo: "",
+      body,
+    };
+  }
+
+  // An empty body is another `(#100) Invalid parameter` waiting to happen, so
+  // fail before the HTTP call instead of paying for Meta's rejection.
+  if (!body) {
+    const reason = "The message body is empty.";
+    const logged = await recordWhatsAppMessage({
+      agencyId: input.agencyId,
+      direction: "outbound",
+      waMessageId: `wa-failed-${crypto.randomUUID().slice(0, 12)}`,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      recipientPhone: msisdn,
+      templateName: input.templateName,
+      bodyPreview: "",
+      status: "failed",
+      error: reason,
+      provider: "manual",
+    });
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "failed",
+      error: reason,
+    });
+    return {
+      status: "failed",
+      waMessageId: "",
+      logId: logged.id,
+      error: reason,
+      errorCode: 0,
+      provider: "manual",
+      waLinkTo: msisdn,
       body,
     };
   }
@@ -362,13 +456,7 @@ export async function sendWhatsAppText(
           Authorization: `Bearer ${config.accessToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          recipient_type: "individual",
-          to: msisdn,
-          type: "text",
-          text: { preview_url: false, body },
-        }),
+        body: JSON.stringify(buildTextMessagePayload(msisdn, body)),
       }
     );
 
@@ -494,7 +582,9 @@ export async function sendWhatsAppTemplate(
   const parameters = input.bodyParameters.map((value) =>
     sanitizeTemplateParameter(value)
   );
-  const preview = input.bodyPreview || `[template:${input.templateName}]`;
+  const preview =
+    sanitizeWhatsAppTextBody(input.bodyPreview) ||
+    `[template:${input.templateName}]`;
   const queueId = (
     await enqueueOutbound({
       agencyId: input.agencyId,
@@ -750,7 +840,7 @@ export async function logQueuedWhatsAppMessage(input: {
     relatedId: input.relatedId,
     recipientPhone: msisdn || input.to,
     templateName: input.templateName,
-    bodyPreview: input.body ?? "",
+    bodyPreview: sanitizeWhatsAppTextBody(input.body),
     status: "queued",
     provider: "manual",
   });

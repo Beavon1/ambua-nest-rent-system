@@ -11,9 +11,9 @@ type ChatMessage = {
 };
 
 const QUICK_REPLIES = [
-  "Available bedsitters in Eldoret?",
-  "1-bedroom houses available?",
-  "How does house scouting work?",
+  "Natafuta bedsitter iko na maji poa",
+  "1BR around West Indies ama Langas?",
+  "How much is the viewing fee?",
 ];
 
 function nowTime() {
@@ -53,7 +53,7 @@ export function PortalAiAssistant() {
     {
       role: "assistant",
       content:
-        "Habari! 👋 Welcome to Ambua Nest Realty Eldoret. Looking for a bedsitter, 1-bedroom, or shop—or need help with your rent portal?",
+        "Habari! 👋 Welcome to Ambua Nest. Unatafuta keja around Eldoret ama unahitaji usaidizi na portal? Niambie tu.",
       time: nowTime(),
     },
   ]);

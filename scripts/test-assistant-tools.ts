@@ -12,11 +12,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  assistantIdentityFromActor,
   canSeeAgencyPortfolio,
   normalizeKenyanPhone,
   samePhone,
   type AssistantIdentity,
 } from "../src/lib/assistant/identity";
+import type { ActorContext } from "../src/lib/rbac";
 
 function identity(overrides: Partial<AssistantIdentity>): AssistantIdentity {
   return {
@@ -232,4 +234,78 @@ test("an empty or malformed OTP session resolves to nobody", async () => {
   assert.equal(await resolveOtpSessionIdentity("   "), null);
   // Too short to be one of our 32-byte tokens.
   assert.equal(await resolveOtpSessionIdentity("abc"), null);
+});
+
+function actor(overrides: Partial<ActorContext>): ActorContext {
+  return {
+    authenticated: true,
+    role: "admin",
+    agencyId: "agency-a",
+    userId: "",
+    staffRole: "",
+    agencyExplicit: true,
+    landlordName: "",
+    caretakerName: "",
+    tenantId: "",
+    actorName: "",
+    sessionId: "",
+    expiresAt: "",
+    ...overrides,
+  };
+}
+
+test("a logged-in dashboard session auto-verifies without OTP", () => {
+  // Agency owner / legacy shared-code login.
+  const owner = assistantIdentityFromActor(
+    actor({ actorName: "Beavon", staffRole: "" })
+  );
+  assert.equal(owner?.verified, true);
+  assert.equal(owner?.source, "session");
+  assert.equal(owner?.agencyId, "agency-a");
+  assert.equal(owner?.role, "admin");
+  assert.equal(owner?.staffRole, "agency_owner");
+
+  // Team member (office manager) — verified for the same workspace.
+  const manager = assistantIdentityFromActor(
+    actor({ actorName: "Daniel", userId: "user-1", staffRole: "office_manager" })
+  );
+  assert.equal(manager?.verified, true);
+  assert.equal(manager?.role, "admin");
+  assert.equal(manager?.staffUserId, "user-1");
+  assert.equal(manager?.staffRole, "office_manager");
+
+  // Landlord and tenant portal sessions carry their own scope.
+  const landlord = assistantIdentityFromActor(
+    actor({ role: "landlord", landlordName: "Benedict Nyatangi" })
+  );
+  assert.equal(landlord?.verified, true);
+  assert.equal(landlord?.role, "landlord");
+  assert.equal(landlord?.landlordName, "Benedict Nyatangi");
+
+  const tenant = assistantIdentityFromActor(
+    actor({ role: "tenant", tenantId: "ten-1", actorName: "Grace" })
+  );
+  assert.equal(tenant?.verified, true);
+  assert.equal(tenant?.role, "tenant");
+  assert.equal(tenant?.tenantId, "ten-1");
+});
+
+test("caretaker, scout and signed-out sessions get no financial scope", () => {
+  assert.equal(
+    assistantIdentityFromActor(actor({ role: "caretaker", caretakerName: "Dan" })),
+    null
+  );
+  assert.equal(
+    assistantIdentityFromActor(actor({ role: "scout_only", userId: "scout-1" })),
+    null
+  );
+  assert.equal(
+    assistantIdentityFromActor(actor({ authenticated: false })),
+    null
+  );
+  // A session with no workspace is never verified.
+  assert.equal(
+    assistantIdentityFromActor(actor({ agencyId: "" })),
+    null
+  );
 });

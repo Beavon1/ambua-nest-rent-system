@@ -17,6 +17,7 @@ import {
   resolveIdentityByPhone,
 } from "@/lib/assistant/identity";
 import { runAssistantTurn } from "@/lib/assistant/engine";
+import { getLiveAvailableUnits } from "@/lib/assistant/listings";
 
 export const dynamic = "force-dynamic";
 
@@ -71,33 +72,6 @@ function readMessages(raw: unknown): ChatMessage[] {
       role: m.role === "assistant" ? ("assistant" as const) : ("user" as const),
       content: m.content.slice(0, 2000),
     }));
-}
-
-async function getLiveAvailableUnits(): Promise<string> {
-  try {
-    const baseUrl =
-      process.env.NEXT_PUBLIC_APP_URL || "https://portal.ambuanestrealty.co.ke";
-    const res = await fetch(`${baseUrl}/api/public/listings?limit=25`, {
-      cache: "no-store",
-    });
-    if (!res.ok) return "";
-
-    const data = await res.json();
-    const rows = Array.isArray(data)
-      ? data
-      : data.listings || data.houses || data.items || [];
-    if (!Array.isArray(rows) || rows.length === 0) return "";
-
-    return rows
-      .slice(0, 25)
-      .map(
-        (u: Record<string, unknown>) =>
-          `- ID: ${u.id} | Title: ${u.title || u.name} | Type: ${u.unitType || u.type} | Area: ${u.eldoretArea || u.area || u.location} | Rent: KES ${u.monthlyRentKes ?? u.rent ?? u.price}/mo | Link: /houses/${u.id}`
-      )
-      .join("\n");
-  } catch {
-    return "";
-  }
 }
 
 export async function POST(request: NextRequest) {
@@ -243,15 +217,21 @@ export async function POST(request: NextRequest) {
     const bodyOtpSession =
       typeof body.otpSession === "string" ? body.otpSession : "";
 
-    const identity = await withDatabaseReady(() =>
-      resolveAssistantIdentity({
-        request,
-        portalToken,
-        otpSessionToken: otpCookie || bodyOtpSession,
-      })
-    );
-
-    const liveUnits = await getLiveAvailableUnits();
+    /**
+     * Identity and the public listings feed are independent, so they run
+     * together. Both are cheap now: the feed is a cached, indexed PostgreSQL
+     * query rather than a loopback HTTP request to this same server.
+     */
+    const [identity, liveUnits] = await Promise.all([
+      withDatabaseReady(() =>
+        resolveAssistantIdentity({
+          request,
+          portalToken,
+          otpSessionToken: otpCookie || bodyOtpSession,
+        })
+      ),
+      getLiveAvailableUnits(),
+    ]);
 
     const turn = await withDatabaseReady(() =>
       runAssistantTurn({

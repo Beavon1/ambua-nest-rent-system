@@ -101,7 +101,9 @@ test("featured multi-area chips and Scout filters share canonical locations", ()
   if (all.ok) assert.equal(all.data.preferredAreas.length, ELDORET_AREAS.length);
   const portal = readFileSync("src/components/scout/ScoutPortal.tsx", "utf8");
   const board = readFileSync("src/components/marketplace/ClientRequestsTab.tsx", "utf8");
-  assert.match(portal, /Client Requests \(\{openRequestCount\}\)/);
+  // Item 2 of the multi-tenant release renamed this board "House Requests";
+  // the badge still carries the live open count fetched with `countOnly=1`.
+  assert.match(portal, /House Requests \(\{openRequestCount\}\)/);
   assert.match(portal, /countOnly=1/);
   assert.match(portal, /60_000/);
   assert.match(board, /HOUSE_REQUEST_AREA_OPTIONS\.map/);

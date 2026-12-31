@@ -9,7 +9,8 @@ import { CheckCircle2, Loader2, Receipt, Smartphone } from "lucide-react";
  *   Rent rail      where tenants' RENT goes (landlord Paybill on direct plots,
  *                  the agency's own receiving rail when it collects).
  *   Penalty rail   late penalties, viewing/commitment fees and agency charges —
- *                  Ambua Nest Realty: Buy Goods Till 9597373 (Beavon Atambo).
+ *                  always the signed-in agency's OWN till/paybill. There is no
+ *                  platform fallback: an unset rail is shown as unset.
  *
  * Saves through `PATCH /api/agency`, which is CEO-only (`edit_branding`). No
  * ledger, commission, viewing/commitment-fee or receipt logic is touched.
@@ -114,7 +115,7 @@ export function SplitRailsCard({
         ? `Penalties & agency fees → Paybill ${form.penaltyPaybill}${
             form.penaltyAccountName ? ` (${form.penaltyAccountName})` : ""
           }`
-        : "Penalties & agency fees → the platform till 9597373",
+        : "Penalties & agency fees → not configured, confirm with the agency office",
   ];
 
   return (
@@ -177,8 +178,8 @@ export function SplitRailsCard({
             Penalties &amp; agency fees
           </legend>
           <p className="mb-2 text-[10.5px] text-slate-500">
-            Late penalties, viewing &amp; commitment fees, agency charges. Ambua Nest Realty: Till
-            9597373, registered under Beavon Atambo.
+            Late penalties, viewing &amp; commitment fees, agency charges. Enter this agency&apos;s own
+            till or paybill — nothing here is inherited from another workspace.
           </p>
           <div className="grid gap-2 sm:grid-cols-2">
             <Field
@@ -186,7 +187,7 @@ export function SplitRailsCard({
               value={form.penaltyTill}
               disabled={disabled}
               onChange={(value) => set("penaltyTill", value)}
-              placeholder="9597373"
+              placeholder="e.g. 5061234"
             />
             <Field
               label="Penalty Paybill"

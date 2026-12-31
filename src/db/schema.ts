@@ -494,6 +494,12 @@ export const tenants = pgTable(
     unitNumber: text("unit_number").notNull(),
     fullName: text("full_name").notNull(),
     phone: text("phone").notNull().default(""),
+    /**
+     * Meta Business-Scoped User ID, when WhatsApp supplies one instead of (or
+     * alongside) a phone number. Tenant matching inside one agency uses the
+     * normalized E.164 phone first and this as the fallback (migration 0037).
+     */
+    whatsappBsuid: text("whatsapp_bsuid").notNull().default(""),
     idNumber: text("id_number").notNull().default(""),
     monthlyRent: doublePrecision("monthly_rent").notNull().default(0),
     depositAmount: doublePrecision("deposit_amount").notNull().default(0),
@@ -2313,6 +2319,97 @@ export const whatsappTemplates = pgTable(
     index("idx_wa_templates_agency_status").on(table.agencyId, table.status),
   ]
 );
+
+/**
+ * Per-agency WhatsApp Business *channels* (migration 0037).
+ *
+ * A workspace can attach more than one Meta channel (a main number, a
+ * house-hunting line, a sandbox number). `phone_number_id` is the inbound
+ * routing key and is globally UNIQUE, so an event resolves to exactly one
+ * agency; `waba_id` is the secondary key. `encrypted_access_token` is
+ * AES-256-GCM ciphertext keyed ONLY by `WHATSAPP_TOKEN_ENC_KEY` (never the
+ * webhook app secret, never an OTP HMAC key) and `key_version` records which
+ * key wrapped it. `is_active = FALSE` stops routing; `is_sandbox_only = TRUE`
+ * marks a test channel that must never deliver a live customer message,
+ * invoice, balance, receipt or payout note.
+ */
+export const agencyWhatsappChannels = pgTable(
+  "agency_whatsapp_channels",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull(),
+    /** Meta WhatsApp Business Account id (webhook `entry.id`). */
+    wabaId: text("waba_id").notNull().default(""),
+    /** Meta `metadata.phone_number_id` — the strict inbound routing key. */
+    phoneNumberId: text("phone_number_id").notNull(),
+    /** Human number as displayed in WhatsApp Manager (+254 7…). */
+    displayPhone: text("display_phone").notNull().default(""),
+    /** AES-256-GCM ciphertext from `WHATSAPP_TOKEN_ENC_KEY`. Never plaintext. */
+    encryptedAccessToken: text("encrypted_access_token").notNull().default(""),
+    /** Which key version wrapped the token, so rotation can re-wrap safely. */
+    keyVersion: integer("key_version").notNull().default(1),
+    isActive: boolean("is_active").notNull().default(true),
+    /** Sandbox channels never send live invoices/balances to real customers. */
+    isSandboxOnly: boolean("is_sandbox_only").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_agency_wa_channels_phone_number_id").on(table.phoneNumberId),
+    index("idx_agency_wa_channels_agency").on(table.agencyId),
+    index("idx_agency_wa_channels_waba").on(table.wabaId),
+  ]
+);
+
+/**
+ * WhatsApp OTP step-up challenges (migration 0037).
+ *
+ * Bound to `(agency_id, phone_e164, tenant_id)`: a code minted in one
+ * workspace can never unlock another workspace's — or another tenant's —
+ * account. Only an HMAC of the code is stored, keyed by
+ * `WHATSAPP_OTP_HMAC_KEY`; `attempts`/`max_attempts` and `expires_at` bound
+ * guessing and `locked_at` records when a challenge burned.
+ */
+export const whatsappOtpChallenges = pgTable(
+  "whatsapp_otp_challenges",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull(),
+    /** Normalised E.164 (`+2547…`). */
+    phoneE164: text("phone_e164").notNull(),
+    /** Tenant the challenge is bound to ("" for an unresolved sender). */
+    tenantId: text("tenant_id").notNull().default(""),
+    /** HMAC-SHA256 over (id, agency, phone, tenant, code). */
+    codeHash: text("code_hash").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    /** `pending` | `verified` | `expired` | `locked` */
+    status: text("status").notNull().default("pending"),
+    lockedAt: timestamp("locked_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_whatsapp_otp_binding").on(
+      table.agencyId,
+      table.phoneE164,
+      table.tenantId
+    ),
+    index("idx_whatsapp_otp_status").on(table.status, table.expiresAt),
+  ]
+);
+
+export type AgencyWhatsAppChannelRow = typeof agencyWhatsappChannels.$inferSelect;
+export type WhatsAppOtpChallengeRow = typeof whatsappOtpChallenges.$inferSelect;
 
 export type WhatsAppConnectionRow = typeof whatsappConnections.$inferSelect;
 export type WhatsAppAutomationRow = typeof whatsappAutomation.$inferSelect;

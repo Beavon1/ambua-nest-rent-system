@@ -11,6 +11,7 @@ import type { WorkspaceScopeOptions } from "@/lib/workspace-server";
 import {
   canSeeAgencyPortfolio,
   samePhone,
+  tenantScopeMatches,
   type AssistantIdentity,
 } from "./identity";
 import type { AssistantBranding } from "./branding";
@@ -18,6 +19,8 @@ import {
   classifyAgentReportDelivery,
   resolveAgentReportDestination,
 } from "./agent-report";
+import { isAgencySandboxOnly } from "@/lib/whatsapp-channels";
+import { SANDBOX_SEND_BLOCKED } from "@/lib/whatsapp-send";
 import {
   buildAgentPortfolioReport,
   buildLandlordReport,
@@ -46,6 +49,8 @@ import {
  */
 
 export const TOOL_NAMES = [
+  "get_my_invoice",
+  "get_my_balance",
   "lookup_tenant_invoice",
   "send_tenant_receipt_whatsapp",
   "lookup_landlord_report",
@@ -72,8 +77,17 @@ function allowedTools(identity: AssistantIdentity): Set<ToolName> {
 
   switch (identity.role) {
     case "tenant":
+      // Self-service reads are the ONLY financial tools a tenant gets, and they
+      // are hard-wired to `(agencyId, tenantId)` — there is no argument that can
+      // widen them to another unit or another workspace.
+      allowed.add("get_my_invoice");
+      allowed.add("get_my_balance");
       allowed.add("lookup_tenant_invoice");
       allowed.add("send_tenant_receipt_whatsapp");
+      break;
+    case "scout":
+      // Scouts are field staff: they may post and manage listings, never read a
+      // ledger, invoice, balance, commission figure or payout.
       break;
     case "landlord":
       allowed.add("lookup_landlord_report");
@@ -104,6 +118,18 @@ const noArgs = {
 } as const;
 
 const DECLARATIONS: Record<ToolName, FunctionDeclaration> = {
+  get_my_invoice: {
+    name: "get_my_invoice",
+    description:
+      "Read the signed-in tenant's own live rent invoice: unit, monthly rent, current water bill, total invoiced this period, payments recorded and the outstanding balance. Use when a tenant asks for their invoice or statement. It only ever returns the caller's own tenancy.",
+    parametersJsonSchema: noArgs as unknown as Record<string, unknown>,
+  },
+  get_my_balance: {
+    name: "get_my_balance",
+    description:
+      "Read the signed-in tenant's own outstanding balance only (rent balance, water balance and total due). Use when a tenant asks what they owe, their arrears, or their balance. Read-only and limited to the caller's own tenancy.",
+    parametersJsonSchema: noArgs as unknown as Record<string, unknown>,
+  },
   lookup_tenant_invoice: {
     name: "lookup_tenant_invoice",
     description:
@@ -249,6 +275,36 @@ export function createToolRuntime(
   branding: AssistantBranding
 ) {
   let cached: WorkspacePayload | null = null;
+  /**
+   * Cached sandbox answer for this turn. A sandbox-only channel may read
+   * listings and answer questions, but nothing financial is ever delivered
+   * through it (migration 0037, `agency_whatsapp_channels.is_sandbox_only`).
+   */
+  let sandboxOnlyFlag: boolean | null = null;
+
+  async function sandboxOnly(): Promise<boolean> {
+    if (sandboxOnlyFlag === null) {
+      sandboxOnlyFlag = await isAgencySandboxOnly(identity.agencyId).catch(
+        () => false
+      );
+    }
+    return sandboxOnlyFlag;
+  }
+
+  /** Structured refusal the model can explain plainly, never a silent drop. */
+  function sandboxRefusal(kind: string, inline?: Record<string, unknown>): ToolExecution {
+    return {
+      data: {
+        delivered: false,
+        status: "blocked",
+        reason: "sandbox_only",
+        error:
+          "This workspace's WhatsApp channel is sandbox-only, so live invoices, balances, receipts and reports are not sent to customers.",
+        ...(inline ?? {}),
+      },
+      summary: `sandbox blocked ${kind}`,
+    };
+  }
 
   async function payload(): Promise<WorkspacePayload> {
     if (!cached) {
@@ -280,6 +336,21 @@ export function createToolRuntime(
     return match?.landlordName ?? "";
   }
 
+  /**
+   * Second scoping boundary: the payload must belong to the caller's agency and
+   * the tenant id must be the caller's own. Every tenant read goes through it.
+   */
+  async function scopedTenantPayload(tenantId: string): Promise<WorkspacePayload | null> {
+    const ws = await payload();
+    const ok = tenantScopeMatches({
+      identityAgencyId: identity.agencyId,
+      payloadAgencyId: ws.agency.id,
+      identityTenantId: identity.tenantId,
+      tenantId,
+    });
+    return ok ? ws : null;
+  }
+
   async function execute(
     name: string,
     rawArgs: unknown
@@ -303,6 +374,124 @@ export function createToolRuntime(
     }
 
     switch (name as ToolName) {
+      /**
+       * SELF-SERVICE READS (read-only, `(agencyId, tenantId)`-scoped).
+       *
+       * Both tools exist so a tenant can ask "send me my invoice" or "what do I
+       * owe?" without the model being handed a phone argument it could point at
+       * somebody else. The tenant id comes from the verified identity and the
+       * workspace payload is loaded with `{ role: "tenant", tenantId }`, so a
+       * second scoping boundary backs up the first.
+       */
+      case "get_my_invoice": {
+        if (identity.role !== "tenant" || !identity.tenantId) {
+          return {
+            data: {
+              error: "not_permitted",
+              message:
+                "This is only available to the signed-in tenant's own account. If you are agency staff, use the invoice lookup instead.",
+            },
+            summary: `denied get_my_invoice role=${identity.role}`,
+          };
+        }
+        const scoped = await scopedTenantPayload(identity.tenantId);
+        if (!scoped) {
+          return {
+            data: {
+              error: "scope_mismatch",
+              message:
+                "I could not confirm that this account belongs to your workspace, so I have not shown any figures. Please contact the office.",
+            },
+            summary: "get_my_invoice: scope guard refused",
+          };
+        }
+        const report = await buildTenantInvoiceReport({
+          payload: scoped,
+          tenantId: identity.tenantId,
+        });
+        if (!report.found) {
+          return {
+            data: {
+              error: "tenant_not_found",
+              message:
+                "I could not find an active tenancy on this account. Please contact the office so the team can check.",
+            },
+            summary: "get_my_invoice: no active tenancy",
+          };
+        }
+        return {
+          data: {
+            ...report,
+            formatted: renderTenantReport(report),
+            currency: "KES",
+            readOnly: true,
+          },
+          summary: `get_my_invoice tenant=${identity.tenantId} total=${report.totalPayable}`,
+        };
+      }
+
+      case "get_my_balance": {
+        if (identity.role !== "tenant" || !identity.tenantId) {
+          return {
+            data: {
+              error: "not_permitted",
+              message:
+                "This is only available to the signed-in tenant's own account.",
+            },
+            summary: `denied get_my_balance role=${identity.role}`,
+          };
+        }
+        const scoped = await scopedTenantPayload(identity.tenantId);
+        if (!scoped) {
+          return {
+            data: {
+              error: "scope_mismatch",
+              message:
+                "I could not confirm that this account belongs to your workspace, so I have not shown any figures. Please contact the office.",
+            },
+            summary: "get_my_balance: scope guard refused",
+          };
+        }
+        const report = await buildTenantInvoiceReport({
+          payload: scoped,
+          tenantId: identity.tenantId,
+        });
+        if (!report.found) {
+          return {
+            data: {
+              error: "tenant_not_found",
+              message:
+                "I could not find an active tenancy on this account. Please contact the office so the team can check.",
+            },
+            summary: "get_my_balance: no active tenancy",
+          };
+        }
+        const totalDue = Math.max(0, report.totalPayable);
+        return {
+          data: {
+            found: true,
+            tenantName: report.tenantName,
+            plotName: report.plotName,
+            unitNumber: report.unitNumber,
+            period: report.period,
+            periodLabel: report.periodLabel,
+            rentBalance: Math.max(0, report.rentBalance),
+            waterBalance: Math.max(0, report.waterBalance),
+            totalPayable: totalDue,
+            currency: "KES",
+            readOnly: true,
+            formatted:
+              totalDue > 0
+                ? `Your balance is ${formatKES(totalDue)} (${report.periodLabel}). Rent outstanding: ${formatKES(Math.max(0, report.rentBalance))}` +
+                  (report.waterBalance > 0
+                    ? `, water outstanding: ${formatKES(Math.max(0, report.waterBalance))}.`
+                    : ".")
+                : `Your account is fully settled for ${report.periodLabel}. Thank you.`,
+          },
+          summary: `get_my_balance tenant=${identity.tenantId} due=${totalDue}`,
+        };
+      }
+
       case "lookup_tenant_invoice": {
         const tenantId = await resolveTenantId(args);
         if (!tenantId) {
@@ -373,6 +562,15 @@ export function createToolRuntime(
           };
         }
 
+        if (await sandboxOnly()) {
+          return sandboxRefusal("receipt", {
+            tenantName: tenant.fullName,
+            amount: payment.amount,
+            receiptPath: `/print/receipt/${payment.id}`,
+            inlineReport: "The receipt is ready in the portal; open it from the link above.",
+          });
+        }
+
         const delivery = await dispatchWhatsAppReceipt({
           paymentId: payment.id,
           mode: "auto",
@@ -384,10 +582,15 @@ export function createToolRuntime(
         // Cloud API configured), so it must never be reported as sent.
         const delivered = delivery.status === "sent";
 
+        const sandboxBlocked = (delivery.error || "")
+          .toLowerCase()
+          .includes(SANDBOX_SEND_BLOCKED);
+
         return {
           data: {
             delivered,
             status: delivery.status,
+            reason: sandboxBlocked ? "sandbox_only" : "",
             error: delivery.error,
             amount: payment.amount,
             receiptPath: `/print/receipt/${payment.id}`,
@@ -465,19 +668,36 @@ export function createToolRuntime(
           };
         }
 
+        const formattedLandlordReport = renderLandlordReport(report);
+        if (await sandboxOnly()) {
+          return sandboxRefusal("landlord statement", {
+            portalPath: report.portalPath,
+            inlineReport: formattedLandlordReport,
+          });
+        }
+
         const send = await sendWhatsAppText({
           agencyId: identity.agencyId,
           to: destination,
-          body: renderLandlordReport(report),
+          body: formattedLandlordReport,
           relatedType: "remittance",
+          kind: "report",
         });
+
+        const landlordSandboxBlocked = (send.error || "")
+          .toLowerCase()
+          .includes(SANDBOX_SEND_BLOCKED);
 
         return {
           data: {
             delivered: send.status === "sent" || send.status === "queued",
             status: send.status,
+            reason: landlordSandboxBlocked ? "sandbox_only" : "",
             error: send.error,
             portalPath: report.portalPath,
+            ...(landlordSandboxBlocked
+              ? { inlineReport: formattedLandlordReport }
+              : {}),
           },
           delivery: { to: destination, status: send.status, error: send.error },
           summary: `landlord statement sent ${landlordName} status=${send.status}`,
@@ -579,6 +799,15 @@ export function createToolRuntime(
           };
         }
 
+        if (await sandboxOnly()) {
+          logAgentReportFailure({ reason: "sandbox_only", agencyId });
+          return sandboxRefusal("agency report", {
+            totalCollected: formatKES(report.rentCollected),
+            dashboardPath: "/dashboard",
+            inlineReport: formatted,
+          });
+        }
+
         let send: SendWhatsAppTextResult;
         try {
           send = await sendWhatsAppText({
@@ -586,6 +815,7 @@ export function createToolRuntime(
             to: destination.phone,
             body: formatted,
             relatedType: "remittance",
+            kind: "report",
           });
         } catch (error) {
           const message = safeProviderMessage(

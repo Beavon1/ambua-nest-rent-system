@@ -11,7 +11,7 @@ import {
   isWhatsAppStatus,
   recordWhatsAppMessage,
 } from "@/lib/whatsapp-log";
-import { requireActorScope, requireRoles, resolveActorContext, resolvePrimaryAgencyId } from "@/lib/rbac";
+import { requireActorScope, requireRoles, resolveActorContext } from "@/lib/rbac";
 import { formatEAT } from "@/lib/time-eat";
 
 export const dynamic = "force-dynamic";
@@ -78,8 +78,20 @@ export async function POST(request: NextRequest) {
       agencyId = actor.agencyId;
     }
     if (!agencyId) {
+      /**
+       * NEVER default to the platform workspace. An event nobody owns (unknown
+       * message id, signed body without an agency, session without a workspace)
+       * is acknowledged and dropped, so one agency's delivery status can never
+       * be written into another agency's log.
+       */
       const found = await findAgencyForWaMessage(parsed.data.waMessageId);
-      agencyId = found?.agencyId ?? (await resolvePrimaryAgencyId());
+      if (!found?.agencyId) {
+        return Response.json(
+          { ok: true, updated: false, reason: "unknown_workspace" },
+          { headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      agencyId = found.agencyId;
     }
 
     const errorText = [

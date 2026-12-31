@@ -15,6 +15,7 @@ import { db } from "@/db";
 import { agencies, whatsappConnections } from "@/db/schema";
 import { decryptSecret, encryptSecret, hasStoredSecret } from "./whatsapp-crypto";
 import { configuredVerifyTokens } from "./whatsapp-verify";
+import { resolveOutboundChannel } from "./whatsapp-channels";
 
 export type WhatsAppProvider = "meta_cloud" | "twilio" | "custom";
 export type WhatsAppConnectionStatus =
@@ -37,6 +38,17 @@ export interface ResolvedWhatsAppConfig {
   status: WhatsAppConnectionStatus;
   /** Reason the config is unusable, when it is. */
   reason: string;
+  /**
+   * `agency_whatsapp_channels.id` when the credentials came from the channel
+   * table (migration 0037); "" for the legacy connection or the platform env.
+   */
+  channelId: string;
+  /**
+   * TRUE when the only usable channel is a sandbox channel. Live invoices,
+   * balances, receipts and payout notes must then be refused — see
+   * `sandboxBlocksLiveSend`.
+   */
+  sandboxOnly: boolean;
 }
 
 const PLATFORM_PHONE_NUMBER_ID =
@@ -122,12 +134,43 @@ export async function resolveWhatsAppConfig(
     connectionId: "",
     status: "not_configured",
     reason: "",
+    channelId: "",
+    sandboxOnly: false,
   };
 
   if (!agencyId) {
     return { ...empty, reason: "No agency scope on this request." };
   }
 
+  /**
+   * 1. Per-agency channels (migration 0037).
+   *
+   * Strictly this agency's rows: a live channel is preferred over a sandbox
+   * channel, and a sandbox channel is returned flagged so the send path can
+   * refuse anything financial. Tokens here are decrypted with the dedicated
+   * WHATSAPP_TOKEN_ENC_KEY; an unreadable token is simply "not configured".
+   */
+  const channel = await resolveOutboundChannel(agencyId).catch(() => null);
+  if (channel?.channel && channel.token) {
+    return {
+      configured: true,
+      accessToken: channel.token,
+      phoneNumberId: channel.channel.phoneNumberId,
+      apiVersion: PLATFORM_API_VERSION,
+      provider: "meta_cloud",
+      source: "agency",
+      connectionId: "",
+      status: "connected",
+      reason: "",
+      channelId: channel.channel.id,
+      sandboxOnly: channel.isSandboxOnly,
+    };
+  }
+
+  /**
+   * 2. The legacy per-agency `whatsapp_connections` row. Same isolation rule:
+   * only this agency's credentials, never another workspace's.
+   */
   const connection = await loadConnection(agencyId).catch(() => null);
 
   if (connection) {
@@ -155,6 +198,8 @@ export async function resolveWhatsAppConfig(
         connectionId: connection.id,
         status,
         reason: "",
+        channelId: "",
+        sandboxOnly: false,
       };
     }
     return {
@@ -184,6 +229,8 @@ export async function resolveWhatsAppConfig(
       connectionId: "",
       status: "connected",
       reason: "",
+      channelId: "",
+      sandboxOnly: false,
     };
   }
 

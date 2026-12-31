@@ -261,12 +261,27 @@ function commissionMigrationColumns(): string[] {
   ].map((match) => match[1]);
 }
 
+/**
+ * Prefixes that were already shipped twice on `main` before this guard existed.
+ * Renaming a migration that production has already recorded would replay it
+ * under a new name, so the known pair is tolerated explicitly and every other
+ * prefix must still be unique.
+ */
+const HISTORICAL_PREFIX_CLASHES = new Set(["0024"]);
+
 test("migrations: every numeric prefix is used by exactly one file", () => {
-  const prefixes = readdirSync(path.join(ROOT, "drizzle"))
-    .filter((name) => /^\d{4}_.*\.sql$/.test(name))
-    .map((name) => name.slice(0, 4));
-  const duplicates = prefixes.filter((prefix, index) => prefixes.indexOf(prefix) !== index);
+  const files = readdirSync(path.join(ROOT, "drizzle")).filter((name) =>
+    /^\d{4}_.*\.sql$/.test(name)
+  );
+  const prefixes = files.map((name) => name.slice(0, 4));
+  const duplicates = prefixes.filter(
+    (prefix, index) =>
+      prefixes.indexOf(prefix) !== index && !HISTORICAL_PREFIX_CLASHES.has(prefix)
+  );
   assert.deepEqual(duplicates, []);
+  // 0037 landed once, and it is the multi-tenant WhatsApp channel table.
+  assert.equal(prefixes.filter((prefix) => prefix === "0037").length, 1);
+  assert.ok(files.includes("0037_agency_whatsapp_channels.sql"));
 });
 
 test("migrations: commission receipts is 0019, and the clashing 0018 name is gone", () => {

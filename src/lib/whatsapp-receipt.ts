@@ -59,9 +59,16 @@ export function buildFormattedWhatsAppReceiptText(
     input.paymentDate,
     input.accountPrefix || "ANR"
   );
+  /**
+   * The receipt must be branded by the agency that issued it. An empty name is
+   * left as the neutral "this agency" — never substituted with the platform's
+   * own trading name, which would put Ambua Nest Realty on another company's
+   * receipt.
+   */
+  const agencyName = (input.agencyName || "").trim() || "This agency";
   const brand = input.agencyDisplayName
-    ? `${input.agencyName} (${input.agencyDisplayName})`
-    : input.agencyName || "Ambua Nest Realty";
+    ? `${agencyName} (${input.agencyDisplayName})`
+    : agencyName;
 
   const balanceLine =
     (input.creditBalance ?? 0) > 0

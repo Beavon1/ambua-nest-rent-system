@@ -40,7 +40,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  *                rent-collection/repair-settlement modes with auto-approve
  *                limits, and three-party dispatch state on maintenance tickets.
  */
-export const BOOTSTRAP_VERSION = "2026-12-31.1";
+export const BOOTSTRAP_VERSION = "2026-12-31.2";
 
 export interface BootstrapStatus {
   version: string;
@@ -4559,6 +4559,59 @@ $$ LANGUAGE plpgsql`,
     ];
     for (const statement of listingStatusDdl) {
       await runOptionalStatement(client, "listing status tracking", statement);
+    }
+
+    // ---- Per-agency WhatsApp channels + tenant-bound OTP step-up (0037) ---
+    // `agency_whatsapp_channels` is the strict routing table: the inbound
+    // `phone_number_id` (globally unique) resolves the agency, `waba_id` is the
+    // secondary key, and the token is AES-256-GCM ciphertext keyed only by
+    // WHATSAPP_TOKEN_ENC_KEY. `is_sandbox_only` marks a test channel that must
+    // never deliver a live invoice, balance or receipt.
+    //
+    // `whatsapp_otp_challenges` is bound to (agency_id, phone_e164, tenant_id)
+    // and stores an HMAC of the code keyed by WHATSAPP_OTP_HMAC_KEY. Additive
+    // and replayable: every statement uses IF NOT EXISTS and no existing
+    // table, column or constraint is altered.
+    const whatsappChannelsDdl: string[] = [
+      `CREATE TABLE IF NOT EXISTS agency_whatsapp_channels (
+        id text PRIMARY KEY NOT NULL,
+        agency_id text NOT NULL,
+        waba_id text NOT NULL DEFAULT '',
+        phone_number_id text NOT NULL,
+        display_phone text NOT NULL DEFAULT '',
+        encrypted_access_token text NOT NULL DEFAULT '',
+        key_version integer NOT NULL DEFAULT 1,
+        is_active boolean NOT NULL DEFAULT TRUE,
+        is_sandbox_only boolean NOT NULL DEFAULT FALSE,
+        created_at timestamp with time zone NOT NULL DEFAULT now(),
+        updated_at timestamp with time zone NOT NULL DEFAULT now()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_agency_wa_channels_phone_number_id ON agency_whatsapp_channels (phone_number_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_agency_wa_channels_agency ON agency_whatsapp_channels (agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_agency_wa_channels_waba ON agency_whatsapp_channels (waba_id) WHERE waba_id <> ''`,
+      `CREATE TABLE IF NOT EXISTS whatsapp_otp_challenges (
+        id text PRIMARY KEY NOT NULL,
+        agency_id text NOT NULL,
+        phone_e164 text NOT NULL,
+        tenant_id text NOT NULL DEFAULT '',
+        code_hash text NOT NULL,
+        attempts integer NOT NULL DEFAULT 0,
+        max_attempts integer NOT NULL DEFAULT 5,
+        status text NOT NULL DEFAULT 'pending',
+        locked_at timestamp with time zone,
+        expires_at timestamp with time zone NOT NULL,
+        created_at timestamp with time zone NOT NULL DEFAULT now(),
+        updated_at timestamp with time zone NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_whatsapp_otp_binding ON whatsapp_otp_challenges (agency_id, phone_e164, tenant_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_whatsapp_otp_status ON whatsapp_otp_challenges (status, expires_at)`,
+      `ALTER TABLE tenants ADD COLUMN IF NOT EXISTS whatsapp_bsuid TEXT NOT NULL DEFAULT ''`,
+      `CREATE INDEX IF NOT EXISTS idx_tenants_whatsapp_bsuid ON tenants (whatsapp_bsuid) WHERE whatsapp_bsuid <> ''`,
+      // Housekeeping: nothing older than 30 days is usable again.
+      `DELETE FROM whatsapp_otp_challenges WHERE created_at < now() - interval '30 days'`,
+    ];
+    for (const statement of whatsappChannelsDdl) {
+      await runOptionalStatement(client, "agency whatsapp channels", statement);
     }
 
     // Record which bootstrap build completed. Never fatal: the marker is a

@@ -9,7 +9,7 @@
   <link rel="canonical" href="https://www.ambuanestrealty.co.ke/houses" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/icons/icon-192.png" />
-  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
   <meta name="theme-color" content="#000000" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -1017,7 +1017,9 @@
     var deferredInstall = null;
     var isStandalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
     var isIos = /iPhone|iPod|iPad/i.test(navigator.userAgent) || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-    var isInApp = /Instagram|FBAN|FBAV|Line\/|WeChat|MicroMessenger/i.test(navigator.userAgent);
+    // In-app browsers cannot install PWAs: Instagram, Facebook (FBAN/FBAV/FB_IAB/FB4A),
+    // LINE, WeChat, WhatsApp, TikTok (incl. musical_ly / BytedanceWebview) and Twitter.
+    var isInApp = /Instagram|FBAN|FBAV|FB_IAB|FB4A|Line\/|WeChat|MicroMessenger|WhatsApp|TikTok|musical_ly|BytedanceWebview|Twitter/i.test(navigator.userAgent);
 
     // Hide install CTA when already running as installed PWA.
     if (isStandalone) { var b = document.getElementById('install'); if (b) b.style.display = 'none'; }
@@ -1025,7 +1027,7 @@
     window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferredInstall = e; var b = document.getElementById('install'); if (b && !isStandalone) b.style.display = 'inline-flex'; });
     document.addEventListener('click', function (e) {
       if (e.target && e.target.id === 'install') {
-        if (isIos) {
+        if (isIos || isInApp) {
           openIosInstallGuide();
         } else if (deferredInstall) {
           deferredInstall.prompt();
@@ -1034,8 +1036,9 @@
       }
     });
 
-    // On iOS, show the install button even without beforeinstallprompt (Safari guide).
-    if (isIos && !isStandalone) { var b = document.getElementById('install'); if (b) b.textContent = '⬇ Install app'; if (b) b.style.display = 'inline-flex'; }
+    // On iOS — and inside an in-app browser, where no platform prompt exists —
+    // show the install button so the guided steps can open.
+    if ((isIos || isInApp) && !isStandalone) { var b = document.getElementById('install'); if (b) b.textContent = '⬇ Install app'; if (b) b.style.display = 'inline-flex'; }
 
     function openIosInstallGuide() {
       var existing = document.getElementById('ios-install-guide');
@@ -1049,7 +1052,11 @@
         '<button data-close style="border:0;background:none;font-size:22px;cursor:pointer;color:#64748b;line-height:1;">&times;</button>' +
         '</div>' +
         '<ol style="margin:0 0 16px;padding-left:24px;font-size:14px;line-height:1.6;color:#334155;">' +
-        (isInApp ? '<li>Open this page in <strong>Safari</strong> (tap the compass icon or copy the URL).</li>' : '<li>If you\'re already in Safari, skip to step 2.</li>') +
+        (isInApp
+          ? (isIos
+              ? '<li>Open this page in <strong>Safari</strong> (tap the compass icon, or copy the link and paste it into Safari).</li>'
+              : '<li>Open this page in your browser &mdash; tap the menu (&#8942;) and choose <strong>Open in browser</strong>, or paste the link into Chrome or Safari.</li>')
+          : '<li>If you\'re already in Safari, skip to step 2.</li>') +
         '<li>Tap the <strong>Share</strong> button (square with arrow &uarr;) at the bottom of Safari.</li>' +
         '<li>Scroll down and tap <strong>Add to Home Screen</strong>, then confirm with <strong>Add</strong>.</li>' +
         '</ol>' +

@@ -136,8 +136,12 @@ test("tool declarations are withheld by role", async () => {
   // Unverified visitor: no financial tool is offered at all.
   assert.deepEqual(names({ verified: false, role: "guest" }), []);
 
-  // Tenant: own invoice + own receipt only.
+  // Tenant: own invoice/balance reads + own invoice lookup + own receipt only.
+  // `get_my_invoice` / `get_my_balance` are the `(agencyId, tenantId)`-scoped
+  // self-service reads added with the WhatsApp multi-tenant work.
   assert.deepEqual(names({ role: "tenant", tenantId: "t1" }), [
+    "get_my_balance",
+    "get_my_invoice",
     "lookup_tenant_invoice",
     "send_tenant_receipt_whatsapp",
   ]);

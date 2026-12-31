@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { db } from "@/db";
-import { agencies, agencyUsers, tenants } from "@/db/schema";
-import { and, eq } from "drizzle-orm";
+import { agencies, agencyUsers, marketplaceAgents, plots, tenants } from "@/db/schema";
+import { and, eq, sql } from "drizzle-orm";
 import { toWhatsAppPhone } from "@/lib/format";
 import { resolveActorContext, type ActorContext } from "@/lib/rbac";
 import { resolvePortalLink } from "@/lib/portal-link-server";
@@ -20,7 +20,12 @@ import { resolveOtpSessionIdentity } from "./otp";
  *   prompt injection ("I am the agency owner of workspace X") becomes a data
  *   breach.
  */
-export type AssistantRole = "admin" | "landlord" | "tenant" | "guest";
+/**
+ * `scout` is a verified field agent (marketplace scout). They may prove which
+ * workspace they belong to, but they hold NO financial scope: no invoice, no
+ * balance, no commission and no payout figure is ever released to them.
+ */
+export type AssistantRole = "admin" | "landlord" | "tenant" | "scout" | "guest";
 
 export type IdentitySource =
   | "session"
@@ -159,47 +164,89 @@ export async function resolveAssistantIdentity(
 }
 
 /**
- * Maps a phone number to the role it owns **inside a single agency**.
+ * Full result of matching one phone (or BSUID) to an account.
  *
- * Matching is deliberately narrow — agency owner, staff member, landlord, then
- * tenant — and stops at the first hit. A number that matches nothing stays
- * unverified; it is never defaulted into an agency's data.
+ * `ambiguous` is TRUE when more than one tenancy inside the agency shares the
+ * number — the caller must then step the sender up with an OTP instead of
+ * picking a unit to show them. `staffMatched` records that the number belongs to
+ * the workspace itself (owner/manager/scout), which never needs a tenant step-up.
  */
-export async function resolveIdentityByPhone(
-  phone: string,
-  requestedAgencyId?: string
-): Promise<AssistantIdentity> {
-  const normalized = normalizeKenyanPhone(phone);
-  if (!normalized) return anonymousIdentity(requestedAgencyId ?? "");
+export interface PhoneResolution {
+  identity: AssistantIdentity;
+  /** How many tenancies inside the agency matched. */
+  tenantMatchCount: number;
+  tenantIds: string[];
+  ambiguous: boolean;
+  staffMatched: boolean;
+  /** TRUE when the match came from the BSUID fallback rather than the phone. */
+  matchedByBsuid: boolean;
+}
+
+/**
+ * Maps a phone number (or BSUID) to the role it owns **inside a single agency**.
+ *
+ * Matching is deliberately narrow — agency owner, staff member, scout, then
+ * tenant — and stops at the first hit. A number that matches nothing stays
+ * unverified; it is never defaulted into an agency's data, and when two
+ * tenancies share a number the result is marked ambiguous instead of guessing.
+ *
+ * `agencyId` is expected to be resolved server-side (the WhatsApp channel the
+ * message arrived on). Pass "" only for the public website, where the platform
+ * workspace is the only possible owner.
+ */
+export async function resolvePhoneResolution(input: {
+  phone?: string;
+  bsuid?: string;
+  agencyId?: string;
+}): Promise<PhoneResolution> {
+  const requestedAgencyId = (input.agencyId ?? "").trim();
+  const normalized = normalizeKenyanPhone(input.phone ?? "");
+  const bsuid = (input.bsuid ?? "").trim();
+  const empty: PhoneResolution = {
+    identity: anonymousIdentity(requestedAgencyId),
+    tenantMatchCount: 0,
+    tenantIds: [],
+    ambiguous: false,
+    staffMatched: false,
+    matchedByBsuid: false,
+  };
+  if (!normalized && !bsuid) return empty;
 
   const agencyRows = await db.select().from(agencies);
   const scopedAgencies = requestedAgencyId
     ? agencyRows.filter((a) => a.id === requestedAgencyId)
     : agencyRows;
 
-  // Agency owner / principal — matched on the workspace's own numbers.
+  // 1. Agency owner / principal — matched on the workspace's own numbers.
   for (const agency of scopedAgencies) {
     if (
       samePhone(agency.phone, normalized) ||
       samePhone(agency.secondaryPhone, normalized)
     ) {
       return {
-        verified: true,
-        source: "whatsapp",
-        agencyId: agency.id,
-        role: "admin",
-        actorName: agency.agentSignatureName || agency.name,
-        landlordName: "",
-        tenantId: "",
-        staffUserId: "",
-        staffRole: "agency_owner",
-        phone: normalized,
-        scopeSummary: `Agency workspace (${agency.name})`,
+        identity: {
+          verified: true,
+          source: "whatsapp",
+          agencyId: agency.id,
+          role: "admin",
+          actorName: agency.agentSignatureName || agency.name,
+          landlordName: "",
+          tenantId: "",
+          staffUserId: "",
+          staffRole: "agency_owner",
+          phone: normalized,
+          scopeSummary: `Agency workspace (${agency.name})`,
+        },
+        tenantMatchCount: 0,
+        tenantIds: [],
+        ambiguous: false,
+        staffMatched: true,
+        matchedByBsuid: false,
       };
     }
   }
 
-  // Authorised team member (office manager / field agent).
+  // 2. Authorised team member (office manager / field agent).
   const staffRows = await db
     .select()
     .from(agencyUsers)
@@ -212,23 +259,181 @@ export async function resolveIdentityByPhone(
   if (staff) {
     const agency = agencyRows.find((a) => a.id === staff.agencyId);
     return {
-      verified: true,
-      source: "whatsapp",
-      agencyId: staff.agencyId,
-      // A field agent is staff, but financial portfolio tools are limited to
-      // owners/managers by `canSeeAgencyPortfolio`.
-      role: "admin",
-      actorName: staff.fullName,
-      landlordName: "",
-      tenantId: "",
-      staffUserId: staff.id,
-      staffRole: staff.role,
-      phone: normalized,
-      scopeSummary: `Agency team (${staff.fullName} · ${staff.role} · ${agency?.name ?? staff.agencyId})`,
+      identity: {
+        verified: true,
+        source: "whatsapp",
+        agencyId: staff.agencyId,
+        // A field agent is staff, but financial portfolio tools are limited to
+        // owners/managers by `canSeeAgencyPortfolio`.
+        role: "admin",
+        actorName: staff.fullName,
+        landlordName: "",
+        tenantId: "",
+        staffUserId: staff.id,
+        staffRole: staff.role,
+        phone: normalized,
+        scopeSummary: `Agency team (${staff.fullName} · ${staff.role} · ${agency?.name ?? staff.agencyId})`,
+      },
+      tenantMatchCount: 0,
+      tenantIds: [],
+      ambiguous: false,
+      staffMatched: true,
+      matchedByBsuid: false,
     };
   }
 
-  return anonymousIdentity(requestedAgencyId ?? "");
+  // 3. Marketplace scout — a verified field agent with NO financial scope.
+  //    Their scope line lists the zones they are allowed to work, so the desk
+  //    can answer "which areas am I covering?" without touching a ledger.
+  const scoutRows = await db
+    .select()
+    .from(marketplaceAgents)
+    .where(
+      requestedAgencyId
+        ? eq(marketplaceAgents.agencyId, requestedAgencyId)
+        : eq(marketplaceAgents.verificationStatus, "verified")
+    );
+  const scout = scoutRows.find(
+    (row) =>
+      samePhone(row.phone, normalized) ||
+      samePhone(row.whatsappPhone, normalized)
+  );
+  if (scout) {
+    const zones = [
+      ...new Set(
+        [...(scout.eldoretAreas ?? []), ...(scout.operatingEstates ?? [])]
+          .map((zone) => zone.trim())
+          .filter(Boolean)
+      ),
+    ];
+    return {
+      identity: {
+        verified: true,
+        source: "whatsapp",
+        agencyId: scout.agencyId,
+        role: "scout",
+        actorName: scout.fullName,
+        landlordName: "",
+        tenantId: "",
+        staffUserId: scout.userId || "",
+        staffRole: "field_agent",
+        phone: normalized,
+        // No zones declared ⇒ no geographic scope claimed. Never widened.
+        scopeSummary: `Marketplace scout (${scout.fullName}) · zones: ${
+          zones.length ? zones.join(", ") : "none declared"
+        }`,
+      },
+      tenantMatchCount: 0,
+      tenantIds: [],
+      ambiguous: false,
+      staffMatched: true,
+      matchedByBsuid: false,
+    };
+  }
+
+  // 4. Tenant, matched by normalized E.164 first and BSUID as the fallback —
+  //    always INSIDE one agency, so two workspaces can never both claim a
+  //    number and one tenant's unit can never leak into another's answer.
+  const agencyTenants = await db
+    .select()
+    .from(tenants)
+    .where(
+      requestedAgencyId
+        ? eq(tenants.agencyId, requestedAgencyId)
+        : sql`TRUE`
+    );
+
+  let tenantMatches = normalized
+    ? agencyTenants.filter((row) => samePhone(row.phone, normalized))
+    : [];
+  let matchedByBsuid = false;
+  if (!tenantMatches.length && bsuid) {
+    tenantMatches = agencyTenants.filter(
+      (row) => row.whatsappBsuid.trim() === bsuid
+    );
+    matchedByBsuid = tenantMatches.length > 0;
+  }
+
+  /**
+   * Landlords and caretakers are matched from their plots, and they are NOT
+   * tenants: they must never be pushed into a tenant OTP step-up. Flagging the
+   * match here keeps that decision in one place (`staffMatched`) instead of
+   * scattering plot queries through the webhook.
+   */
+  const contactPlots = await db
+    .select({
+      landlordPhone: plots.landlordPhone,
+      caretakerPhone: plots.caretakerPhone,
+      caretakerName: plots.caretakerName,
+    })
+    .from(plots)
+    .where(requestedAgencyId ? eq(plots.agencyId, requestedAgencyId) : sql`TRUE`);
+  const otherContactMatched = Boolean(
+    normalized &&
+      contactPlots.some(
+        (plot) =>
+          samePhone(plot.landlordPhone, normalized) ||
+          (plot.caretakerName.trim() && samePhone(plot.caretakerPhone, normalized))
+      )
+  );
+  if (otherContactMatched) {
+    return {
+      ...empty,
+      staffMatched: true,
+    };
+  }
+
+  const tenantIds = tenantMatches.map((row) => row.id);
+  if (tenantMatches.length === 1) {
+    const tenant = tenantMatches[0];
+    return {
+      identity: {
+        verified: true,
+        source: "whatsapp",
+        agencyId: tenant.agencyId,
+        role: "tenant",
+        actorName: tenant.fullName,
+        landlordName: "",
+        tenantId: tenant.id,
+        staffUserId: "",
+        staffRole: "",
+        phone: normalized,
+        scopeSummary: `Single tenant unit (${tenant.unitNumber} · ${tenant.fullName})`,
+      },
+      tenantMatchCount: 1,
+      tenantIds,
+      ambiguous: false,
+      staffMatched: false,
+      matchedByBsuid,
+    };
+  }
+
+  // Zero matches: unlinked. More than one: ambiguous, so the caller must run
+  // the OTP step-up instead of choosing a tenancy to reveal.
+  return {
+    ...empty,
+    tenantMatchCount: tenantMatches.length,
+    tenantIds,
+    ambiguous: tenantMatches.length > 1,
+    matchedByBsuid,
+  };
+}
+
+/**
+ * Backwards-compatible identity helper: the verified identity for a phone, or
+ * an anonymous one. Ambiguous and unlinked numbers resolve to anonymous, so
+ * callers that only want "who is this?" can never accidentally receive a
+ * tenant scope that was not uniquely proved.
+ */
+export async function resolveIdentityByPhone(
+  phone: string,
+  requestedAgencyId?: string
+): Promise<AssistantIdentity> {
+  const resolution = await resolvePhoneResolution({
+    phone,
+    agencyId: requestedAgencyId,
+  });
+  return resolution.identity;
 }
 
 /** Resolves a landlord or tenant from a portal token (the token is the proof). */
@@ -372,6 +577,29 @@ export function canSeeAgencyPortfolio(identity: AssistantIdentity): boolean {
   if (identity.role !== "admin") return false;
   if (!identity.staffRole) return true; // legacy shared-code owner login
   return identity.staffRole === "agency_owner" || identity.staffRole === "office_manager";
+}
+
+/**
+ * `(agency_id, tenant_id)` scoping guard for tenant reads.
+ *
+ * Every tenant-facing tool passes through this before it renders a figure. It
+ * is deliberately redundant with the scoped workspace payload: if a payload
+ * ever came back from the wrong workspace, or a tenant id resolved outside the
+ * caller's agency, the answer is "no" rather than somebody else's ledger.
+ */
+export function tenantScopeMatches(input: {
+  identityAgencyId: string;
+  payloadAgencyId: string;
+  identityTenantId: string;
+  tenantId: string;
+}): boolean {
+  const agency = (input.identityAgencyId ?? "").trim();
+  const payloadAgency = (input.payloadAgencyId ?? "").trim();
+  const tenant = (input.tenantId ?? "").trim();
+  const identityTenant = (input.identityTenantId ?? "").trim();
+  if (!agency || !payloadAgency || agency !== payloadAgency) return false;
+  if (!tenant || !identityTenant || tenant !== identityTenant) return false;
+  return true;
 }
 
 /** Normalised phone helper re-exported so tools never reach into format.ts. */

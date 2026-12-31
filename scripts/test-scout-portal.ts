@@ -503,7 +503,24 @@ test("trading-name guard: no legacy 'Eldoret House Finder' defaults outside migr
    * leads. It is a recognition alias for the platform workspace only and is
    * never used as any workspace's default trading name.
    */
-  const allowed = new Set(["src/db/bootstrap.ts", "drizzle/0000_baseline_schema.sql", "drizzle/0018_platform_billing_security.sql", "drizzle/meta/0000_snapshot.json", "sql/002_phase2_upgrades.sql", "docs/platform-billing.md", "src/lib/assistant/branding.ts"]);
+  /**
+   * Migrations/bootstrap seeds and founder social links legitimately carry the
+   * house-hunting brand as a *profile label* (the Facebook page name), which is
+   * not a workspace trading-name default. `CHANGES.md` records the rename.
+   */
+  const allowed = new Set([
+    "src/db/bootstrap.ts",
+    "drizzle/0000_baseline_schema.sql",
+    "drizzle/0018_platform_billing_security.sql",
+    "drizzle/meta/0000_snapshot.json",
+    "sql/002_phase2_upgrades.sql",
+    "docs/platform-billing.md",
+    "src/lib/assistant/branding.ts",
+    "CHANGES.md",
+    "drizzle/0033_split_rails_founder_profile.sql",
+    "src/db/split-rails-ddl.ts",
+    "src/lib/founder-profile.ts",
+  ]);
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
       if (["node_modules", ".git", ".next"].includes(entry)) continue;

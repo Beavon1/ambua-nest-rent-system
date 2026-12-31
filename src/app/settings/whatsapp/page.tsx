@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { getServerSession } from "@/lib/session";
 import { normalizeStaffRole, STAFF_ROLE_LABELS } from "@/lib/staff";
 import { WhatsAppSettingsSection } from "@/components/WhatsAppSettingsSection";
+import { WhatsAppChannelsSection } from "@/components/WhatsAppChannelsSection";
 import { PoweredByCredit } from "@/components/ComplianceFooter";
 
 export const dynamic = "force-dynamic";
@@ -48,6 +49,10 @@ export default async function WhatsAppSettingsPage() {
         </div>
 
         <WhatsAppSettingsSection actorRole={staffRole} />
+
+        {/* Per-agency channel mappings: attach, rotate and toggle the Meta
+            numbers that route to this workspace (migration 0037). */}
+        <WhatsAppChannelsSection actorRole={staffRole} />
 
         <footer className="mt-6 text-center">
           <PoweredByCredit className="text-[9.5px]" />

@@ -268,7 +268,8 @@ export function TenantPortalView({
                 <div className="flex justify-between gap-3">
                   <span className="text-slate-500">Penalties &amp; agency fees</span>
                   <span className="text-right font-extrabold text-slate-900">
-                    {workspace.agency.penaltyRail?.line || `M-Pesa Till 9597373 (Beavon Atambo)`}
+                    {workspace.agency.penaltyRail?.line ||
+                      "Confirm the penalty rail with the agency office"}
                   </span>
                 </div>
                 <p className="mt-1 text-[10.5px] text-slate-500">

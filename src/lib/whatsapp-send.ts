@@ -24,6 +24,10 @@ import {
   type WhatsAppRelatedType,
 } from "./whatsapp-log";
 import { resolveWhatsAppConfig } from "./whatsapp-connection";
+import {
+  sandboxBlocksLiveSend,
+  type WhatsAppSendKind,
+} from "./whatsapp-channels";
 import { readOptOutState } from "./whatsapp-automation";
 import {
   enqueueOutbound,
@@ -33,6 +37,15 @@ import {
 
 /** Meta error code for "re-engagement required" (24h window closed). */
 export const REENGAGEMENT_ERROR_CODE = 131047;
+
+/**
+ * Error string used when a sandbox-only channel refuses a live send. It is a
+ * stable token, not prose, so the tool layer can map it to a structured
+ * `sandbox_only` delivery reason for the model and the audit log.
+ */
+export const SANDBOX_SEND_BLOCKED = "sandbox_only";
+export const SANDBOX_SEND_BLOCKED_REASON =
+  "This workspace's WhatsApp channel is sandbox-only, so live invoices, balances, receipts and reports were not sent.";
 
 export interface WhatsAppCloudConfig {
   accessToken: string;
@@ -83,6 +96,11 @@ export interface SendWhatsAppTextInput {
    * swallow the message that tells them it worked.
    */
   allowOptOutReply?: boolean;
+  /**
+   * What this message is. `invoice`, `balance`, `receipt`, `report` and `otp`
+   * are refused on a sandbox-only channel (`sandboxBlocksLiveSend`).
+   */
+  kind?: WhatsAppSendKind;
 }
 
 export interface SendWhatsAppTextResult {
@@ -121,6 +139,8 @@ export interface SendWhatsAppTemplateInput {
   relatedId?: string;
   /** Rendered text kept in the delivery log so the log stays human-readable. */
   bodyPreview: string;
+  /** See `SendWhatsAppTextInput.kind`; defaults to `notice`. */
+  kind?: WhatsAppSendKind;
 }
 
 export interface SendWhatsAppTemplateResult {
@@ -354,6 +374,50 @@ export async function sendWhatsAppText(
       errorCode: 0,
       provider: "manual",
       waLinkTo: msisdn,
+      body,
+    };
+  }
+
+  /**
+   * SANDBOX GATE: a sandbox-only channel may answer questions, but it must
+   * never deliver a live invoice, balance, receipt, report or OTP. Nothing is
+   * handed to Meta; the attempt is logged as suppressed so the operator can see
+   * exactly what was withheld.
+   */
+  if (
+    sandboxBlocksLiveSend({
+      isSandboxOnly: config.sandboxOnly,
+      kind: input.kind ?? "chat",
+    })
+  ) {
+    const logged = await recordWhatsAppMessage({
+      agencyId: input.agencyId,
+      direction: "outbound",
+      waMessageId: `wa-sandbox-${crypto.randomUUID().slice(0, 12)}`,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      recipientPhone: msisdn,
+      templateName: input.templateName,
+      bodyPreview: body,
+      status: "failed",
+      error: `${SANDBOX_SEND_BLOCKED}: ${SANDBOX_SEND_BLOCKED_REASON}`,
+      provider: "manual",
+    });
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "suppressed",
+      error: SANDBOX_SEND_BLOCKED,
+      credentialSource: config.source,
+    });
+    return {
+      status: "failed",
+      waMessageId: "",
+      logId: logged.id,
+      error: SANDBOX_SEND_BLOCKED_REASON,
+      errorCode: 0,
+      provider: "manual",
+      waLinkTo: "",
       body,
     };
   }
@@ -623,6 +687,46 @@ export async function sendWhatsAppTemplate(
       waMessageId: "",
       logId: logged.id,
       error: "Recipient phone is not a valid Kenyan number.",
+      errorCode: 0,
+      provider: "manual",
+      waLinkTo: "",
+      templateName: input.templateName,
+    };
+  }
+
+  // Sandbox gate — templates carry receipts, reminders and breach notices, so
+  // the same refusal applies before anything reaches Meta.
+  if (
+    sandboxBlocksLiveSend({
+      isSandboxOnly: config.sandboxOnly,
+      kind: input.kind ?? "notice",
+    })
+  ) {
+    const logged = await recordWhatsAppMessage({
+      agencyId: input.agencyId,
+      direction: "outbound",
+      waMessageId: `wa-sandbox-${crypto.randomUUID().slice(0, 12)}`,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      recipientPhone: msisdn,
+      templateName: input.templateName,
+      bodyPreview: preview,
+      status: "failed",
+      error: `${SANDBOX_SEND_BLOCKED}: ${SANDBOX_SEND_BLOCKED_REASON}`,
+      provider: "manual",
+    });
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "suppressed",
+      error: SANDBOX_SEND_BLOCKED,
+      credentialSource: config.source,
+    });
+    return {
+      status: "failed",
+      waMessageId: "",
+      logId: logged.id,
+      error: SANDBOX_SEND_BLOCKED_REASON,
       errorCode: 0,
       provider: "manual",
       waLinkTo: "",

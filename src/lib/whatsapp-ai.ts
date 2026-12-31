@@ -42,6 +42,19 @@ export interface WhatsAppAiRequest {
   simulateCaretakerName?: string;
   simulateTenantId?: string;
   whatsappMessageId?: string;
+  /**
+   * Meta Business-Scoped User ID when the payload carries one (tenant matching
+   * falls back to it inside `agencyId`).
+   */
+  bsuid?: string;
+  /**
+   * Tenant proven by a completed OTP step-up on this channel. It is only ever
+   * set by the webhook after the code came back, and it is re-checked against
+   * `agencyId` before use.
+   */
+  verifiedTenantId?: string;
+  /** TRUE when the resolved channel is sandbox-only (no live financial sends). */
+  sandboxOnly?: boolean;
 }
 
 export interface WhatsAppAiResult {
@@ -80,79 +93,20 @@ async function resolveVerifiedIdentity(
   // 1. Determine agency first (strict isolation!)
   let agencyId = (req.agencyId ?? "").trim();
 
-  if (!agencyId && req.senderPhone) {
-    // Webhook path: find which agency owns this verified phone
-    const allAgencies = await db.select().from(agencies);
-    const matchedAgency = allAgencies.find(
-      (a) =>
-        phoneMatches(a.phone, req.senderPhone) ||
-        phoneMatches(a.secondaryPhone, req.senderPhone)
-    );
-    if (matchedAgency) {
-      return {
-        agencyId: matchedAgency.id,
-        role: "admin",
-        actorName: matchedAgency.agentSignatureName || matchedAgency.name,
-        scopeSummary: `Full Agency Workspace (${matchedAgency.name})`,
-      };
-    }
-
-    const allPlots = await db.select().from(plots);
-    const landlordPlot = allPlots.find((p) =>
-      phoneMatches(p.landlordPhone, req.senderPhone)
-    );
-    if (landlordPlot) {
-      return {
-        agencyId: landlordPlot.agencyId,
-        role: "landlord",
-        actorName: landlordPlot.landlordName,
-        landlordName: landlordPlot.landlordName,
-        scopeSummary: `Landlord Portfolio (${landlordPlot.landlordName})`,
-      };
-    }
-
-    const caretakerPlot = allPlots.find(
-      (p) =>
-        p.caretakerName.trim() &&
-        phoneMatches(p.caretakerPhone, req.senderPhone)
-    );
-    if (caretakerPlot) {
-      return {
-        agencyId: caretakerPlot.agencyId,
-        role: "caretaker",
-        actorName: caretakerPlot.caretakerName,
-        caretakerName: caretakerPlot.caretakerName,
-        scopeSummary: `Caretaker Assigned Plots (${caretakerPlot.caretakerName})`,
-      };
-    }
-
-    const allTenants = await db.select().from(tenants);
-    const matchedTenant = allTenants.find((t) =>
-      phoneMatches(t.phone, req.senderPhone)
-    );
-    if (matchedTenant) {
-      return {
-        agencyId: matchedTenant.agencyId,
-        role: "tenant",
-        actorName: matchedTenant.fullName,
-        tenantId: matchedTenant.id,
-        scopeSummary: `Single Tenant Unit (${matchedTenant.unitNumber} · ${matchedTenant.fullName})`,
-      };
-    }
-
-    agencyId = allAgencies[0]?.id ?? "ambua-nest-agency";
+  /**
+   * FAIL CLOSED. Without a resolved workspace there is nothing this desk may
+   * answer from: no plots, no tenants, no branding, no payment rails. The
+   * webhook resolves the agency from the Meta channel (`phone_number_id` /
+   * `waba_id`) before ever calling this function, so an empty id here means
+   * "unknown sender", not "use Ambua Nest Realty".
+   */
+  if (!agencyId) {
     return {
-      agencyId,
+      agencyId: "",
       role: "guest",
       actorName: "Unverified Caller",
-      scopeSummary: "Public Info Only (Unverified Number)",
+      scopeSummary: "No workspace channel resolved for this number",
     };
-  }
-
-  // Simulator / Agency-Scoped verification
-  if (!agencyId) {
-    const [firstAgency] = await db.select().from(agencies).limit(1);
-    agencyId = firstAgency?.id ?? "ambua-nest-agency";
   }
 
   const [agency] = await db
@@ -283,9 +237,33 @@ async function resolveVerifiedIdentity(
       .select()
       .from(tenants)
       .where(eq(tenants.agencyId, agencyId));
-    const matchedTenant = agencyTenants.find((t) =>
+
+    /**
+     * A tenant proven by a completed OTP step-up wins, but only after being
+     * re-checked against `agencyId` — a tenant id can never cross a workspace.
+     */
+    const steppedUpTenant = req.verifiedTenantId
+      ? agencyTenants.find((t) => t.id === req.verifiedTenantId)
+      : undefined;
+
+    // Normalized E.164 first, Business-Scoped User ID as the fallback.
+    const phoneMatchesInAgency = agencyTenants.filter((t) =>
       phoneMatches(t.phone, req.senderPhone)
     );
+    const bsuid = (req.bsuid ?? "").trim();
+    const bsuidMatches = bsuid
+      ? agencyTenants.filter((t) => t.whatsappBsuid.trim() === bsuid)
+      : [];
+
+    // Ambiguity is refused, never guessed: two tenancies on one number get the
+    // OTP step-up path in the webhook, not one unit's data.
+    const matchedTenant =
+      steppedUpTenant ??
+      (phoneMatchesInAgency.length === 1
+        ? phoneMatchesInAgency[0]
+        : phoneMatchesInAgency.length === 0 && bsuidMatches.length === 1
+          ? bsuidMatches[0]
+          : undefined);
     if (matchedTenant) {
       return {
         agencyId,
@@ -819,6 +797,27 @@ export async function processWhatsAppAiChat(
   req: WhatsAppAiRequest
 ): Promise<WhatsAppAiResult> {
   const identity = await resolveVerifiedIdentity(req);
+
+  /**
+   * Unknown channel ⇒ no workspace ⇒ no data, no tools and no branding beyond
+   * this neutral acknowledgement. Nothing is logged against another agency's
+   * workspace and nothing is sent with another agency's credentials.
+   */
+  if (!identity.agencyId) {
+    return {
+      logId: "",
+      agencyId: "",
+      verifiedRole: "guest",
+      verifiedActorName: identity.actorName,
+      scopeSummary: identity.scopeSummary,
+      reply:
+        "Hello, and thank you for your message. I could not match this number to a workspace, so I am not able to share any account details here. Please contact the office directly and the team will help you.",
+      intent: "unrouted_channel",
+      handoffRequired: false,
+      privacyBlocked: true,
+      provider: "rule_engine",
+    };
+  }
   const billingPeriod =
     req.billingPeriod && /^\d{4}-\d{2}$/.test(req.billingPeriod)
       ? req.billingPeriod

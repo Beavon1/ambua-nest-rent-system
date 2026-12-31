@@ -28,11 +28,19 @@ function isIosDevice(): boolean {
   return false;
 }
 
-/** Detect in-app browsers (Instagram, Facebook, LINE, WeChat, etc.) that lack PWA install. */
+/**
+ * Detect in-app browsers that cannot install a PWA.
+ *
+ * Covers every host the desk is shared from: Instagram, Facebook (FBAN / FBAV /
+ * FB_IAB / FB4A), LINE, WeChat, WhatsApp, TikTok (including its older
+ * `musical_ly` and the Bytedance webview marker) and X/Twitter.
+ */
 function isInAppBrowser(): boolean {
   if (typeof navigator === "undefined") return false;
   const ua = navigator.userAgent || "";
-  return /Instagram|FBAN|FBAV|Line\/|WeChat|MicroMessenger/i.test(ua);
+  return /Instagram|FBAN|FBAV|FB_IAB|FB4A|Line\/|WeChat|MicroMessenger|WhatsApp|TikTok|musical_ly|BytedanceWebview|Twitter/i.test(
+    ua
+  );
 }
 
 /**
@@ -64,12 +72,16 @@ export function PwaInstallButton({ className }: { className?: string }) {
     return () => window.removeEventListener("beforeinstallprompt", handler);
   }, []);
 
-  // Nothing to show: already installed, in-app browser, or no install path.
+  // Nothing to show once the app is installed.
   if (standalone) return null;
-  if (inApp && !ios) return null;
 
   const iosDevice = ios;
-  const canInstall = deferred || iosDevice;
+  /**
+   * In-app browsers cannot install anything themselves, so the CTA stays
+   * visible there and opens the step-by-step guide (open in Safari → Share →
+   * Add to Home Screen → Add). Chromium/Android keep the native prompt.
+   */
+  const canInstall = deferred || iosDevice || inApp;
   if (!canInstall) return null;
 
   return (
@@ -81,7 +93,7 @@ export function PwaInstallButton({ className }: { className?: string }) {
           "inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-forest transition hover:bg-emerald-50"
         }
         onClick={() => {
-          if (iosDevice) {
+          if (iosDevice || inApp) {
             setShowIosGuide(true);
           } else if (deferred) {
             deferred.prompt().catch(() => null);
@@ -121,7 +133,9 @@ export function PwaInstallButton({ className }: { className?: string }) {
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-xs font-bold text-forest">1</span>
                 <span>
                   {inApp
-                    ? "Open this page in Safari (tap the compass icon or copy the URL)."
+                    ? iosDevice
+                      ? "Open this page in Safari (tap the compass icon, or copy the link and paste it into Safari)."
+                      : "Open this page in your browser — tap the menu (⋮) and choose Open in browser, or paste the link into Chrome or Safari."
                     : "If you're already in Safari, skip to step 2."}
                 </span>
               </li>

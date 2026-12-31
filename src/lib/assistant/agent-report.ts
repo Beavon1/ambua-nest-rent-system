@@ -31,6 +31,7 @@ export type AgentReportDeliveryReason =
   | "workspace_lookup_failed"
   | "whatsapp_not_configured"
   | "whatsapp_window_closed"
+  | "sandbox_only"
   | "meta_rejected"
   | "invalid_recipient"
   | "empty_body"
@@ -141,6 +142,19 @@ export function classifyAgentReportDelivery(
   }
 
   const detail = send.error || "WhatsApp did not accept the report.";
+
+  /**
+   * Sandbox channel: the message never left the building on purpose. This is a
+   * deliberate refusal, not a provider fault, and the model is told so plainly.
+   */
+  if (/sandbox/i.test(detail)) {
+    return {
+      delivered: false,
+      reason: "sandbox_only",
+      message:
+        "This workspace's WhatsApp channel is set to sandbox only, so live invoices, balances, receipts and reports are deliberately not sent. Switch the channel to live in Settings → Channels when you are ready.",
+    };
+  }
 
   // Meta's re-engagement code, or the same rejection described in prose.
   if (send.errorCode === REENGAGEMENT_ERROR_CODE || REENGAGEMENT_PATTERN.test(detail)) {

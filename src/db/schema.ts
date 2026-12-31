@@ -3892,6 +3892,18 @@ export const propertyListings = pgTable(
     viewsCount: integer("views_count").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    /** When the listing was most recently marked taken (NULL while available/reserved). */
+    takenAt: timestamp("taken_at", { withTimezone: true }),
+    /** When the listing was last flipped back to available from taken (NULL until first reopen). */
+    reopenedAt: timestamp("reopened_at", { withTimezone: true }),
+    /** User id that last marked the listing taken (blank for historical rows). */
+    takenByActor: text("taken_by_actor").notNull().default(""),
+    /** User id that last flipped the listing back to available. */
+    reopenedByActor: text("reopened_by_actor").notNull().default(""),
+    /** Role that performed the last status change: owner | admin | assigned_scout. */
+    statusActorRole: text("status_actor_role").notNull().default(""),
+    /** Public TikTok-style page-view counter (separate from admin-side `views_count`). */
+    viewCount: integer("view_count").notNull().default(0),
   },
   (table) => [
     uniqueIndex("uq_property_listings_code").on(table.listingCode),
@@ -3905,6 +3917,7 @@ export const propertyListings = pgTable(
     ),
     index("idx_property_listings_created").on(table.createdAt),
     index("idx_property_listings_audit").on(table.auditStatus, table.moderationStatus),
+    index("idx_property_listings_view_count").on(table.viewCount),
   ]
 );
 

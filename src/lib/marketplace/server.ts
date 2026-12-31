@@ -193,6 +193,12 @@ export interface PublicListing {
   city: string;
   lastConfirmedAt: string;
   viewsCount: number;
+  /** Public TikTok-style page-view counter shown on catalog cards. */
+  viewCount: number;
+  /** ISO timestamp when the listing was most recently marked taken, or null. */
+  takenAt: string | null;
+  /** ISO timestamp when the listing was last flipped back to available from taken, or null. */
+  reopenedAt: string | null;
   createdAt: string;
   agent: {
     id: string;
@@ -269,6 +275,9 @@ export function toPublicListing(row: ListingWithAgent, viewingFlag?: ViewingFlag
     city: listing.city,
     lastConfirmedAt: listing.lastConfirmedAt.toISOString(),
     viewsCount: listing.viewsCount,
+    viewCount: typeof listing.viewCount === "number" ? listing.viewCount : 0,
+    takenAt: listing.takenAt ? listing.takenAt.toISOString() : null,
+    reopenedAt: listing.reopenedAt ? listing.reopenedAt.toISOString() : null,
     createdAt: listing.createdAt.toISOString(),
     agent: {
       id: agent.id,
@@ -322,9 +331,12 @@ function listingWhere(filters: Partial<ListingFilters>, opts: { scoutDiscover?: 
   const agentKey = normalizeAgentKey(filters.agent ?? "");
   if (agentKey) conditions.push(agentKeyMatches(agentKey));
   // Deep links (?listing= / ?code=) keep taken listings visible so the page
-  // can show their status plus similar units instead of an empty feed.
+  // can show their status plus similar units instead of an empty feed. The
+  // public feed now also keeps TAKEN listings visible (stamped + dimmed) so
+  // prospective tenants can see what's on the market; RESERVED stays hidden
+  // because it signals a tenant is actively in process.
   if ((filters.availability ?? "available") === "available" && !filters.code && !filters.listingRef) {
-    conditions.push(eq(propertyListings.availabilityStatus, "available"));
+    conditions.push(sql`${propertyListings.availabilityStatus} IN ('available', 'taken')`);
   }
   if (filters.unitType) conditions.push(eq(propertyListings.unitType, filters.unitType));
   if (filters.unitCategory) {
@@ -530,6 +542,63 @@ export async function bumpListingViews(code: string): Promise<void> {
     .update(propertyListings)
     .set({ viewsCount: sql`${propertyListings.viewsCount} + 1` })
     .where(eq(propertyListings.listingCode, code));
+}
+
+/**
+ * In-memory dedup cache for the public view counter. Keys are
+ * `${listingCode}:${visitorKey}` (the visitor key is a hashed combination of
+ * IP + user-agent from the calling route). Entries expire after 60 minutes.
+ */
+const PUBLIC_VIEW_DEDUP = new Map<string, number>();
+const PUBLIC_VIEW_DEDUP_TTL_MS = 60 * 60 * 1000;
+
+/** Basic bot/crawler detection by user-agent. */
+const BOT_UA_PATTERN = /bot|crawl|spider|slurp|wget|curl|httpclient|python-requests|axios|go-http-client|java\/|ruby|php/i;
+
+export interface PublicViewContext {
+  userAgent?: string | null;
+  ipAddress?: string | null;
+}
+
+export function isBotVisitor(ctx: PublicViewContext): boolean {
+  if (!ctx.userAgent) return false;
+  return BOT_UA_PATTERN.test(ctx.userAgent);
+}
+
+export function deriveVisitorKey(ctx: PublicViewContext): string {
+  // Combine IP + UA into a short opaque key. We do NOT store the raw IP or UA;
+  // the key is only used to deduplicate within a 60-minute window.
+  const raw = `${ctx.ipAddress ?? ""}|${ctx.userAgent ?? ""}`;
+  let hash = 0;
+  for (let i = 0; i < raw.length; i++) {
+    hash = ((hash << 5) - hash + raw.charCodeAt(i)) | 0;
+  }
+  return (hash >>> 0).toString(36);
+}
+
+/**
+ * Increment the public view counter once per visitor per 60-minute window.
+ * Returns `true` when the counter was actually bumped, `false` when the
+ * visitor was deduplicated or filtered as a bot.
+ */
+export async function bumpPublicViewCount(code: string, visitorKey: string): Promise<boolean> {
+  const cacheKey = `${code}:${visitorKey}`;
+  const now = Date.now();
+  const last = PUBLIC_VIEW_DEDUP.get(cacheKey);
+  if (last && now - last < PUBLIC_VIEW_DEDUP_TTL_MS) return false;
+  PUBLIC_VIEW_DEDUP.set(cacheKey, now);
+  // Periodic sweep to keep the map bounded in long-running servers.
+  if (PUBLIC_VIEW_DEDUP.size > 50_000) {
+    const cutoff = now - PUBLIC_VIEW_DEDUP_TTL_MS;
+    for (const [key, ts] of PUBLIC_VIEW_DEDUP) {
+      if (ts < cutoff) PUBLIC_VIEW_DEDUP.delete(key);
+    }
+  }
+  await db
+    .update(propertyListings)
+    .set({ viewCount: sql`${propertyListings.viewCount} + 1` })
+    .where(eq(propertyListings.listingCode, code));
+  return true;
 }
 
 // ----------------------------------------------------------------------------

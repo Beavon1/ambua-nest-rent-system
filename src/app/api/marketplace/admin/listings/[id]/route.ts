@@ -70,11 +70,17 @@ export const PATCH = withStructuredErrors(async (request: NextRequest, context: 
         patch.availabilityStatus = "taken";
         patch.lastConfirmedAt = now;
         patch.lastVerifiedAt = now;
+        patch.takenAt = now;
+        patch.takenByActor = actor.userId || actor.actorName || "";
+        patch.statusActorRole = "admin";
         break;
       case "mark_available":
         patch.availabilityStatus = "available";
         patch.lastConfirmedAt = now;
         patch.lastVerifiedAt = now;
+        patch.reopenedAt = now;
+        patch.reopenedByActor = actor.userId || actor.actorName || "";
+        patch.statusActorRole = "admin";
         break;
       case "confirm":
         patch.lastConfirmedAt = now;

@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest } from "next/server";
 import { db } from "@/db";
 import { whatsappAiLogs } from "@/db/schema";
@@ -13,8 +14,102 @@ import {
   type VerifiedWhatsAppRole,
 } from "@/lib/whatsapp-ai";
 import { sanitizeMultilineText } from "@/lib/sanitize";
+import { getCurrentPeriod } from "@/lib/format";
+import { getWorkspacePayload } from "@/lib/workspace-server";
+import {
+  isAssistantModelConfigured,
+  runAssistantTurn,
+} from "@/lib/assistant/engine";
+import type { AssistantIdentity } from "@/lib/assistant/identity";
 
 export const dynamic = "force-dynamic";
+
+/**
+ * Maps the already-authorised simulator actor into the assistant's verified
+ * identity.
+ *
+ * Every field comes from `resolveActorContext` (session cookie) or, for an
+ * Agency Admin only, from the explicit `simulate*` payload — never from the
+ * model. Returns null for caretaker/scout scopes, which get no financial data.
+ */
+async function buildSimulationIdentity(input: {
+  agencyId: string;
+  actorRole: string;
+  staffUserId: string;
+  staffRole: string;
+  actorName: string;
+  simRole: VerifiedWhatsAppRole | undefined;
+  landlordName: string | undefined;
+  tenantId: string | undefined;
+  period: string;
+}): Promise<AssistantIdentity | null> {
+  const common = {
+    verified: true,
+    source: "session" as const,
+    agencyId: input.agencyId,
+    phone: "",
+  };
+
+  if (input.simRole === "admin") {
+    return {
+      ...common,
+      role: "admin",
+      actorName: input.actorName || "Agency Admin",
+      landlordName: "",
+      tenantId: "",
+      staffUserId: input.staffUserId,
+      staffRole: input.staffRole || "agency_owner",
+      scopeSummary: `Simulator (agency workspace, ${input.agencyId})`,
+    };
+  }
+
+  if (input.simRole === "landlord") {
+    let landlordName = (input.landlordName ?? "").trim();
+    // Admin simulating a landlord without naming one: fall back to the first
+    // landlord in THEIR OWN workspace, resolved through the scoped loader.
+    if (!landlordName && input.actorRole === "admin") {
+      const ws = await getWorkspacePayload(input.period, input.agencyId, {
+        role: "admin",
+      });
+      landlordName = ws.plots[0]?.landlordName ?? "";
+    }
+    if (!landlordName) return null;
+    return {
+      ...common,
+      role: "landlord",
+      actorName: landlordName,
+      landlordName,
+      tenantId: "",
+      staffUserId: "",
+      staffRole: "",
+      scopeSummary: `Simulator (landlord ${landlordName})`,
+    };
+  }
+
+  if (input.simRole === "tenant") {
+    let tenantId = (input.tenantId ?? "").trim();
+    if (!tenantId && input.actorRole === "admin") {
+      const ws = await getWorkspacePayload(input.period, input.agencyId, {
+        role: "admin",
+      });
+      tenantId = ws.tenants[0]?.id ?? "";
+    }
+    if (!tenantId) return null;
+    return {
+      ...common,
+      role: "tenant",
+      actorName: input.actorName || "Tenant",
+      landlordName: "",
+      tenantId,
+      staffUserId: "",
+      staffRole: "",
+      scopeSummary: `Simulator (tenant ${tenantId})`,
+    };
+  }
+
+  // caretaker / guest / scout_only — no financial scope.
+  return null;
+}
 
 const chatSchema = z.object({
   message: z.string().trim().min(1, "Please enter a message").max(2000),
@@ -111,11 +206,88 @@ export async function POST(request: NextRequest) {
       effectiveTenantId = actor.tenantId;
     }
 
+    const period =
+      parsed.data.billingPeriod && /^\d{4}-\d{2}$/.test(parsed.data.billingPeriod)
+        ? parsed.data.billingPeriod
+        : getCurrentPeriod();
+    const message = sanitizeMultilineText(parsed.data.message, 2000);
+
+    /**
+     * Gemini function-calling path.
+     *
+     * Only runs for a scope that maps to a real, verified identity (admin,
+     * landlord or tenant). Caretaker/guest scopes fall through to the existing
+     * rule engine, which already refuses financial disclosure for them.
+     */
+    const identity = await withDatabaseReady(() =>
+      buildSimulationIdentity({
+        agencyId: actor.agencyId,
+        actorRole: actor.role,
+        staffUserId: actor.userId || "",
+        staffRole: actor.staffRole || "",
+        actorName: actor.actorName || "",
+        simRole: effectiveSimRole,
+        landlordName: effectiveLandlord,
+        tenantId: effectiveTenantId,
+        period,
+      })
+    );
+
+    if (identity && isAssistantModelConfigured()) {
+      const turn = await withDatabaseReady(() =>
+        runAssistantTurn({
+          identity,
+          messages: [{ role: "user", content: message }],
+          pathname: "/dashboard",
+          period,
+          liveUnits: "",
+        })
+      );
+
+      const logId = `wai-${crypto.randomUUID().slice(0, 12)}`;
+      const intent = turn.toolCalls[0]?.name ?? "general";
+      await withDatabaseReady(() =>
+        db.insert(whatsappAiLogs).values({
+          id: logId,
+          agencyId: identity.agencyId,
+          senderPhone: parsed.data.senderPhone || "",
+          verifiedRole: identity.role,
+          verifiedActorName: identity.actorName,
+          scopeSummary: identity.scopeSummary,
+          inboundMessage: message,
+          aiReply: turn.reply,
+          intent,
+          handoffRequired: false,
+          privacyBlocked: false,
+          channel: "simulator",
+          provider: "gemini",
+          whatsappMessageId: "",
+        })
+      );
+
+      return Response.json({
+        ok: true,
+        result: {
+          logId,
+          agencyId: identity.agencyId,
+          verifiedRole: identity.role,
+          verifiedActorName: identity.actorName,
+          scopeSummary: identity.scopeSummary,
+          reply: turn.reply,
+          intent,
+          handoffRequired: false,
+          privacyBlocked: false,
+          provider: turn.provider,
+          toolsUsed: turn.toolCalls.map((t) => t.name),
+        },
+      });
+    }
+
     const result = await withDatabaseReady(() =>
       processWhatsAppAiChat({
         agencyId: actor.agencyId,
         senderPhone: parsed.data.senderPhone,
-        message: sanitizeMultilineText(parsed.data.message, 2000),
+        message,
         channel: "simulator",
         billingPeriod: parsed.data.billingPeriod,
         simulateRole: effectiveSimRole,

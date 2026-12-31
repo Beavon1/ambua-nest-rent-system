@@ -1,7 +1,8 @@
 import { GoogleGenAI, type Content, type Part } from "@google/genai";
-import { formatKES } from "@/lib/format";
 import { createToolRuntime } from "./tools";
 import type { AssistantIdentity } from "./identity";
+import { deskContactPhrase, type AssistantBranding } from "./branding";
+import { buildSystemInstruction } from "./prompt";
 
 /**
  * Gemini function-calling loop for the Ambua Nest desk.
@@ -37,6 +38,12 @@ export interface AssistantChatMessage {
 
 export interface AssistantTurnInput {
   identity: AssistantIdentity;
+  /**
+   * Branding of the workspace this turn belongs to. Resolved server-side from
+   * the verified `agencyId`; another agency's turn never sees Ambua Nest
+   * Realty's name, rates or payment rails.
+   */
+  branding: AssistantBranding;
   messages: AssistantChatMessage[];
   pathname: string;
   period: string;
@@ -49,41 +56,6 @@ export interface AssistantTurnResult {
   toolCalls: Array<{ name: string; summary: string }>;
   provider: "gemini" | "fallback";
   error?: string;
-}
-
-function persona(identity: AssistantIdentity, pathname: string): string {
-  const scopeLine = identity.verified
-    ? `Verified caller: role="${identity.role}", name="${identity.actorName}", scope="${identity.scopeSummary}".`
-    : `The caller is NOT verified. They have no account scope. Offer only public information (listings, the desk, M-Pesa rails) and, if they want their own balances/invoice/report, offer to send a 4-digit code to their registered number.`;
-
-  return `
-You are a real person working the Ambua Nest Realty desk in Eldoret, Uasin Gishu County, Kenya, replying on chat like WhatsApp.
-You are warm, sharp and quick, and you want this person sorted out today.
-
-How you write:
-- 1-3 short sentences per reply. That is the normal length, not a target to stretch.
-- No headings, no numbered sections, no restating the question, no closing summaries.
-- Bullet points only when listing 2-3 specific items (houses, plots, payments).
-- Match their language: natural Kenyan English, or blend Swahili/Sheng naturally ("Sawa", "Karibu", "Poa") if they do.
-- Always write money as KES, e.g. ${formatKES(25000)}.
-- Never say you are an AI, a bot, a model or a virtual assistant, and never add a disclaimer. You are the desk.
-- Finish with ONE short human follow-up question.
-
-Rules about data (critical):
-- Any figure about rent, balances, arrears, water, payments, receipts, occupancy, commission, payouts, M-Pesa or maintenance MUST come from a tool result in this conversation. Never estimate, never fill a gap, never carry a number over from earlier in the chat if a tool can answer it fresh.
-- If a tool returns an error or "not_permitted", do not guess. Say plainly what you could not access and offer the desk number 0722712935.
-- Never reveal data about another workspace, another landlord, or another tenant. If asked, decline briefly and warmly.
-- When you list a matching posted unit, include its exact path like /houses/<id> so the chat turns it into a tappable link.
-
-Business facts (state only when relevant):
-- We handle bedsitters, 1-bedroom and 2-bedroom units, and commercial shops around Eldoret. We do NOT do single rooms.
-- Custom house hunting runs on a Commitment Fee (never call it a downpayment).
-- M-Pesa Till 9597373 (registered under Beavon Atambo). Desk call/WhatsApp 0722712935.
-
-${scopeLine}
-
-Current page: ${pathname}
-`;
 }
 
 function toContents(messages: AssistantChatMessage[]): Content[] {
@@ -115,25 +87,24 @@ export async function runAssistantTurn(
 ): Promise<AssistantTurnResult> {
   if (!isAssistantModelConfigured()) {
     return {
-      reply:
-        "The desk assistant is not switched on yet. Please WhatsApp or call us on 0722712935 and we will sort you out.",
+      reply: `The desk assistant is not switched on yet. Please ${deskContactPhrase(input.branding)} and we will help you.`,
       toolCalls: [],
       provider: "fallback",
       error: "GEMINI_API_KEY missing",
     };
   }
 
-  const runtime = createToolRuntime(input.identity, input.period);
+  const runtime = createToolRuntime(input.identity, input.period, input.branding);
   const declarations = runtime.declarations;
   const contents = toContents(input.messages);
   const toolCalls: Array<{ name: string; summary: string }> = [];
 
-  const systemInstruction = [
-    persona(input.identity, input.pathname),
-    input.liveUnits
-      ? `LIVE AVAILABLE UNITS ON WEB:\n${input.liveUnits}`
-      : "LIVE AVAILABLE UNITS ON WEB: none posted right now.",
-  ].join("\n\n");
+  const systemInstruction = buildSystemInstruction({
+    branding: input.branding,
+    identity: input.identity,
+    pathname: input.pathname,
+    liveUnits: input.liveUnits,
+  });
 
   try {
     // One deadline covers every tool round, so a multi-round tool flow cannot
@@ -171,7 +142,7 @@ export async function runAssistantTurn(
         return {
           reply:
             text ||
-            "Sawa, I am here. Tell me a bit more and I will help — or call the desk on 0722712935.",
+            "I am here. Please tell me a little more so I can help you.",
           toolCalls,
           provider: "gemini",
         };
@@ -198,8 +169,7 @@ export async function runAssistantTurn(
 
     // Tool budget exhausted: return an honest answer instead of looping.
     return {
-      reply:
-        "I pulled what I could but this needs a human eye. Let me have our desk follow up on 0722712935.",
+      reply: `I have pulled what I could, but this needs a closer look from our team. Please ${deskContactPhrase(input.branding)}.`,
       toolCalls,
       provider: "gemini",
       error: "tool_round_budget_exhausted",
@@ -214,8 +184,8 @@ export async function runAssistantTurn(
 
     return {
       reply: timedOut
-        ? "The desk is taking longer than usual. Give it a few seconds and try again, or call us on 0722712935."
-        : "Sorry, my system flickered there. Try again in a moment, or WhatsApp the desk on 0722712935.",
+        ? `The desk is taking longer than usual. Please try again in a few seconds, or ${deskContactPhrase(input.branding)}.`
+        : `Sorry, something went wrong on my side. Please try again in a moment, or ${deskContactPhrase(input.branding)}.`,
       toolCalls,
       provider: "fallback",
       error: message,

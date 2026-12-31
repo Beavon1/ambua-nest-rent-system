@@ -22,13 +22,42 @@ export const PLATFORM_DEFAULT_PHONES: ReadonlySet<string> = new Set([
   "254718442910",
   "+254 722 712 935",
   "+254722712935",
+  "0722712935",
   "254722712935",
+  // Desk lines printed on platform documents (call / WhatsApp).
+  "0718654762",
+  "+254 718 654 762",
+  "254718654762",
+  "0719682059",
+  "+254 719 682 059",
+  "254719682059",
 ]);
 
-/** TRUE when `phone` is one of the platform's own contact numbers. */
+/** Normalises any spelling of a Kenyan number to its `07XXXXXXXX` national form. */
+function nationalDigits(phone: string | null | undefined): string {
+  const digits = (phone ?? "").replace(/\D+/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("254")) return `0${digits.slice(3)}`;
+  if (digits.startsWith("0")) return digits;
+  if (digits.length === 9) return `0${digits}`;
+  return digits;
+}
+
+/** The canonical national form of every platform number. */
+const PLATFORM_NATIONAL = new Set(
+  ["0718442910", "0722712935", "0718654762", "0719682059"].map(nationalDigits)
+);
+
+/**
+ * TRUE when `phone` is one of the platform's own contact numbers, in any
+ * spelling a workspace might have saved it in (`0722712935`, `+254 722 712
+ * 935`, `254-722-712935`, …).
+ */
 export function isPlatformPhone(phone: string | null | undefined): boolean {
   const normalized = (phone ?? "").trim();
-  return normalized ? PLATFORM_DEFAULT_PHONES.has(normalized) : false;
+  if (!normalized || PLATFORM_DEFAULT_PHONES.has(normalized)) return true;
+  const national = nationalDigits(normalized);
+  return national ? PLATFORM_NATIONAL.has(national) : false;
 }
 
 /**

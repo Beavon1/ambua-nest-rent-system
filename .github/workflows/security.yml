@@ -41,6 +41,9 @@ jobs:
       - name: Platform billing security & logic tests
         run: npm run test:platform-billing
 
+      - name: Assistant multi-tenant branding & language tests
+        run: npm run test:assistant-branding
+
       - name: Lint
         run: npm run lint
 

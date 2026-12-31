@@ -497,7 +497,13 @@ test("www static house-request bundle stays in sync with the patch and never sen
 
 test("trading-name guard: no legacy 'Eldoret House Finder' defaults outside migration/bootstrap cleanup", () => {
   const offenders: string[] = [];
-  const allowed = new Set(["src/db/bootstrap.ts", "drizzle/0000_baseline_schema.sql", "drizzle/0018_platform_billing_security.sql", "drizzle/meta/0000_snapshot.json", "sql/002_phase2_upgrades.sql", "docs/platform-billing.md"]);
+  /**
+   * `src/lib/assistant/branding.ts` is an allowed mention on purpose: the desk
+   * recognises inbound "Eldoret House Finder" inquiries as Ambua Nest Realty
+   * leads. It is a recognition alias for the platform workspace only and is
+   * never used as any workspace's default trading name.
+   */
+  const allowed = new Set(["src/db/bootstrap.ts", "drizzle/0000_baseline_schema.sql", "drizzle/0018_platform_billing_security.sql", "drizzle/meta/0000_snapshot.json", "sql/002_phase2_upgrades.sql", "docs/platform-billing.md", "src/lib/assistant/branding.ts"]);
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
       if (["node_modules", ".git", ".next"].includes(entry)) continue;

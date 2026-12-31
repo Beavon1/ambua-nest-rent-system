@@ -21,6 +21,7 @@ import {
   runAssistantTurn,
 } from "@/lib/assistant/engine";
 import type { AssistantIdentity } from "@/lib/assistant/identity";
+import { resolveAssistantBrandingForRequest } from "@/lib/assistant/branding-server";
 
 export const dynamic = "force-dynamic";
 
@@ -234,9 +235,19 @@ export async function POST(request: NextRequest) {
     );
 
     if (identity && isAssistantModelConfigured()) {
+      /**
+       * Branding comes from the simulated identity's OWN `agencyId` (already
+       * pinned to the signed-in actor's workspace above), so the reply speaks
+       * as this agency — its name, its contacts, its payment instructions — and
+       * never as Ambua Nest Realty when the workspace belongs to someone else.
+       */
+      const branding = await withDatabaseReady(() =>
+        resolveAssistantBrandingForRequest({ whatsappAgencyId: identity.agencyId })
+      );
       const turn = await withDatabaseReady(() =>
         runAssistantTurn({
           identity,
+          branding,
           messages: [{ role: "user", content: message }],
           pathname: "/dashboard",
           period,

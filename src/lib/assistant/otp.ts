@@ -78,6 +78,12 @@ export interface RequestOtpInput {
   phone: string;
   /** Resolved identity for that phone, when it maps to an account. */
   identity: AssistantIdentity;
+  /**
+   * Trading name of the workspace the number belongs to, used as the message
+   * prefix. Passed in by the caller (which already resolved branding) so no
+   * other agency's tenants ever receive an "Ambua Nest" security text.
+   */
+  agencyName?: string;
 }
 
 export interface RequestOtpResult {
@@ -166,12 +172,13 @@ export async function requestOtpChallenge(
   });
 
   const minutes = Math.round(OTP_TTL_MS / 60000);
+  const sender = (input.agencyName ?? "").trim();
   let delivered = false;
   try {
     const send = await sendWhatsAppText({
       agencyId: identity.agencyId,
       to: identity.phone,
-      body: `Ambua Nest security check: your code is ${code}. It expires in ${minutes} minutes. Never share this code — our desk will never ask for it.`,
+      body: `${sender ? `${sender} security check` : "Security check"}: your code is ${code}. It expires in ${minutes} minutes. Never share this code — our desk will never ask for it.`,
       relatedId: challengeId,
     });
     delivered = send.status === "sent" || send.status === "queued";

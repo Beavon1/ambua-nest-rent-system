@@ -29,7 +29,19 @@ import {
   resolveAssistantModel,
   runAssistantTurn,
   setAssistantModelClientForTests,
+  thinkingConfigFor,
 } from "../src/lib/assistant/engine";
+import {
+  classifyAgentReportDelivery,
+  resolveAgentReportDestination,
+} from "../src/lib/assistant/agent-report";
+import { safeProviderMessage } from "../src/lib/assistant/tools";
+import {
+  WHATSAPP_TEXT_LIMIT,
+  buildTextMessagePayload,
+  sanitizeWhatsAppTextBody,
+  type SendWhatsAppTextResult,
+} from "../src/lib/whatsapp-send";
 import type { ActorContext } from "../src/lib/rbac";
 
 function identity(overrides: Partial<AssistantIdentity>): AssistantIdentity {
@@ -471,7 +483,7 @@ test("a retired model (404 NOT_FOUND) retries on a supported one", async () => {
   }
 });
 
-test("thinkingConfig is dropped and retried once on a 400 INVALID_ARGUMENT", async () => {
+test("the default model never receives thinkingConfig, so no rejected round-trip", async () => {
   resetAssistantModelState();
   const badKnob = apiError(400, {
     code: 400,
@@ -489,22 +501,22 @@ test("thinkingConfig is dropped and retried once on a 400 INVALID_ARGUMENT", asy
         }
   );
 
+  const errors: string[] = [];
   const original = console.error;
-  console.error = () => {};
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  };
   try {
     const turn = await runTurn("hello");
     assert.equal(turn.provider, "gemini");
     assert.equal(turn.reply, "Noted.");
-    assert.equal(requests.length, 2);
-    assert.deepEqual(requests[0].thinkingConfig, { thinkingBudget: 0 });
-    assert.equal(requests[1].thinkingConfig, undefined);
-    assert.equal(requests[1].model, ASSISTANT_MODEL, "model is unchanged");
-
-    // Memorised: the next turn never sends the rejected knob again.
-    const second = await runTurn("hello again");
-    assert.equal(second.reply, "Noted.");
-    assert.equal(requests.length, 3);
-    assert.equal(requests[2].thinkingConfig, undefined);
+    assert.equal(requests.length, 1, "no wasted first attempt");
+    assert.equal(requests[0].thinkingConfig, undefined);
+    assert.equal(
+      errors.some((line) => line.includes("rejected thinkingConfig")),
+      false,
+      "the retry-without-thinking log never fires for this model"
+    );
   } finally {
     console.error = original;
     setAssistantModelClientForTests(null);
@@ -583,3 +595,186 @@ test("round 2 echoes candidate.content verbatim, signature parts included", asyn
     resetAssistantModelState();
   }
 });
+
+/* ----------------------------------------------------------------------------
+ * send_agent_report_whatsapp — recipient resolution, body hygiene, failure
+ * classification and the Graph payload shape.
+ * ------------------------------------------------------------------------- */
+
+const SHARED_CODE_DESTINATION = {
+  identityPhone: "",
+  staffPhone: "",
+  workspacePhone: "0711 456 789",
+  agencyId: "agency-lakeview",
+  brandingAgencyId: "agency-lakeview",
+  brandingIsPlatform: false,
+};
+
+test("shared-code dashboard admin: recipient falls back to the workspace primary contact", () => {
+  const dest = resolveAgentReportDestination(SHARED_CODE_DESTINATION);
+  assert.deepEqual(dest, { phone: "254711456789", source: "workspace", reason: "ok" });
+});
+
+test("the signed-in staff member's own phone beats the workspace contact", () => {
+  const dest = resolveAgentReportDestination({
+    ...SHARED_CODE_DESTINATION,
+    staffPhone: "0711 000 111",
+  });
+  assert.deepEqual(dest, { phone: "254711000111", source: "staff", reason: "ok" });
+});
+
+test("the verified identity phone beats both staff and workspace numbers", () => {
+  const dest = resolveAgentReportDestination({
+    ...SHARED_CODE_DESTINATION,
+    identityPhone: "+254 733 222 333",
+    staffPhone: "0711 000 111",
+  });
+  assert.equal(dest.source, "identity");
+  assert.equal(dest.phone, "254733222333");
+});
+
+test("no phone anywhere reports no_phone rather than inventing a destination", () => {
+  const dest = resolveAgentReportDestination({
+    ...SHARED_CODE_DESTINATION,
+    workspacePhone: "",
+  });
+  assert.deepEqual(dest, { phone: "", source: "", reason: "no_phone" });
+});
+
+test("an unusable workspace number is treated as missing, not sent as-is", () => {
+  const dest = resolveAgentReportDestination({
+    ...SHARED_CODE_DESTINATION,
+    workspacePhone: "12345",
+  });
+  assert.equal(dest.phone, "");
+  assert.equal(dest.reason, "no_phone");
+});
+
+test("a workspace fallback from another agency's branding row is refused", () => {
+  const dest = resolveAgentReportDestination({
+    ...SHARED_CODE_DESTINATION,
+    brandingAgencyId: "agency-other",
+  });
+  assert.equal(dest.phone, "");
+  assert.equal(dest.reason, "branding_scope_mismatch");
+});
+
+test("a platform fallback is never used as a destination for an external agency (PR #97)", () => {
+  // 0722712935 is the seeded Ambua Nest number from platform-contact.ts.
+  const dest = resolveAgentReportDestination({
+    ...SHARED_CODE_DESTINATION,
+    workspacePhone: "0722712935",
+  });
+  assert.equal(dest.phone, "");
+  assert.equal(dest.reason, "branding_scope_mismatch");
+});
+
+test("a missing agency id never matches a branding row", () => {
+  const dest = resolveAgentReportDestination({
+    ...SHARED_CODE_DESTINATION,
+    agencyId: "",
+    brandingAgencyId: "",
+  });
+  assert.equal(dest.reason, "branding_scope_mismatch");
+});
+
+test("a successful send is classified as delivered", () => {
+  const verdict = classifyAgentReportDelivery(sendResult({ status: "sent", provider: "cloud" }));
+  assert.equal(verdict.delivered, true);
+  assert.equal(verdict.reason, "sent");
+});
+
+test("a manual/queued result is never reported as delivered", () => {
+  const verdict = classifyAgentReportDelivery(
+    sendResult({
+      status: "queued",
+      provider: "manual",
+      error: "This agency has not connected its own WhatsApp Business number.",
+    })
+  );
+  assert.equal(verdict.delivered, false);
+  assert.equal(verdict.reason, "whatsapp_not_configured");
+});
+
+test("Meta 131047 is classified as the 24-hour window closing", () => {
+  const verdict = classifyAgentReportDelivery(
+    sendResult({
+      status: "failed",
+      provider: "cloud",
+      errorCode: 131047,
+      httpStatus: 400,
+      error: "Re-engagement message",
+    })
+  );
+  assert.equal(verdict.delivered, false);
+  assert.equal(verdict.reason, "whatsapp_window_closed");
+});
+
+test("a generic Graph rejection keeps its HTTP status and reason", () => {
+  const verdict = classifyAgentReportDelivery(
+    sendResult({
+      status: "failed",
+      provider: "cloud",
+      errorCode: 100,
+      httpStatus: 400,
+      error: "(#100) Invalid parameter",
+    })
+  );
+  assert.equal(verdict.reason, "meta_rejected");
+  assert.match(verdict.message, /Invalid parameter/);
+});
+
+test("the Graph error body never carries an access token into the message", () => {
+  const leaked = safeProviderMessage(
+    "Bearer EAAGm0PX4ZCpsBAOabcdefghijklmnop failed EAAGm0PX4ZCpsBAOzzzzzzzzzzzz"
+  );
+  assert.equal(leaked.includes("EAAG"), false);
+  assert.match(leaked, /\[redacted\]/);
+  assert.equal(safeProviderMessage("x".repeat(1000)).length, 300);
+});
+
+test("report bodies lose NUL/control characters but keep newlines and tabs", () => {
+  const cleaned = sanitizeWhatsAppTextBody("Plot A\u0000\u0007\n\tRent\u007F\r\nTotal\n\n\n\n9");
+  assert.equal(cleaned, "Plot A\n\tRent\nTotal\n\n9");
+});
+
+test("report bodies stay well under WhatsApp's 4096-character limit", () => {
+  const huge = "Line of report text\n".repeat(400);
+  const cleaned = sanitizeWhatsAppTextBody(huge);
+  assert.ok(cleaned.length < WHATSAPP_TEXT_LIMIT, `got ${cleaned.length}`);
+  assert.ok(cleaned.endsWith("…"));
+  assert.equal(sanitizeWhatsAppTextBody(null), "");
+});
+
+test("the Graph text payload matches the v21+ shape exactly", () => {
+  const payload = buildTextMessagePayload("254722712935", "Hello");
+  assert.deepEqual(payload, {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: "254722712935",
+    type: "text",
+    text: { preview_url: false, body: "Hello" },
+  });
+});
+
+test("thinkingConfig is never sent to gemini-3.5-flash-lite", () => {
+  assert.equal(thinkingConfigFor("gemini-3.5-flash-lite"), undefined);
+  assert.equal(thinkingConfigFor("gemini-3.5-flash-lite-preview"), undefined);
+  // Other Flash models keep thinking off explicitly.
+  assert.deepEqual(thinkingConfigFor("gemini-flash-latest"), { thinkingBudget: 0 });
+  assert.equal(thinkingConfigFor("gemini-2.5-pro"), undefined);
+});
+
+function sendResult(overrides: Partial<SendWhatsAppTextResult>): SendWhatsAppTextResult {
+  return {
+    status: "failed",
+    waMessageId: "",
+    logId: "log-1",
+    error: "",
+    errorCode: 0,
+    provider: "cloud",
+    waLinkTo: "",
+    body: "",
+    ...overrides,
+  };
+}

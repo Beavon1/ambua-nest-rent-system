@@ -2,7 +2,10 @@ import type { FunctionDeclaration } from "@google/genai";
 import { formatKES } from "@/lib/format";
 import { getWorkspacePayload } from "@/lib/workspace-server";
 import { dispatchWhatsAppReceipt } from "@/lib/whatsapp-receipt";
-import { sendWhatsAppText } from "@/lib/whatsapp-send";
+import {
+  sendWhatsAppText,
+  type SendWhatsAppTextResult,
+} from "@/lib/whatsapp-send";
 import type { WorkspacePayload } from "@/lib/types";
 import type { WorkspaceScopeOptions } from "@/lib/workspace-server";
 import {
@@ -11,6 +14,10 @@ import {
   type AssistantIdentity,
 } from "./identity";
 import type { AssistantBranding } from "./branding";
+import {
+  classifyAgentReportDelivery,
+  resolveAgentReportDestination,
+} from "./agent-report";
 import {
   buildAgentPortfolioReport,
   buildLandlordReport,
@@ -203,6 +210,33 @@ function scopeFor(identity: AssistantIdentity): WorkspaceScopeOptions {
 
 function str(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+/**
+ * Every `send_agent_report_whatsapp` failure is logged with this exact prefix
+ * so a Render log search shows the reason (missing phone, workspace lookup,
+ * Meta HTTP status/body, 24-hour-window rejection) instead of a silent swallow.
+ * Only safe fields are logged — never the access token, and the destination is
+ * reduced to its last four digits.
+ */
+function logAgentReportFailure(detail: Record<string, unknown>): void {
+  console.error("[send_agent_report_whatsapp]", detail);
+}
+
+function last4(phone: string): string {
+  return phone ? phone.slice(-4) : "";
+}
+
+/**
+ * Provider text is shown to the model and logged. Strip anything that looks
+ * like a Meta/Graph access token and cap the length, so a token can never leak
+ * through an error body.
+ */
+export function safeProviderMessage(raw: string): string {
+  return (raw || "")
+    .replace(/EAA[A-Za-z0-9_-]{16,}/g, "[redacted]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .slice(0, 300);
 }
 
 /**
@@ -464,39 +498,158 @@ export function createToolRuntime(
       }
 
       case "send_agent_report_whatsapp": {
-        const ws = await payload();
-        const report = await buildAgentPortfolioReport(ws);
         /**
-         * Branding already suppressed the seeded platform number for an
-         * external agency, so this can never deliver one workspace's portfolio
-         * to another company's handset.
+         * Every exit path returns a structured `reason` and logs with the
+         * `[send_agent_report_whatsapp]` prefix, so the model can tell the admin
+         * *why* the WhatsApp copy did not go out and still offer the report
+         * inline (`inlineReport`).
          */
-        const destination = identity.phone || branding.primaryPhone || "";
-        if (!destination) {
+        const agencyId = identity.agencyId;
+        let ws: WorkspacePayload;
+        let report: Awaited<ReturnType<typeof buildAgentPortfolioReport>>;
+        try {
+          ws = await payload();
+          report = await buildAgentPortfolioReport(ws);
+        } catch (error) {
+          const message = safeProviderMessage(
+            error instanceof Error ? error.message : "workspace lookup failed"
+          );
+          logAgentReportFailure({
+            reason: "workspace_lookup_failed",
+            agencyId,
+            message,
+          });
           return {
             data: {
-              error: "no_phone",
-              message: "There is no verified number to send the report to.",
+              delivered: false,
+              reason: "workspace_lookup_failed",
+              error: "The report could not be loaded from the workspace.",
+              errorMessage: message,
+              dashboardPath: "/dashboard",
             },
-            summary: "send agency report: no destination",
+            summary: "send agency report: workspace lookup failed",
           };
         }
-        const send = await sendWhatsAppText({
-          agencyId: identity.agencyId,
-          to: destination,
-          body: renderAgentReport(report),
-          relatedType: "remittance",
+
+        const formatted = renderAgentReport(report);
+        const staffPhone = identity.staffUserId
+          ? (ws.staffUsers.find(
+              (u) => u.id === identity.staffUserId && u.agencyId === agencyId
+            )?.phone ?? "")
+          : "";
+        const destination = resolveAgentReportDestination({
+          identityPhone: identity.phone,
+          staffPhone,
+          workspacePhone: branding.primaryPhone,
+          agencyId,
+          brandingAgencyId: branding.agencyId,
+          brandingIsPlatform: branding.isPlatform,
         });
+
+        if (!destination.phone) {
+          const reason =
+            destination.reason === "no_phone"
+              ? "no_phone"
+              : "recipient_scope_mismatch";
+          const message =
+            reason === "no_phone"
+              ? "There is no WhatsApp number on file for this account or workspace, so the report cannot be sent there. Add a phone number in Settings, or read the report inline."
+              : "The report recipient could not be verified for this workspace, so nothing was sent. Read the report inline.";
+          logAgentReportFailure({
+            reason,
+            agencyId,
+            staffUserIdPresent: Boolean(identity.staffUserId),
+            identityPhonePresent: Boolean(identity.phone),
+            brandingAgencyMatch: branding.agencyId === agencyId,
+            brandingIsPlatform: branding.isPlatform,
+          });
+          return {
+            data: {
+              delivered: false,
+              status: "failed",
+              reason,
+              error: message,
+              errorCode: 0,
+              errorMessage: "",
+              totalCollected: formatKES(report.rentCollected),
+              dashboardPath: "/dashboard",
+              inlineReport: formatted,
+            },
+            summary: `send agency report: ${reason}`,
+          };
+        }
+
+        let send: SendWhatsAppTextResult;
+        try {
+          send = await sendWhatsAppText({
+            agencyId,
+            to: destination.phone,
+            body: formatted,
+            relatedType: "remittance",
+          });
+        } catch (error) {
+          const message = safeProviderMessage(
+            error instanceof Error ? error.message : "send threw"
+          );
+          logAgentReportFailure({
+            reason: "send_failed",
+            agencyId,
+            toLast4: last4(destination.phone),
+            message,
+          });
+          return {
+            data: {
+              delivered: false,
+              status: "failed",
+              reason: "send_failed",
+              error: "WhatsApp did not accept the report.",
+              errorCode: 0,
+              errorMessage: message,
+              totalCollected: formatKES(report.rentCollected),
+              dashboardPath: "/dashboard",
+              inlineReport: formatted,
+            },
+            summary: "send agency report: send threw",
+          };
+        }
+
+        const verdict = classifyAgentReportDelivery(send);
+        const errorMessage = verdict.delivered
+          ? ""
+          : safeProviderMessage(send.error);
+        if (!verdict.delivered) {
+          logAgentReportFailure({
+            reason: verdict.reason,
+            agencyId,
+            toLast4: last4(destination.phone),
+            recipientSource: destination.source,
+            sendStatus: send.status,
+            provider: send.provider,
+            httpStatus: send.httpStatus ?? 0,
+            errorCode: send.errorCode,
+            fbtraceId: send.fbtraceId ?? "",
+            errorMessage,
+          });
+        }
+
         return {
           data: {
-            delivered: send.status === "sent" || send.status === "queued",
+            delivered: verdict.delivered,
             status: send.status,
-            error: send.error,
+            reason: verdict.reason,
+            error: verdict.delivered ? "" : verdict.message,
+            errorCode: send.errorCode,
+            errorMessage,
             totalCollected: formatKES(report.rentCollected),
             dashboardPath: "/dashboard",
+            ...(verdict.delivered ? {} : { inlineReport: formatted }),
           },
-          delivery: { to: destination, status: send.status, error: send.error },
-          summary: `agency report sent status=${send.status}`,
+          delivery: {
+            to: destination.phone,
+            status: send.status,
+            error: errorMessage,
+          },
+          summary: `agency report ${verdict.delivered ? "sent" : "not sent"} reason=${verdict.reason}`,
         };
       }
 

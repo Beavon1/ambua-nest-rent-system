@@ -152,8 +152,18 @@ function toContents(messages: AssistantChatMessage[]): Content[] {
 export function thinkingConfigFor(
   model: string
 ): { thinkingBudget: number } | undefined {
+  // Known to reject `thinkingConfig` with a 400. Sending it first only adds a
+  // wasted round-trip (~1–2s) to every turn, so it is never sent for these.
+  if (THINKING_CONFIG_REJECTED_PREFIXES.some((prefix) => model.startsWith(prefix))) {
+    return undefined;
+  }
   return /flash/i.test(model) ? { thinkingBudget: 0 } : undefined;
 }
+
+/** Model-id prefixes that must never receive `thinkingConfig`. */
+export const THINKING_CONFIG_REJECTED_PREFIXES: readonly string[] = [
+  "gemini-3.5-flash-lite",
+];
 
 /**
  * HTTP-ish status of an SDK/API error. `ApiError` puts it on `status`; wrapped

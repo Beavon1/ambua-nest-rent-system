@@ -10,7 +10,7 @@
     "check:ddl": "node scripts/check-ddl-idempotency.mjs",
     "verify:bootstrap": "tsx scripts/verify-bootstrap.ts",
     "test:sms": "tsx --test scripts/test-sms-matching.ts",
-    "test:assistant-tools": "tsx --conditions=react-server --test scripts/test-assistant-tools.ts",
+    "test:assistant-tools": "DATABASE_URL=${DATABASE_URL:-postgres://postgres:postgres@127.0.0.1:5432/app_db} tsx --conditions=react-server --test scripts/test-assistant-tools.ts",
     "test:assistant-branding": "tsx --conditions=react-server --test scripts/test-assistant-branding.ts",
     "test:whatsapp-verify": "tsx --test scripts/test-whatsapp-verify.ts",
     "test:platform-billing": "tsx --test scripts/test-platform-billing.ts scripts/test-platform-billing-hardening.ts scripts/test-platform-billing-security.ts",

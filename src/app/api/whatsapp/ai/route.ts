@@ -17,6 +17,7 @@ import { sanitizeMultilineText } from "@/lib/sanitize";
 import { getCurrentPeriod } from "@/lib/format";
 import { getWorkspacePayload } from "@/lib/workspace-server";
 import {
+  ASSISTANT_MODEL,
   isAssistantModelConfigured,
   runAssistantTurn,
 } from "@/lib/assistant/engine";
@@ -162,7 +163,15 @@ export async function GET(request: NextRequest) {
       );
       const openAiConfigured = Boolean(process.env.OPENAI_API_KEY?.trim());
 
-      return { logs: rows, cloudConfigured, openAiConfigured };
+      return {
+        logs: rows,
+        cloudConfigured,
+        openAiConfigured,
+        // Diagnostics: which Gemini model the assistant engine is actually
+        // calling (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`). Read-only,
+        // and the fastest way to confirm a deployment is on a live model.
+        assistantModel: ASSISTANT_MODEL,
+      };
     });
 
     return Response.json(data);
@@ -219,6 +228,12 @@ export async function POST(request: NextRequest) {
      * Only runs for a scope that maps to a real, verified identity (admin,
      * landlord or tenant). Caretaker/guest scopes fall through to the existing
      * rule engine, which already refuses financial disclosure for them.
+     *
+     * The model is NOT chosen here: the simulator shares `runAssistantTurn`,
+     * so it inherits `GEMINI_MODEL` / `gemini-3.5-flash-lite` and the engine's
+     * 404 → fallback-model and 400 → no-thinking retries. Do not hard-code a
+     * model in this route — that is how the `gemini-2.5-flash` outage reached
+     * the widget.
      */
     const identity = await withDatabaseReady(() =>
       buildSimulationIdentity({

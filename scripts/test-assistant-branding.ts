@@ -405,9 +405,47 @@ test("the engine keeps thinking off, a deadline, and workspace branding", () => 
   assert.match(engine, /AbortSignal\.timeout/);
   assert.match(engine, /buildSystemInstruction\(/);
   assert.match(engine, /branding: input\.branding/);
-  assert.match(engine, /gemini-2\.5-flash/);
+  assert.match(engine, /gemini-3\.5-flash-lite/);
+  // The retired model must never be *selected* again.
+  assert.equal(/model:\s*"gemini-2\.5-flash"/.test(engine), false);
+  assert.equal(/\|\|\s*"gemini-2\.5-flash"/.test(engine), false);
   // No leftover hard-coded platform desk number in the fallbacks.
   assert.equal(engine.includes("0722712935"), false);
+});
+
+test("the desk model is GEMINI_MODEL with gemini-3.5-flash-lite as the default", () => {
+  const engine = readRepo("src/lib/assistant/engine.ts");
+  // Env override first, then the retired ASSISTANT_MODEL name, then the default.
+  assert.match(engine, /process\.env\.GEMINI_MODEL/);
+  assert.match(engine, /process\.env\.ASSISTANT_MODEL/);
+  assert.match(engine, /DEFAULT_ASSISTANT_MODEL = "gemini-3\.5-flash-lite"/);
+  assert.match(engine, /"gemini-flash-latest"/);
+});
+
+test("a 404 NOT_FOUND retries once on a supported model instead of falling back", () => {
+  const engine = readRepo("src/lib/assistant/engine.ts");
+  // The 404 classifier must read the status out of the SDK error AND out of the
+  // raw body text (`{"error":{"code":404,...,"status":"NOT_FOUND"}}`).
+  assert.match(engine, /function isNotFound\(error: unknown\)/);
+  assert.match(engine, /NOT_FOUND/);
+  assert.match(engine, /const status = errorStatus\(error\)/);
+  assert.match(engine, /return status === 404/);
+  assert.match(engine, /nextModelAfter404/);
+  assert.match(engine, /retiredModels\.add\(model\)/);
+  // The old code only knew how to repair a 400; a 404 must be repairable too.
+  assert.match(engine, /if \(fallbackModel\)/);
+});
+
+test("round 2 echoes the model's candidate.content verbatim, signatures included", () => {
+  const engine = readRepo("src/lib/assistant/engine.ts");
+  // Function calls are read from candidate.content.parts, so thoughtSignature
+  // parts survive into the echoed model turn.
+  assert.match(engine, /candidates\?\.\[0\]\?\.content/);
+  assert.match(engine, /contents\.push\(candidateContent\)/);
+  assert.match(engine, /candidateParts/);
+  assert.match(engine, /thoughtSignature/);
+  // The functionResponse turn is still a user turn with one part per call.
+  assert.match(engine, /contents\.push\(\{ role: "user", parts: responseParts \}\)/);
 });
 
 test("the listings feed reads PostgreSQL instead of fetching itself", () => {

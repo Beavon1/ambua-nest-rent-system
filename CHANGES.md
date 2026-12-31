@@ -1,3 +1,38 @@
+# Ambua Nest Realty — Update Summary (2026-12-31, Gemini model hotfix)
+
+## `/api/assistant` no longer falls back: retired Gemini model replaced
+
+Render logs showed why the desk answered "Sorry, something went wrong on my
+side" on every turn:
+
+```
+Error [ApiError]: {"error":{"code":404,"message":"This model
+models/gemini-2.5-flash is no longer available to new users. Please update your
+code to use models/gemini-3.5-flash-lite for the latest features and
+improvements.","status":"NOT_FOUND"}}
+```
+
+`gemini-2.5-flash` is retired for new API keys, so `generateContent` 404'd on
+every request and the engine's fallback bubble was all a user ever saw. The desk
+now runs on `gemini-3.5-flash-lite`, and a retirement can never take the widget
+down again.
+
+### Modified files
+| File | Description |
+|------|-------------|
+| `src/lib/assistant/engine.ts` | `DEFAULT_ASSISTANT_MODEL = "gemini-3.5-flash-lite"`; model = `process.env.GEMINI_MODEL` → `ASSISTANT_MODEL` (legacy) → default. New `ASSISTANT_MODEL_FALLBACKS` chain (`gemini-3.5-flash-lite`, `gemini-flash-latest`). `isNotFound()` reads the status from `ApiError.status`/`code` **and** from the raw `{"error":{"code":404,…, "status":"NOT_FOUND"}}` body, and a 404 is retried once on the next supported model — the successful model is then remembered, so later turns go straight to it. `thinkingConfig: { thinkingBudget: 0 }` is still Flash-only, still sent only when supported, still dropped and retried once on a 400 `INVALID_ARGUMENT`, and the model that rejected it is remembered so it is never sent again. Round 2 now reads the calls out of `candidate.content.parts` and pushes that **exact** `candidate.content` (including `thought` / `thoughtSignature` parts) back as the model turn before the `functionResponse` turn, and echoes `functionCall.id` in each response — so `lookup_agent_portfolio_report` / `lookup_tenant_invoice` complete on the first try. `resetAssistantModelState()` + `setAssistantModelClientForTests()` added as test seams. |
+| `src/app/api/assistant/route.ts` | Documented that the model is resolved by the engine (nothing in the route may pin a model name). |
+| `src/app/api/whatsapp/ai/route.ts` | Simulator shares `runAssistantTurn`, so it inherits `GEMINI_MODEL` + both retries (documented in place, no second hard-coded model). `GET` now returns `assistantModel` so an operator can confirm the live model from the simulator diagnostics. |
+| `scripts/test-assistant-branding.ts` | Model-name assertion updated; new guards for the env override/default, the 404 → fallback-model path, and the verbatim round-2 echo. |
+| `scripts/test-assistant-tools.ts` | Four new tests against a stub Gemini client: default/override model, 404 → live model (and the memoised switch), 400 → `thinkingConfig` dropped (and memoised), and a full round-2 tool call whose echoed model turn keeps its `thoughtSignature` and whose `functionResponse` keeps the call id. |
+| `package.json` | `test:assistant-tools` defaults `DATABASE_URL` (the module graph imports `src/db`, which throws without it) so the documented command runs clean locally, exactly as it does in CI. |
+| `CHANGES.md` | This entry. |
+
+### Guardrails kept
+* Model choice is data, not code: one `GEMINI_MODEL` override drives both the web widget and the WhatsApp simulator.
+* No identity, scope or tool result is affected by the model swap — the role-filtered declarations and workspace-scoped executors are untouched.
+* A 404 or 400 never surfaces as a hard error: worst case is still the branded, English fallback bubble with the workspace's own desk contact.
+
 # Ambua Nest Realty — Update Summary (2026-12-31)
 
 ## Gemini desk: English-only replies + 100% multi-tenant branding

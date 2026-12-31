@@ -267,6 +267,13 @@ export async function POST(request: NextRequest) {
       assistantBrandingForIdentity(identity)
     );
 
+    /**
+     * One engine call, one model: `runAssistantTurn` resolves the Gemini model
+     * itself (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`) and transparently
+     * retries a retired model (404 NOT_FOUND) with a supported one, then drops
+     * `thinkingConfig` and retries on a 400 INVALID_ARGUMENT. Nothing in this
+     * route may pin a model name.
+     */
     const turn = await withDatabaseReady(() =>
       runAssistantTurn({
         identity,

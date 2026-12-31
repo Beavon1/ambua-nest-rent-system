@@ -3,6 +3,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
+import {
+  DEFAULT_QUICK_REPLIES,
+  PLATFORM_AGENCY_NAME,
+  WELCOME_PUBLIC,
+} from "@/lib/assistant/branding";
 
 type ChatMessage = {
   role: "user" | "assistant";
@@ -10,11 +15,42 @@ type ChatMessage = {
   time: string;
 };
 
-const QUICK_REPLIES = [
-  "Natafuta bedsitter Eldoret, maji poa",
-  "Nipee invoice yangu ya rent",
-  "Plot yangu inaendaje this month?",
-];
+/**
+ * Presentation-only branding for the widget. Resolved SERVER-SIDE from a
+ * credential (portal token, OTP session, dashboard session) via
+ * `/api/assistant/branding`; the client can only display it, never choose it.
+ */
+type DeskBranding = {
+  agencyName: string;
+  isPlatform: boolean;
+  headerTitle: string;
+  initials: string;
+  welcome: string;
+  quickReplies: string[];
+  whatsAppUrl: string;
+};
+
+/**
+ * What we may show before the server answers.
+ *
+ * This is Ambua Nest Realty's public desk — correct for every public page. It is
+ * deliberately NOT shown on `/portal/*` or `/dashboard`, where the page belongs
+ * to a workspace we have not identified yet: on those routes the widget stays
+ * hidden until branding resolves, so another agency's portal can never flash our
+ * name, number or welcome message.
+ */
+const PUBLIC_BRANDING: DeskBranding = {
+  agencyName: PLATFORM_AGENCY_NAME,
+  isPlatform: true,
+  headerTitle: "Ambua Nest Desk",
+  initials: "AN",
+  welcome: WELCOME_PUBLIC,
+  quickReplies: [...DEFAULT_QUICK_REPLIES],
+  whatsAppUrl: "https://wa.me/254722712935",
+};
+
+/** Routes owned by a specific workspace, whose brand must be confirmed first. */
+const TENANT_SCOPED_PATH_RE = /^\/(?:portal|dashboard)(?:\/|$)/;
 
 /**
  * Portal visitors are already authenticated by the token in their URL, so the
@@ -135,11 +171,19 @@ export function PortalAiAssistant() {
   const [loading, setLoading] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
+  /**
+   * Branding of the workspace this page belongs to, plus the pathname it was
+   * resolved for. `brandingPath === pathname` is the "confirmed" signal.
+   */
+  const [branding, setBranding] = useState<DeskBranding>(PUBLIC_BRANDING);
+  const [brandingPath, setBrandingPath] = useState("");
+  /** While true, the first bubble may still be replaced by the server welcome. */
+  const welcomeReplaceable = useRef(true);
+
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: "assistant",
-      content:
-        "Habari! 👋 Chief's desk here at Ambua Nest. Unatafuta keja around Eldoret ama unataka invoice/report ya nyumba? Niambie tu.",
+      content: WELCOME_PUBLIC,
       time: nowTime(),
     },
   ]);
@@ -161,6 +205,56 @@ export function PortalAiAssistant() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading, open, verifyStep]);
+
+  /**
+   * Resolves which workspace's desk this page belongs to.
+   *
+   * The server decides from a credential (portal token in the URL, OTP session
+   * cookie, or the `/dashboard` session) — the browser only displays the answer.
+   * The first bubble is rewritten with the server's welcome while the visitor
+   * has not sent anything yet.
+   */
+  useEffect(() => {
+    const controller = new AbortController();
+    const token = portalTokenFromPath(pathname);
+    const query = token ? `?portalToken=${encodeURIComponent(token)}` : "";
+
+    fetch(`/api/assistant/branding${query}`, {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("branding"))))
+      .then((data: Partial<DeskBranding>) => {
+        if (controller.signal.aborted) return;
+        const next: DeskBranding = {
+          agencyName: data.agencyName?.trim() || PUBLIC_BRANDING.agencyName,
+          isPlatform: data.isPlatform ?? PUBLIC_BRANDING.isPlatform,
+          headerTitle: data.headerTitle?.trim() || PUBLIC_BRANDING.headerTitle,
+          initials: data.initials?.trim() || PUBLIC_BRANDING.initials,
+          welcome: data.welcome?.trim() || PUBLIC_BRANDING.welcome,
+          quickReplies:
+            Array.isArray(data.quickReplies) && data.quickReplies.length > 0
+              ? data.quickReplies.filter((q): q is string => typeof q === "string")
+              : PUBLIC_BRANDING.quickReplies,
+          whatsAppUrl: data.whatsAppUrl?.trim() || "",
+        };
+        setBranding(next);
+        setBrandingPath(pathname ?? "");
+        if (welcomeReplaceable.current) {
+          setMessages((prev) =>
+            prev.length === 1 && prev[0].role === "assistant"
+              ? [{ ...prev[0], content: next.welcome }]
+              : prev
+          );
+        }
+      })
+      .catch(() => {
+        /* Offline or blocked: keep the public branding on public pages. On a
+           workspace route the widget stays hidden (see `brandingReady`). */
+      });
+
+    return () => controller.abort();
+  }, [pathname]);
 
   // Never render the floating widget on printable / signing surfaces:
   // `/print/*` (A4 + 80mm thermal receipts, E-sign, tick sheet) and
@@ -184,6 +278,20 @@ export function PortalAiAssistant() {
   const portalToken = portalTokenFromPath(pathname);
   const isVerified = Boolean(otp.token);
 
+  /**
+   * On a workspace-owned route (`/portal/*`, `/dashboard`) we refuse to render
+   * until the server has told us which agency this is — showing Ambua Nest
+   * Realty's desk on another agency's portal would be a brand leak.
+   */
+  const workspaceRoute = TENANT_SCOPED_PATH_RE.test(pathname ?? "");
+  const brandingReady = !workspaceRoute || brandingPath === pathname;
+  const quickReplies = branding.quickReplies;
+  // "Ambua Nest Desk" → "Ambua Nest"; another agency keeps its full name.
+  const launcherName = branding.headerTitle.replace(/\s+Desk$/i, "");
+
+  // Placed after every hook, so the hook order stays stable across renders.
+  if (!brandingReady) return null;
+
   function appendAssistant(content: string) {
     setMessages((prev) => [
       ...prev,
@@ -198,6 +306,7 @@ export function PortalAiAssistant() {
   async function sendMessage(text: string) {
     const trimmed = text.trim();
     if (!trimmed || loading) return;
+    welcomeReplaceable.current = false;
 
     const nextMessages: ChatMessage[] = [
       ...messages,
@@ -235,7 +344,7 @@ export function PortalAiAssistant() {
           content:
             data.reply ||
             data.error ||
-            "Sorry, network dipped a bit. You can also WhatsApp our desk directly on 0722712935.",
+            "Sorry, the connection dropped for a moment. Please try again, or continue with us on WhatsApp.",
           time: nowTime(),
         },
       ]);
@@ -256,7 +365,7 @@ export function PortalAiAssistant() {
         {
           role: "assistant",
           content:
-            "Connection hiccup—please try again or WhatsApp our Eldoret desk on 0722712935.",
+            "The connection hiccuped. Please try again, or continue with us on WhatsApp.",
           time: nowTime(),
         },
       ]);
@@ -269,7 +378,7 @@ export function PortalAiAssistant() {
     if (verifyStep === "sending") return;
     const phone = phoneInput.trim();
     if (phone.replace(/\D+/g, "").length < 9) {
-      setVerifyError("Enter your number like 0722712935 or 254722712935.");
+      setVerifyError("Please enter your number, for example 0712345678 or 254712345678.");
       return;
     }
 
@@ -299,7 +408,7 @@ export function PortalAiAssistant() {
         setVerifyError(
           data.otpSent === false
             ? ""
-            : "We could not send a code just now. Try again or call 0722712935."
+            : "We could not send a code just now. Please try again, or continue on WhatsApp."
         );
       }
     } catch {
@@ -344,7 +453,7 @@ export function PortalAiAssistant() {
 
       appendAssistant(
         data.message ??
-          "Verified. Karibu! You can now ask me about your balance, receipts or plot report."
+          "Verified. You can now ask me about your balance, receipts or plot report."
       );
     } catch {
       setVerifyError("Network problem verifying the code. Try again.");
@@ -369,12 +478,12 @@ export function PortalAiAssistant() {
           <div className="flex items-center justify-between bg-[#075E54] px-3.5 py-2.5 text-white">
             <div className="flex items-center gap-2.5">
               <div className="relative flex h-9 w-9 items-center justify-center rounded-full bg-[#25D366] text-xs font-bold text-slate-950">
-                AN
+                {branding.initials}
                 <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[#075E54] bg-[#25D366]" />
               </div>
               <div>
                 <p className="text-sm font-semibold leading-tight">
-                  Ambua Nest Desk
+                  {branding.headerTitle}
                 </p>
                 <p className="text-[11px] text-emerald-100">
                   {loading
@@ -401,15 +510,17 @@ export function PortalAiAssistant() {
                   Verify
                 </button>
               )}
-              <a
-                href="https://wa.me/254722712935"
-                target="_blank"
-                rel="noreferrer"
-                title="Continue on WhatsApp"
-                className="rounded-md bg-[#128C7E] px-2 py-1 text-[11px] font-medium hover:bg-[#25D366] hover:text-slate-950"
-              >
-                WhatsApp
-              </a>
+              {branding.whatsAppUrl && (
+                <a
+                  href={branding.whatsAppUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Continue on WhatsApp"
+                  className="rounded-md bg-[#128C7E] px-2 py-1 text-[11px] font-medium hover:bg-[#25D366] hover:text-slate-950"
+                >
+                  WhatsApp
+                </a>
+              )}
               <button
                 type="button"
                 onClick={() => setOpen(false)}
@@ -504,7 +615,7 @@ export function PortalAiAssistant() {
                       autoComplete="tel"
                       value={phoneInput}
                       onChange={(e) => setPhoneInput(e.target.value)}
-                      placeholder="0722712935"
+                      placeholder="0712345678"
                       aria-label="Phone number"
                       className="min-w-0 flex-1 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#00A884] focus:outline-none"
                     />
@@ -595,7 +706,7 @@ export function PortalAiAssistant() {
           {/* Quick starter chips */}
           {messages.length <= 2 && verifyStep === "idle" && (
             <div className="flex flex-wrap gap-1.5 bg-[#EFEAE2] px-3 pb-2">
-              {QUICK_REPLIES.map((q) => (
+              {quickReplies.map((q) => (
                 <button
                   key={q}
                   type="button"
@@ -640,7 +751,7 @@ export function PortalAiAssistant() {
           className="flex items-center gap-2.5 rounded-full bg-[#25D366] px-4 py-3 text-xs font-bold text-slate-950 shadow-lg transition hover:scale-105 hover:bg-[#20BD5A]"
         >
           <span className="h-2.5 w-2.5 rounded-full bg-[#075E54]" />
-          <span>Chat with Ambua Nest</span>
+          <span>Chat with {launcherName}</span>
         </button>
       )}
     </div>

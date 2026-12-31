@@ -1,3 +1,47 @@
+# Ambua Nest Realty — Update Summary (2026-12-31)
+
+## Gemini desk: English-only replies + 100% multi-tenant branding
+
+The AI desk now speaks as the workspace it is answering for. Branding (name,
+desk numbers, payment instructions, rate card) is resolved server-side from the
+verified `agencyId` — never from the request body — so another agency's tenants,
+landlords and agents never see Ambua Nest Realty's name, viewing fees, Till
+`9597373`, Paybill `247247`/`407352` or desk numbers. Every reply, welcome
+message and starter chip is now clear, natural, polite **English**, even when the
+caller writes in Swahili or Sheng.
+
+### New files
+| File | Description |
+|------|-------------|
+| `src/lib/assistant/branding.ts` | Pure branding model: platform detection (owner flag, `isPrimary`, name/slug alias), own-contacts/own-rails resolution for external agencies (seeded platform numbers suppressed), English welcome text, English starter chips, widget header/monogram, `deskContactPhrase()`, `whatsAppHref()` |
+| `src/lib/assistant/rate-card.ts` | Ambua Nest's official rate card as data + pure lookups: viewing fees (bedsitter <5,000 → 1,500; bedsitter ≥5,000 → 2,000; 1-bedroom <19,999 → 2,500; 20–29,999 → 3,000; 30–39,999 → 4,500; 40–49,999 → 6,000; 50–69,999 → 7,500) and custom house-hunting tiers with commitment/balance splits, plus the rendered prompt block |
+| `src/lib/assistant/prompt.ts` | The system instruction (pure): English-only tone rules, data/tool rules, workspace details, Ambua Nest-only rate card + payment channels + policies, and a brand-isolation block for every other agency |
+| `src/lib/assistant/branding-server.ts` | Loads branding by server-resolved `agencyId` (60s per-agency cache, column-projected query) and resolves it per channel: inbound WhatsApp workspace → portal token → OTP session → `/dashboard` session → public site. Portal/webhook paths fail closed instead of falling back to the platform brand |
+| `src/app/api/assistant/branding/route.ts` | `GET` presentation-only branding for the floating widget (name, header, monogram, welcome, English chips, desk phone, WhatsApp URL) |
+| `scripts/test-assistant-branding.ts` | 16 tests: platform branding + rails + full rate card in the prompt, another agency's prompt free of every platform marker / rate / rail, seeded-number suppression, English-only guard on welcome/chips/rate card, every rate-card boundary, and wiring checks (thinking off, no self-fetch, branding on both chat routes) |
+
+### Modified files
+| File | Description |
+|------|-------------|
+| `src/lib/assistant/engine.ts` | Takes `branding` per turn and builds the system instruction from it; all fallback/timeout/tool-budget replies are English and use the workspace's own desk contact (no hard-coded platform number); keeps `thinkingBudget: 0`, the 15s deadline and `gemini-2.5-flash` |
+| `src/lib/assistant/tools.ts` | Receives branding so `send_agent_report_whatsapp` can never deliver a workspace's portfolio to the seeded platform number; neutral example phone in the tenant-lookup declaration |
+| `src/lib/assistant/otp.ts` | Security text is prefixed with the caller's workspace name instead of "Ambua Nest" |
+| `src/app/api/assistant/route.ts` | Resolves branding from the verified identity, passes it to the turn, returns presentation hints; all OTP/verify/capacity messages rewritten in English with the workspace's own desk contact |
+| `src/app/api/whatsapp/ai/route.ts` | Simulator turns are branded from the routed workspace (`identity.agencyId`) |
+| `src/components/PortalAiAssistant.tsx` | English welcome + chips (`Available bedsitters in Eldoret`, `Send my rent invoice`, `How are my plots doing this month?`), server-resolved header/monogram/WhatsApp link, and it stays hidden on `/portal/*` + `/dashboard` until the server confirms the agency (no wrong-brand flash) |
+| `src/lib/platform-contact.ts` | `isPlatformPhone()` now normalises every spelling (`0722712935`, `+254 722 712 935`, `254-722-712935`, …) and the desk lines are in the suppression set |
+| `scripts/test-scout-portal.ts` | Trading-name guard allows the assistant's inquiry-recognition alias |
+| `package.json`, `.github/workflows/security.yml` | New `npm run test:assistant-branding`, run in CI |
+
+### Guardrails kept
+* No `agencyId` / `workspaceId` / `role` / `tenantId` ever comes from the model or the request body.
+* Unverified visitors still get no financial tool at all; the six tools stay role-scoped and workspace-scoped.
+* The live marketplace feed is only pitched inside the Ambua Nest workspace — another agency's desk is told not to quote it.
+* Rate card, Till `9597373`, Paybill `247247`/`407352` and the `portal.ambuanestrealty.co.ke` link are rendered for Ambua Nest Realty only.
+* Speed: no HTTP self-fetch (listings read PostgreSQL directly), `thinkingBudget: 0`, branding cached per agency for 60s, dashboard sessions auto-verified.
+
+---
+
 # Ambua Nest Realty — Update Summary (2026-12-27)
 
 ## TikTok link → native MP4 import (New Video Listing form, `/scout`, agent workspace)

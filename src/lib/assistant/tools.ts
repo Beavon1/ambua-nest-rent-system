@@ -10,6 +10,7 @@ import {
   samePhone,
   type AssistantIdentity,
 } from "./identity";
+import type { AssistantBranding } from "./branding";
 import {
   buildAgentPortfolioReport,
   buildLandlordReport,
@@ -106,7 +107,7 @@ const DECLARATIONS: Record<ToolName, FunctionDeclaration> = {
         tenant_phone: {
           type: "string",
           description:
-            "Optional. Phone of the tenant to look up, e.g. 0722712935. Only used by agency staff or a landlord querying their own tenant. Tenants must omit this - their own record is used automatically.",
+            "Optional. Phone of the tenant to look up, e.g. 0712345678. Only used by agency staff or a landlord querying their own tenant. Tenants must omit this - their own record is used automatically.",
         },
       },
       additionalProperties: false,
@@ -208,7 +209,11 @@ function str(value: unknown): string {
  * Runtime for one conversation turn. The scoped payload is loaded once and
  * reused, so several tool calls in a single turn stay consistent.
  */
-export function createToolRuntime(identity: AssistantIdentity, period: string) {
+export function createToolRuntime(
+  identity: AssistantIdentity,
+  period: string,
+  branding: AssistantBranding
+) {
   let cached: WorkspacePayload | null = null;
 
   async function payload(): Promise<WorkspacePayload> {
@@ -461,7 +466,12 @@ export function createToolRuntime(identity: AssistantIdentity, period: string) {
       case "send_agent_report_whatsapp": {
         const ws = await payload();
         const report = await buildAgentPortfolioReport(ws);
-        const destination = identity.phone || ws.agency.phone || "";
+        /**
+         * Branding already suppressed the seeded platform number for an
+         * external agency, so this can never deliver one workspace's portfolio
+         * to another company's handset.
+         */
+        const destination = identity.phone || branding.primaryPhone || "";
         if (!destination) {
           return {
             data: {

@@ -40,7 +40,7 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  *                rent-collection/repair-settlement modes with auto-approve
  *                limits, and three-party dispatch state on maintenance tickets.
  */
-export const BOOTSTRAP_VERSION = "2026-12-29.4";
+export const BOOTSTRAP_VERSION = "2026-12-31.1";
 
 export interface BootstrapStatus {
   version: string;
@@ -4541,6 +4541,24 @@ $$ LANGUAGE plpgsql`,
     ];
     for (const statement of assistantOtpDdl) {
       await runOptionalStatement(client, "assistant otp challenges", statement);
+    }
+
+    // ---- Listing status tracking (0036) ---------------------------------
+    // Timestamps + actor fields for the taken <-> available transition, plus
+    // a public `view_count` column separate from the admin-side `views_count`.
+    // Additive and replayable: every statement uses IF NOT EXISTS.
+    const listingStatusDdl: string[] = [
+      `ALTER TABLE property_listings ADD COLUMN IF NOT EXISTS taken_at TIMESTAMPTZ NULL`,
+      `ALTER TABLE property_listings ADD COLUMN IF NOT EXISTS reopened_at TIMESTAMPTZ NULL`,
+      `ALTER TABLE property_listings ADD COLUMN IF NOT EXISTS taken_by_actor TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE property_listings ADD COLUMN IF NOT EXISTS reopened_by_actor TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE property_listings ADD COLUMN IF NOT EXISTS status_actor_role TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE property_listings ADD COLUMN IF NOT EXISTS view_count INTEGER NOT NULL DEFAULT 0`,
+      `CREATE INDEX IF NOT EXISTS idx_property_listings_view_count ON property_listings (view_count)`,
+      `CREATE INDEX IF NOT EXISTS idx_property_listings_taken_at ON property_listings (taken_at) WHERE taken_at IS NOT NULL`,
+    ];
+    for (const statement of listingStatusDdl) {
+      await runOptionalStatement(client, "listing status tracking", statement);
     }
 
     // Record which bootstrap build completed. Never fatal: the marker is a

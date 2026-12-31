@@ -263,6 +263,26 @@ export async function GET(request: NextRequest) {
   const unitTypeParam = (url.searchParams.get("unitType") ?? "").trim().toLowerCase();
 
   const conditions = [];
+
+  // Strict multi-tenant scoping: verified scouts only see requests in their
+  // operating areas (eldoretAreas + operatingEstates). Admins see all.
+  if (!isAdmin && agent) {
+    const scoutAreas = [
+      ...(Array.isArray(agent.eldoretAreas) ? agent.eldoretAreas : []),
+      ...(Array.isArray(agent.operatingEstates) ? agent.operatingEstates : []),
+    ].filter((a) => typeof a === "string" && a.trim());
+    if (scoutAreas.length) {
+      conditions.push(or(
+        sql`${houseRequests.area} = ANY(${scoutAreas})`,
+        sql`${houseRequests.estate} = ANY(${scoutAreas})`,
+        ...scoutAreas.map((area) => sql`${area} = ANY(${houseRequests.preferredAreas})`),
+      ));
+    } else {
+      // A scout with no declared operating areas sees nothing — strict isolation.
+      return Response.json(url.searchParams.get("countOnly") === "1" ? { count: 0 } : { requests: [] }, { headers: NO_STORE });
+    }
+  }
+
   if (statusParam !== "all") {
     const validStatus: HouseRequestStatus = (
       HOUSE_REQUEST_STATUSES as readonly string[]

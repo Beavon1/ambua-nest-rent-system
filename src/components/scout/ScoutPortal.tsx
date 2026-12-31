@@ -228,7 +228,7 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
       <nav className="flex gap-2 overflow-x-auto" aria-label="Scout Portal sections">
         <TabButton active={tab === "profile"} onClick={() => setTab("profile")}>Profile &amp; TikTok Handle</TabButton>
         <TabButton active={tab === "units"} onClick={() => { setTab("units"); setEditing(null); }}>My Units ({listings.length})</TabButton>
-        <TabButton active={tab === "requests"} onClick={() => { setTab("requests"); setEditing(null); }}>Client Requests ({openRequestCount})</TabButton>
+        <TabButton active={tab === "requests"} onClick={() => { setTab("requests"); setEditing(null); }}>House Requests ({openRequestCount})</TabButton>
         <TabButton active={tab === "viewings"} onClick={() => { setTab("viewings"); setEditing(null); }}>Viewing Bookings ({viewingCount})</TabButton>
         <TabButton active={tab === "post"} onClick={() => { setTab("post"); setEditing(null); }} disabled={agent.verificationStatus === "suspended"}>Post Unit</TabButton>
       </nav>

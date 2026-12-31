@@ -13,7 +13,6 @@ import {
 } from "@/components/ui-kit";
 import {
   ALL_AREAS_LABEL,
-  ALL_AREAS_SELECTION,
   HOUSE_REQUEST_AREA_OPTIONS,
   formatKesShort,
   isAllAreasActive,

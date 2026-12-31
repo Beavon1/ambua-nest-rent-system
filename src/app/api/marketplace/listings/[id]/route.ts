@@ -98,11 +98,23 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     let audit: ListingAuditResult | null = null;
     const phoneChanges: Array<{ phoneType: "call" | "whatsapp"; oldPhone: string; newPhone: string }> = [];
 
+    // Derive the status-change actor fingerprint so taken_at / reopened_at
+    // rows are auditable (owner vs. assigned scout vs. admin).
+    const statusActorId = resolved.agent?.id || actor.userId || actor.actorName || "";
+    const statusActorRole: "owner" | "assigned_scout" | "admin" = resolved.isPlatformAdmin
+      ? "admin"
+      : resolved.agent?.id === listing.agentId
+        ? "owner"
+        : "assigned_scout";
+
     switch (data.action) {
       case "mark_taken":
         patch.availabilityStatus = "taken";
         patch.lastConfirmedAt = new Date();
         patch.lastVerifiedAt = new Date();
+        patch.takenAt = new Date();
+        patch.takenByActor = statusActorId;
+        patch.statusActorRole = statusActorRole;
         break;
       case "mark_reserved":
         patch.availabilityStatus = "reserved";
@@ -113,6 +125,9 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
         patch.availabilityStatus = "available";
         patch.lastConfirmedAt = new Date();
         patch.lastVerifiedAt = new Date();
+        patch.reopenedAt = new Date();
+        patch.reopenedByActor = statusActorId;
+        patch.statusActorRole = statusActorRole;
         break;
       case "confirm":
         patch.lastConfirmedAt = new Date();

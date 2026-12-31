@@ -255,6 +255,15 @@ export function describeScoutingTier(tier: ScoutingFeeTier): string {
   ].join(" ");
 }
 
+/**
+ * Property management commission range. Landlords who engage Ambua Nest Realty
+ * to manage their rental units pay a percentage of the monthly rent collected.
+ * The exact rate within the band depends on the portfolio size and services
+ * requested; the desk quotes the final figure.
+ */
+export const MANAGEMENT_COMMISSION_MIN_PERCENT = 5;
+export const MANAGEMENT_COMMISSION_MAX_PERCENT = 6;
+
 /** Renders the whole rate card for the model's system instruction. */
 export function renderRateCardPrompt(): string {
   const viewingLines = VIEWING_FEE_TIERS.map(
@@ -277,5 +286,11 @@ export function renderRateCardPrompt(): string {
     "CUSTOM HOUSE-HUNTING (active scouting by budget and preferences):",
     scoutingLines,
     "Scouting terms: the non-refundable Commitment Fee is paid upfront to launch active scouting. The balance is paid immediately once the client accepts the secured property. Scouting continues actively until the ideal property is found.",
+    "",
+    `PROPERTY MANAGEMENT COMMISSION (${MANAGEMENT_COMMISSION_MIN_PERCENT}%–${MANAGEMENT_COMMISSION_MAX_PERCENT}% of monthly rent collected):`,
+    `- Landlords who engage Ambua Nest Realty to manage their rental units pay a commission of ${MANAGEMENT_COMMISSION_MIN_PERCENT}% to ${MANAGEMENT_COMMISSION_MAX_PERCENT}% of the monthly rent collected.`,
+    "- The exact rate within the band depends on portfolio size, unit type, and services requested (tenant sourcing, rent collection, maintenance coordination, etc.).",
+    "- Commission is deducted from the rent collected and remitted to the landlord with a monthly statement. No upfront management fee is charged.",
+    "- The desk quotes the final commission rate after reviewing the specific property and management scope.",
   ].join("\n");
 }

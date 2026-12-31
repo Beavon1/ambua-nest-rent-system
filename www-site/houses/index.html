@@ -29,10 +29,12 @@
     .app { position:relative; height:100dvh; width:100%; overflow:hidden; }
     .top { position:absolute; inset:0 0 auto 0; z-index:20; display:flex; justify-content:space-between; align-items:flex-start; gap:8px; padding: max(12px, env(safe-area-inset-top)) 12px 32px; background:linear-gradient(to bottom, rgba(0,0,0,.75), transparent); pointer-events:none; }
     .top > * { pointer-events:auto; }
-    .brand small { display:block; font-size:11px; font-weight:800; letter-spacing:.18em; text-transform:uppercase; color:#6ee7b7; }
-    .brand h1 { margin:0; font-size:18px; font-weight:800; line-height:1.15; }
-    .brand p { margin:0; font-size:11px; color:rgba(255,255,255,.7); }
-    .pill { border:0; border-radius:999px; padding:8px 12px; font-size:12px; font-weight:800; color:#fff; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); cursor:pointer; }
+    .brand { min-width:0; flex:1 1 0%; overflow:hidden; }
+    .brand small { display:block; font-size:11px; font-weight:800; letter-spacing:.18em; text-transform:uppercase; color:#6ee7b7; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .brand h1 { margin:0; font-size:18px; font-weight:800; line-height:1.15; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .brand p { margin:0; font-size:11px; color:rgba(255,255,255,.7); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .pill { border:0; border-radius:999px; padding:8px 12px; font-size:12px; font-weight:800; color:#fff; background:rgba(255,255,255,.15); backdrop-filter: blur(8px); cursor:pointer; flex:0 0 auto; white-space:nowrap; }
+    .top-actions { display:flex; gap:8px; flex:0 0 auto; align-items:flex-start; }
     /* Right-edge scroll fade painted behind the chips (the row's own background,
        not a mask over the labels) so the inactive chip text stays readable. */
     .chips { position:absolute; left:0; right:0; top:calc(76px + env(safe-area-inset-top)); z-index:20; display:flex; gap:8px; padding:0 12px; overflow-x:auto; scrollbar-width:none; background:linear-gradient(to right, rgba(0,0,0,0) 0, rgba(0,0,0,0) calc(100% - 72px), rgba(0,0,0,.82) 100%); }
@@ -64,6 +66,7 @@
     .meta-chip { display:inline-flex; align-items:center; gap:4px; border-radius:999px; padding:3px 9px; font-size:10px; font-weight:700; color:#e0f2fe; background:rgba(56,189,248,.18); box-shadow: inset 0 0 0 1px rgba(56,189,248,.4); }
     .meta-chip.managed { color:#e0e7ff; background:rgba(129,140,248,.18); box-shadow: inset 0 0 0 1px rgba(129,140,248,.4); }
     .meta-chip.hunter { color:rgba(255,255,255,.9); background:rgba(255,255,255,.1); box-shadow: inset 0 0 0 1px rgba(255,255,255,.15); }
+    .meta-chip.views { color:rgba(255,255,255,.8); background:rgba(255,255,255,.1); box-shadow: inset 0 0 0 1px rgba(255,255,255,.15); }
     .scout-row { display:flex; align-items:center; justify-content:space-between; gap:12px; }
     .agent { margin:0; font-size:13px; font-weight:600; color:rgba(255,255,255,.85); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .tt-link { flex:0 0 auto; font-size:11px; font-weight:700; color:rgba(255,255,255,.7); text-decoration:underline; text-underline-offset:2px; }
@@ -174,7 +177,7 @@
         <h1>Ambua Nest Realty · Houses</h1>
         <p id="count">Verified video walkthroughs</p>
       </div>
-      <div style="display:flex;gap:8px">
+      <div class="top-actions">
         <button id="agentClear" class="pill hidden"></button>
         <button id="codeClear" class="pill hidden"></button>
         <button id="openFilters" class="pill">⚙ Filters</button>
@@ -229,6 +232,7 @@
     function publicText(s) { return String(s == null ? '' : s).replace(/\b9[\s-]*5[\s-]*9[\s-]*7[\s-]*3[\s-]*7[\s-]*3\b/g, '[redacted]').replace(/\b(?:M[-\s]?Pesa\s+)?Till(?:\s+(?:number|no\.?))?\s*:?\s*\[redacted\]/gi, 'payment details').replace(/\bM[-\s]?Pesa\s+Till\b/gi, 'payment details'); }
     function esc(s) { return publicText(s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
     function kes(n) { return 'KES ' + Math.round(n).toLocaleString('en-KE'); }
+    function formatViewCount(count) { if (count >= 1e6) return (count / 1e6).toFixed(1) + 'M views'; if (count >= 1e3) return (count / 1e3).toFixed(1) + 'K views'; return count + ' views'; }
     function rel(iso) { var d = new Date(iso); if (isNaN(d)) return ''; var h = Math.floor((Date.now() - d) / 36e5); if (h < 1) return 'just now'; if (h < 24) return h + 'h ago'; var days = Math.floor(h / 24); if (days === 1) return 'yesterday'; if (days < 30) return days + ' days ago'; return d.toLocaleDateString('en-KE', { day:'numeric', month:'short' }); }
     function wa(phone, text) { return 'https://wa.me/' + String(phone).replace(/\D/g, '') + '?text=' + encodeURIComponent(text); }
     function shareUrl(code) { return SHARE_BASE + '?listing=' + encodeURIComponent(code); }
@@ -332,6 +336,7 @@
       if (l.freshness && l.freshness.bucket === 'NEEDS_RECHECK') timestampParts.push('Needs re-check');
       var timestampChip = timestampParts.length ? '<span class="timestamp">🕒 ' + esc(timestampParts.join(' · ')) + '</span>' : '';
       var playToggle = l.videoUrl ? '<button type="button" class="play-toggle" data-play-toggle aria-label="Play walkthrough video"><span aria-hidden="true">▶</span></button>' : '';
+      var takenStamp = !av && !rs ? '<div style="pointer-events:none;position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;overflow:hidden;"><span style="transform:rotate(-45deg);border:4px solid #f43f5e;background:rgba(0,0,0,.6);padding:10px 28px;font-size:28px;font-weight:900;text-transform:uppercase;letter-spacing:.12em;color:#fb7185;backdrop-filter:blur(4px);box-shadow:0 8px 32px rgba(0,0,0,.4);">TAKEN</span></div>' : '';
       /* One compact metadata strip below the media: status, verification,
          hunter + listing ratings, anti-scam audit and management. */
       var hunterCount = Number((l.agent || {}).reviewCount) || 0;
@@ -339,9 +344,13 @@
       var hunterChip = '<span class="meta-chip hunter">' + (hunterCount > 0 ? '★ ' + hunterAvg.toFixed(1) + ' (' + hunterCount + ')' : 'New hunter') + '</span>';
       var auditChip = l.auditStatus === 'clean' ? '<span class="meta-chip">✓ Anti-Scam audited</span>' : l.auditStatus === 'flagged_review' ? '<span class="meta-chip">✓ Audit reviewed</span>' : '';
       var managedChip = l.managedBy === 'LANDLORD' ? '<span class="meta-chip managed">Managed by Landlord</span>' : l.managedBy === 'AGENT' ? '<span class="meta-chip managed">Managed by Agent</span>' : '';
+      var viewCount = Number(l.viewCount) || 0;
+      var viewChip = viewCount > 0 ? '<span class="meta-chip views">👁 ' + formatViewCount(viewCount) + '</span>' : '';
       var loc = locationLabel(l);
-      return '<article class="card" id="' + esc(l.listingCode) + '"' + (deepLinked ? ' data-deep-linked="true" style="box-shadow:inset 0 0 0 4px #34d399"' : '') + (l.tiktokEmbedUrl && !l.videoUrl ? ' data-tiktok data-code="' + esc(l.listingCode) + '"' : '') + '>' +
-        '<div class="media">' + placeholder + media + playToggle + timestampChip + '</div>' +
+      var takenStyle = (!av && !rs) ? 'opacity:.75;' : '';
+      var cardStyle = (deepLinked ? 'box-shadow:inset 0 0 0 4px #34d399;' : '') + takenStyle;
+      return '<article class="card" id="' + esc(l.listingCode) + '"' + (cardStyle ? ' style="' + cardStyle + '"' : '') + (deepLinked ? ' data-deep-linked="true"' : '') + (l.tiktokEmbedUrl && !l.videoUrl ? ' data-tiktok data-code="' + esc(l.listingCode) + '"' : '') + '>' +
+        '<div class="media">' + placeholder + media + playToggle + takenStamp + timestampChip + '</div>' +
         '<div class="panel">' +
           deepBanner +
           '<div class="strip" aria-label="Listing status and verification">' +
@@ -352,6 +361,7 @@
             '<span id="listing-rating-' + esc(l.listingCode) + '"></span>' +
             auditChip +
             managedChip +
+            viewChip +
           '</div>' +
           '<div class="scout-row"><p class="agent">' + esc(agentName) + (l.agent.agencyName && l.agent.name !== l.agent.agencyName ? ' · ' + esc(l.agent.name) : '') + '</p>' +
           (l.tiktokVideoUrl ? '<a class="tt-link" href="' + esc(l.tiktokVideoUrl) + '" target="_blank" rel="noopener noreferrer">TikTok ↗</a>' : '') + '</div>' +
@@ -420,7 +430,7 @@
           var v = en.target, isVideo = v.tagName === 'VIDEO';
           if (en.isIntersecting && en.intersectionRatio >= 0.6) {
             if (isVideo) v.play().catch(function () {});
-            if (!v.dataset.counted) { v.dataset.counted = '1'; fetch(API + '/api/public/listings/' + v.dataset.code + '?view=1', { keepalive: true }).catch(function () {}); }
+            if (!v.dataset.counted) { v.dataset.counted = '1'; fetch(API + '/api/public/listings/' + v.dataset.code + '?view=1', { keepalive: true }).catch(function () {}); fetch(API + '/api/public/listings/' + v.dataset.code + '/view', { method: 'POST', keepalive: true }).catch(function () {}); }
           } else if (isVideo) { v.pause(); }
         });
       }, { root: feed, threshold: [0, 0.6, 1] });
@@ -1005,8 +1015,51 @@
 
     /* PWA install + service worker */
     var deferredInstall = null;
-    window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferredInstall = e; var b = document.getElementById('install'); if (b) b.style.display = 'inline-flex'; });
-    document.addEventListener('click', function (e) { if (e.target && e.target.id === 'install' && deferredInstall) { deferredInstall.prompt(); deferredInstall.userChoice.then(function () { deferredInstall = null; e.target.style.display = 'none'; }); } });
+    var isStandalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+    var isIos = /iPhone|iPod|iPad/i.test(navigator.userAgent) || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+    var isInApp = /Instagram|FBAN|FBAV|Line\/|WeChat|MicroMessenger/i.test(navigator.userAgent);
+
+    // Hide install CTA when already running as installed PWA.
+    if (isStandalone) { var b = document.getElementById('install'); if (b) b.style.display = 'none'; }
+
+    window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferredInstall = e; var b = document.getElementById('install'); if (b && !isStandalone) b.style.display = 'inline-flex'; });
+    document.addEventListener('click', function (e) {
+      if (e.target && e.target.id === 'install') {
+        if (isIos) {
+          openIosInstallGuide();
+        } else if (deferredInstall) {
+          deferredInstall.prompt();
+          deferredInstall.userChoice.then(function () { deferredInstall = null; e.target.style.display = 'none'; });
+        }
+      }
+    });
+
+    // On iOS, show the install button even without beforeinstallprompt (Safari guide).
+    if (isIos && !isStandalone) { var b = document.getElementById('install'); if (b) b.textContent = '⬇ Install app'; if (b) b.style.display = 'inline-flex'; }
+
+    function openIosInstallGuide() {
+      var existing = document.getElementById('ios-install-guide');
+      if (existing) { existing.style.display = 'flex'; return; }
+      var overlay = document.createElement('div');
+      overlay.id = 'ios-install-guide';
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:80;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.6);backdrop-filter:blur(4px);';
+      overlay.innerHTML = '<div style="width:100%;max-width:520px;border-radius:24px 24px 0 0;background:#fff;color:#0f172a;padding:24px 20px max(20px, env(safe-area-inset-bottom));">' +
+        '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:16px;">' +
+        '<h3 style="margin:0;font-size:18px;font-weight:800;">Install Ambua Nest Realty</h3>' +
+        '<button data-close style="border:0;background:none;font-size:22px;cursor:pointer;color:#64748b;line-height:1;">&times;</button>' +
+        '</div>' +
+        '<ol style="margin:0 0 16px;padding-left:24px;font-size:14px;line-height:1.6;color:#334155;">' +
+        (isInApp ? '<li>Open this page in <strong>Safari</strong> (tap the compass icon or copy the URL).</li>' : '<li>If you\'re already in Safari, skip to step 2.</li>') +
+        '<li>Tap the <strong>Share</strong> button (square with arrow &uarr;) at the bottom of Safari.</li>' +
+        '<li>Scroll down and tap <strong>Add to Home Screen</strong>, then confirm with <strong>Add</strong>.</li>' +
+        '</ol>' +
+        '<p style="margin:0 0 16px;font-size:12px;color:#64748b;">Ambua Nest Realty will appear on your home screen like a native app.</p>' +
+        '<button data-close style="width:100%;border:0;border-radius:12px;padding:12px;font-size:14px;font-weight:800;color:#fff;background:#0f3d2e;cursor:pointer;">Got it</button>' +
+        '</div>';
+      document.body.appendChild(overlay);
+      overlay.addEventListener('click', function (ev) { if (ev.target === overlay || ev.target.hasAttribute('data-close')) overlay.style.display = 'none'; });
+    }
+
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
 
     if (location.hash === '#request') setTimeout(openRequest, 300);

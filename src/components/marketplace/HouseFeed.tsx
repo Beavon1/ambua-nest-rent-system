@@ -9,7 +9,7 @@
  * the portal at /houses. `apiBase` points at the portal when embedded on www.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BadgeCheck, CalendarClock, Check, Clock3, MessageCircle, Pause, Play, Share2, SlidersHorizontal, Star, Video, Wallet, X } from "lucide-react";
+import { BadgeCheck, CalendarClock, Check, Clock3, Eye, MessageCircle, Pause, Play, Share2, SlidersHorizontal, Star, Video, Wallet, X } from "lucide-react";
 import {
   ALL_AREAS_LABEL, ALL_AREAS_SELECTION, FEED_UNIT_TYPES, HOUSE_REQUEST_AREA_OPTIONS,
   UNIT_TYPE_LABELS, isAllAreasActive, isUnitType, selectedAreaLabels, storedSelectedAreas, toggleAreaSelection,
@@ -47,6 +47,12 @@ const RENT_PRESETS = [5000, 8000, 10000, 15000, 20000, 30000, 50000];
 
 function kes(amount: number): string {
   return `KES ${Math.round(amount).toLocaleString("en-KE")}`;
+}
+
+function formatViewCount(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M views`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K views`;
+  return `${count} views`;
 }
 
 function relativeTime(iso: string): string {
@@ -231,6 +237,8 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
             if (listingCode && !el.dataset.counted) {
               el.dataset.counted = "1";
               fetch(`${apiBase}/api/public/listings/${listingCode}?view=1`, { method: "GET", keepalive: true }).catch(() => undefined);
+              // Also bump the public TikTok-style view counter (deduped server-side).
+              fetch(`${apiBase}/api/public/listings/${listingCode}/view`, { method: "POST", keepalive: true }).catch(() => undefined);
             }
           } else {
             video?.pause();
@@ -526,6 +534,7 @@ function ListingCard({ listing, onInquire, onBookViewing, onReviews, onRate, rat
   const freshness = listing.freshness ?? computeFreshness(listing.lastVerifiedAt ?? listing.lastConfirmedAt);
   const available = listing.availabilityStatus === "available";
   const reserved = listing.availabilityStatus === "reserved";
+  const taken = listing.availabilityStatus === "taken";
   const agentWa = (listing.agent.whatsappPhone || listing.agent.phone).replace(/[^\d]/g, "");
   const shareUrl = buildListingShareUrl(listing.listingCode);
   const title = sanitizePublicListingText(listing.title);
@@ -598,7 +607,7 @@ function ListingCard({ listing, onInquire, onBookViewing, onReviews, onRate, rat
       id={listing.listingCode}
       data-code={listing.listingCode}
       data-feed-tiktok={listing.tiktokEmbedUrl && !listing.videoUrl ? "" : undefined}
-      className={`relative flex h-[100dvh] w-full snap-start snap-always flex-col overflow-hidden bg-black ${deepLinked ? "ring-4 ring-inset ring-emerald-400" : ""}`}
+      className={`relative flex h-[100dvh] w-full snap-start snap-always flex-col overflow-hidden bg-black ${deepLinked ? "ring-4 ring-inset ring-emerald-400" : ""} ${taken ? "opacity-75" : ""}`}
       data-deep-linked={deepLinked ? "true" : undefined}
     >
       {/* Media frame: a dark placeholder surface is always painted, the media
@@ -666,6 +675,16 @@ function ListingCard({ listing, onInquire, onBookViewing, onReviews, onRate, rat
           </button>
         ) : null}
 
+        {taken ? (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center" aria-hidden="true">
+            <div className="flex h-full w-full items-center justify-center overflow-hidden">
+              <span className="origin-center -rotate-45 whitespace-nowrap border-4 border-rose-500 bg-black/60 px-8 py-3 text-3xl font-black uppercase tracking-widest text-rose-400 shadow-2xl backdrop-blur-sm">
+                TAKEN
+              </span>
+            </div>
+          </div>
+        ) : null}
+
         {timestampChip ? (
           <span className="absolute bottom-3 left-3 z-10 inline-flex items-center gap-1 rounded-full bg-black/55 px-2.5 py-1 text-[11px] font-semibold text-white/90 backdrop-blur">
             <Clock3 className="h-3 w-3" /> {timestampChip}
@@ -718,6 +737,11 @@ function ListingCard({ listing, onInquire, onBookViewing, onReviews, onRate, rat
             </span>
           ) : null}
           <ManagedByBadge value={listing.managedBy} tone="dark" />
+          {typeof listing.viewCount === "number" && listing.viewCount > 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] font-bold text-white/80 ring-1 ring-white/15" aria-label={`${listing.viewCount} views`}>
+              <Eye className="h-3 w-3" /> {formatViewCount(listing.viewCount)}
+            </span>
+          ) : null}
         </div>
 
         <div className="flex items-center justify-between gap-3">

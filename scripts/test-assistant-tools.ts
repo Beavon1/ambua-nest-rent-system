@@ -178,3 +178,58 @@ test("no tool declaration exposes an identity field as a parameter", async () =>
     }
   }
 });
+
+test("OTP fails closed when ASSISTANT_OTP_SECRET is missing", async () => {
+  const previous = process.env.ASSISTANT_OTP_SECRET;
+  delete process.env.ASSISTANT_OTP_SECRET;
+  const { isOtpConfigured, verifyOtpChallenge } = await import(
+    "../src/lib/assistant/otp"
+  );
+  assert.equal(isOtpConfigured(), false);
+
+  // No database call is reached: the guard returns before any query.
+  const result = await verifyOtpChallenge({ challengeId: "otp-x", code: "1234" });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "not_configured");
+
+  if (previous === undefined) delete process.env.ASSISTANT_OTP_SECRET;
+  else process.env.ASSISTANT_OTP_SECRET = previous;
+});
+
+test("OTP is enabled only with a secret of adequate length", async () => {
+  const previous = process.env.ASSISTANT_OTP_SECRET;
+  const { isOtpConfigured } = await import("../src/lib/assistant/otp");
+
+  process.env.ASSISTANT_OTP_SECRET = "too-short";
+  assert.equal(isOtpConfigured(), false, "a short secret must stay disabled");
+
+  process.env.ASSISTANT_OTP_SECRET = "a".repeat(32);
+  assert.equal(isOtpConfigured(), true);
+
+  if (previous === undefined) delete process.env.ASSISTANT_OTP_SECRET;
+  else process.env.ASSISTANT_OTP_SECRET = previous;
+});
+
+test("generateOtpCode is always exactly 4 digits, leading zeros included", async () => {
+  const { generateOtpCode, OTP_CODE_LENGTH } = await import(
+    "../src/lib/assistant/otp"
+  );
+  const seen = new Set<string>();
+  for (let i = 0; i < 500; i += 1) {
+    const code = generateOtpCode();
+    assert.equal(code.length, OTP_CODE_LENGTH, `code=${code}`);
+    assert.match(code, /^\d{4}$/);
+    seen.add(code);
+  }
+  // 500 draws from 10,000 values should produce plenty of variety; a constant
+  // would mean the RNG is not wired up.
+  assert.ok(seen.size > 50, `only ${seen.size} distinct codes in 500 draws`);
+});
+
+test("an empty or malformed OTP session resolves to nobody", async () => {
+  const { resolveOtpSessionIdentity } = await import("../src/lib/assistant/otp");
+  assert.equal(await resolveOtpSessionIdentity(""), null);
+  assert.equal(await resolveOtpSessionIdentity("   "), null);
+  // Too short to be one of our 32-byte tokens.
+  assert.equal(await resolveOtpSessionIdentity("abc"), null);
+});

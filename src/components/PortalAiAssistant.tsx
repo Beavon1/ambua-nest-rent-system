@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
 
@@ -11,9 +11,9 @@ type ChatMessage = {
 };
 
 const QUICK_REPLIES = [
-  "Natafuta bedsitter iko na maji poa",
-  "1BR around West Indies ama Langas?",
-  "How much is the viewing fee?",
+  "Natafuta bedsitter Eldoret, maji poa",
+  "Nipee invoice yangu ya rent",
+  "Plot yangu inaendaje this month?",
 ];
 
 /**
@@ -22,6 +22,79 @@ const QUICK_REPLIES = [
  * The path is the only source: a token is never taken from user input.
  */
 const PORTAL_TOKEN_RE = /^\/portal\/(?:tenant|landlord)\/([A-Za-z0-9_-]{24,200})/;
+
+/**
+ * `sessionStorage` keys for an OTP-verified session.
+ *
+ * The route also sets an httpOnly cookie, which is the safer primary
+ * credential. This copy exists so a reload in the same tab keeps the session
+ * when the cookie is unavailable — it is readable by JavaScript, so it must
+ * never be treated as equivalent to the cookie.
+ */
+const OTP_STORAGE_KEY = "ambua.assistant.otp";
+const OTP_META_KEY = "ambua.assistant.otpMeta";
+
+/**
+ * OTP session held in `sessionStorage`, exposed through `useSyncExternalStore`.
+ *
+ * Reading storage in a `useEffect` and calling `setState` trips
+ * `react-hooks/set-state-in-effect` and causes a cascading render; reading it in
+ * a `useState` initialiser instead breaks hydration, because the server has no
+ * `sessionStorage`. An external store with a server snapshot is the pattern
+ * React actually wants here: the server renders "unverified", the client
+ * re-reads once after hydration, no mismatch.
+ */
+type OtpSnapshot = { token: string; role: string; name: string };
+
+const OTP_SERVER_SNAPSHOT: OtpSnapshot = { token: "", role: "", name: "" };
+let otpCache: OtpSnapshot | null = null;
+const otpListeners = new Set<() => void>();
+
+function readStoredOtp(): OtpSnapshot {
+  if (otpCache) return otpCache;
+  let token = "";
+  let role = "";
+  let name = "";
+  try {
+    token = window.sessionStorage.getItem(OTP_STORAGE_KEY) ?? "";
+    const raw = window.sessionStorage.getItem(OTP_META_KEY);
+    if (raw) {
+      const meta = JSON.parse(raw) as { role?: string; name?: string };
+      role = meta.role ?? "";
+      name = meta.name ?? "";
+    }
+  } catch {
+    /* sessionStorage can throw in private modes — stay unverified. */
+  }
+  otpCache = { token, role, name };
+  return otpCache;
+}
+
+function subscribeOtp(onChange: () => void): () => void {
+  otpListeners.add(onChange);
+  return () => {
+    otpListeners.delete(onChange);
+  };
+}
+
+function writeStoredOtp(next: OtpSnapshot): void {
+  otpCache = next;
+  try {
+    if (next.token) {
+      window.sessionStorage.setItem(OTP_STORAGE_KEY, next.token);
+      window.sessionStorage.setItem(
+        OTP_META_KEY,
+        JSON.stringify({ role: next.role, name: next.name })
+      );
+    } else {
+      window.sessionStorage.removeItem(OTP_STORAGE_KEY);
+      window.sessionStorage.removeItem(OTP_META_KEY);
+    }
+  } catch {
+    /* The httpOnly cookie is the primary credential; this copy is a nicety. */
+  }
+  for (const listener of otpListeners) listener();
+}
 
 function portalTokenFromPath(pathname: string | null): string {
   return PORTAL_TOKEN_RE.exec(pathname ?? "")?.[1] ?? "";
@@ -53,6 +126,8 @@ function renderMessageWithLinks(text: string) {
   );
 }
 
+type VerifyStep = "idle" | "phone" | "code" | "sending" | "verifying";
+
 export function PortalAiAssistant() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -64,14 +139,28 @@ export function PortalAiAssistant() {
     {
       role: "assistant",
       content:
-        "Habari! 👋 Welcome to Ambua Nest. Unatafuta keja around Eldoret ama unahitaji usaidizi na portal? Niambie tu.",
+        "Habari! 👋 Chief's desk here at Ambua Nest. Unatafuta keja around Eldoret ama unataka invoice/report ya nyumba? Niambie tu.",
       time: nowTime(),
     },
   ]);
 
+  // ---- Phone / OTP verification state -----------------------------------
+  const [verifyStep, setVerifyStep] = useState<VerifyStep>("idle");
+  const [phoneInput, setPhoneInput] = useState("");
+  const [codeInput, setCodeInput] = useState("");
+  const [challengeId, setChallengeId] = useState("");
+  const [verifyError, setVerifyError] = useState("");
+  const [verifyNotice, setVerifyNotice] = useState("");
+  const otp = useSyncExternalStore(
+    subscribeOtp,
+    readStoredOtp,
+    () => OTP_SERVER_SNAPSHOT
+  );
+  const [otpAvailable, setOtpAvailable] = useState(true);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading, open]);
+  }, [messages, loading, open, verifyStep]);
 
   // Never render the floating widget on printable / signing surfaces:
   // `/print/*` (A4 + 80mm thermal receipts, E-sign, tick sheet) and
@@ -90,6 +179,20 @@ export function PortalAiAssistant() {
     (pathname?.startsWith("/sign") && !pathname.startsWith("/signup"))
   ) {
     return null;
+  }
+
+  const portalToken = portalTokenFromPath(pathname);
+  const isVerified = Boolean(otp.token);
+
+  function appendAssistant(content: string) {
+    setMessages((prev) => [
+      ...prev,
+      { role: "assistant", content, time: nowTime() },
+    ]);
+  }
+
+  function clearSession() {
+    writeStoredOtp({ token: "", role: "", name: "" });
   }
 
   async function sendMessage(text: string) {
@@ -111,10 +214,19 @@ export function PortalAiAssistant() {
         body: JSON.stringify({
           messages: nextMessages.map(({ role, content }) => ({ role, content })),
           pathname,
-          portalToken: portalTokenFromPath(pathname),
+          portalToken,
+          otpSession: otp.token,
         }),
       });
       const data = await res.json();
+
+      if (typeof data.otpAvailable === "boolean") setOtpAvailable(data.otpAvailable);
+
+      // A stored token that the server no longer honours (expired/revoked).
+      if (data.verified === false && otp.token) {
+        clearSession();
+        setVerifyStep("idle");
+      }
 
       setMessages([
         ...nextMessages,
@@ -127,6 +239,17 @@ export function PortalAiAssistant() {
           time: nowTime(),
         },
       ]);
+
+      // The desk asked for something financial that needs a proved number.
+      if (data.verificationRequired && data.otpAvailable) {
+        setVerifyNotice(
+          "To pull your invoice, receipt or plot report, confirm your number first."
+        );
+        // Never yank the card out from under an in-flight request.
+        setVerifyStep((current) =>
+          current === "sending" || current === "verifying" ? current : "phone"
+        );
+      }
     } catch {
       setMessages([
         ...nextMessages,
@@ -142,10 +265,106 @@ export function PortalAiAssistant() {
     }
   }
 
+  async function requestOtp() {
+    if (verifyStep === "sending") return;
+    const phone = phoneInput.trim();
+    if (phone.replace(/\D+/g, "").length < 9) {
+      setVerifyError("Enter your number like 0722712935 or 254722712935.");
+      return;
+    }
+
+    setVerifyError("");
+    setVerifyStep("sending");
+
+    try {
+      const res = await fetch("/api/assistant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "otp_request", phone, pathname }),
+      });
+      const data = await res.json();
+
+      if (data.challengeId) {
+        setChallengeId(data.challengeId);
+        setVerifyNotice(
+          data.message ??
+            "Code sent on WhatsApp. It expires in 10 minutes."
+        );
+        setVerifyStep("code");
+      } else {
+        // Unknown number, rate-limited or delivery failed. The server keeps the
+        // wording generic on purpose, so we relay it and stay on this step.
+        setVerifyNotice(data.message ?? "");
+        setVerifyStep("phone");
+        setVerifyError(
+          data.otpSent === false
+            ? ""
+            : "We could not send a code just now. Try again or call 0722712935."
+        );
+      }
+    } catch {
+      setVerifyError("Network problem sending the code. Try again.");
+      setVerifyStep("phone");
+    }
+  }
+
+  async function submitCode() {
+    if (verifyStep === "verifying") return;
+    const code = codeInput.replace(/\D+/g, "");
+    if (code.length !== 4) {
+      setVerifyError("Enter the 4-digit code from WhatsApp.");
+      return;
+    }
+
+    setVerifyError("");
+    setVerifyStep("verifying");
+
+    try {
+      const res = await fetch("/api/assistant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "otp_verify", challengeId, code }),
+      });
+      const data = await res.json();
+
+      if (!res.ok || !data.verified || !data.sessionToken) {
+        setVerifyError(data.message ?? "That code did not work. Try again.");
+        setVerifyStep("code");
+        return;
+      }
+
+      writeStoredOtp({
+        token: data.sessionToken,
+        role: data.role ?? "",
+        name: data.name ?? "",
+      });
+      setVerifyStep("idle");
+      setVerifyNotice("");
+      setCodeInput("");
+
+      appendAssistant(
+        data.message ??
+          "Verified. Karibu! You can now ask me about your balance, receipts or plot report."
+      );
+    } catch {
+      setVerifyError("Network problem verifying the code. Try again.");
+      setVerifyStep("code");
+    }
+  }
+
+  const roleLabel =
+    otp.role === "landlord"
+      ? "Landlord"
+      : otp.role === "tenant"
+        ? "Tenant"
+        : otp.role === "admin"
+          ? "Agency"
+          : "";
+
   return (
     <div className="fixed bottom-5 right-5 z-[9999] font-sans">
       {open ? (
-        <div className="flex h-[500px] w-[350px] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-[#EFEAE2] shadow-2xl sm:w-[380px]">
+        <div className="flex h-[520px] w-[350px] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-[#EFEAE2] shadow-2xl sm:w-[380px]">
           {/* WhatsApp-style top bar */}
           <div className="flex items-center justify-between bg-[#075E54] px-3.5 py-2.5 text-white">
             <div className="flex items-center gap-2.5">
@@ -158,12 +377,30 @@ export function PortalAiAssistant() {
                   Ambua Nest Desk
                 </p>
                 <p className="text-[11px] text-emerald-100">
-                  {loading ? "typing..." : "Online · Replies instantly"}
+                  {loading
+                    ? "typing..."
+                    : isVerified
+                      ? `Verified${roleLabel ? ` · ${roleLabel}` : ""}`
+                      : "Online · Replies instantly"}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-1.5">
+              {!isVerified && otpAvailable && verifyStep === "idle" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVerifyError("");
+                    setVerifyNotice("");
+                    setVerifyStep("phone");
+                  }}
+                  title="Verify your phone to see invoices and plot reports"
+                  className="rounded-md bg-[#128C7E] px-2 py-1 text-[10px] font-semibold hover:bg-[#25D366] hover:text-slate-950"
+                >
+                  Verify
+                </button>
+              )}
               <a
                 href="https://wa.me/254722712935"
                 target="_blank"
@@ -225,8 +462,138 @@ export function PortalAiAssistant() {
             <div ref={bottomRef} />
           </div>
 
+          {/* ---- Inline phone / OTP verification card ---- */}
+          {(isVerified || verifyStep !== "idle") && (
+            <div className="border-t border-emerald-200 bg-white px-3 py-2.5">
+              {isVerified ? (
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] font-medium text-emerald-800">
+                    ✅ Verified{otp.name ? ` · ${otp.name}` : ""}
+                    {roleLabel ? ` (${roleLabel})` : ""}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearSession();
+                      setVerifyStep("idle");
+                    }}
+                    className="text-[10px] font-medium text-slate-500 underline hover:text-slate-700"
+                  >
+                    Sign out
+                  </button>
+                </div>
+              ) : verifyStep === "phone" || verifyStep === "sending" ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void requestOtp();
+                  }}
+                  className="space-y-1.5"
+                >
+                  <p className="text-[11px] font-semibold text-[#075E54]">
+                    Verify phone for invoices &amp; reports
+                  </p>
+                  <p className="text-[10px] leading-snug text-slate-500">
+                    {verifyNotice ||
+                      "We will text a 4-digit code to your number on WhatsApp."}
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      value={phoneInput}
+                      onChange={(e) => setPhoneInput(e.target.value)}
+                      placeholder="0722712935"
+                      aria-label="Phone number"
+                      className="min-w-0 flex-1 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#00A884] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={verifyStep === "sending"}
+                      className="shrink-0 rounded-full bg-[#00A884] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#008F6F] disabled:opacity-50"
+                    >
+                      {verifyStep === "sending" ? "Sending…" : "Send code"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVerifyStep("idle");
+                        setVerifyError("");
+                        setVerifyNotice("");
+                      }}
+                      aria-label="Cancel verification"
+                      className="shrink-0 rounded-full px-2 py-1.5 text-[11px] text-slate-500 hover:bg-slate-100"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  {verifyError && (
+                    <p className="text-[10px] font-medium text-red-600">
+                      {verifyError}
+                    </p>
+                  )}
+                </form>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void submitCode();
+                  }}
+                  className="space-y-1.5"
+                >
+                  <p className="text-[11px] font-semibold text-[#075E54]">
+                    Enter the 4-digit code
+                  </p>
+                  <p className="text-[10px] leading-snug text-slate-500">
+                    {verifyNotice || "Check your WhatsApp messages."}
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={4}
+                      value={codeInput}
+                      onChange={(e) =>
+                        setCodeInput(e.target.value.replace(/\D+/g, "").slice(0, 4))
+                      }
+                      placeholder="••••"
+                      aria-label="4-digit verification code"
+                      className="w-24 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-center text-sm font-bold tracking-[0.35em] text-slate-900 focus:border-[#00A884] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={verifyStep === "verifying"}
+                      className="shrink-0 rounded-full bg-[#00A884] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#008F6F] disabled:opacity-50"
+                    >
+                      {verifyStep === "verifying" ? "Checking…" : "Verify"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVerifyStep("phone");
+                        setCodeInput("");
+                        setVerifyError("");
+                        setVerifyNotice("");
+                      }}
+                      className="shrink-0 text-[10px] font-medium text-slate-500 underline hover:text-slate-700"
+                    >
+                      Change number
+                    </button>
+                  </div>
+                  {verifyError && (
+                    <p className="text-[10px] font-medium text-red-600">
+                      {verifyError}
+                    </p>
+                  )}
+                </form>
+              )}
+            </div>
+          )}
+
           {/* Quick starter chips */}
-          {messages.length <= 2 && (
+          {messages.length <= 2 && verifyStep === "idle" && (
             <div className="flex flex-wrap gap-1.5 bg-[#EFEAE2] px-3 pb-2">
               {QUICK_REPLIES.map((q) => (
                 <button

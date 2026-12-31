@@ -41,6 +41,15 @@ export const dynamic = "force-dynamic";
 
 const MAX_MESSAGES = 12;
 
+/**
+ * Wording that means "this person wants their own financial records".
+ * Deliberately broad (English + Swahili/Sheng) because false positives only
+ * show a dismissible card, while a false negative looks like the desk ignoring
+ * the question.
+ */
+const FINANCIAL_INTENT =
+  /\b(invoice|receipt|balance|arrears|statement|report|payout|commission|rent due|paid|payment|mpesa|m-pesa|risiti|ankara|deni|salio|malipo|kodi|invoice yangu|report yangu|plot yangu|hisabati)\b/i;
+
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
@@ -192,6 +201,14 @@ export async function POST(request: NextRequest) {
           verified: true,
           role: result.identity?.role ?? "guest",
           name: result.identity?.actorName ?? "",
+          /**
+           * Also returned so the widget can keep the session in
+           * `sessionStorage` and survive a reload. NOTE: this copy is readable
+           * by JavaScript and therefore exposed to XSS, unlike the httpOnly
+           * cookie set below which is the primary credential. The route accepts
+           * either.
+           */
+          sessionToken: result.sessionToken,
           message: `Verified. Karibu ${result.identity?.actorName ?? ""} — you can now ask me about your balance, receipts or report.`.trim(),
         },
         { headers: { "Cache-Control": "no-store" } }
@@ -217,11 +234,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    /**
+     * The httpOnly cookie is the primary credential (the browser sends it
+     * automatically). The `otpSession` body field is the widget's
+     * sessionStorage copy, used when the cookie is missing — e.g. after the
+     * cookie expired but the tab still holds the token. The cookie wins.
+     */
+    const bodyOtpSession =
+      typeof body.otpSession === "string" ? body.otpSession : "";
+
     const identity = await withDatabaseReady(() =>
       resolveAssistantIdentity({
         request,
         portalToken,
-        otpSessionToken: otpCookie,
+        otpSessionToken: otpCookie || bodyOtpSession,
       })
     );
 
@@ -237,6 +263,20 @@ export async function POST(request: NextRequest) {
       })
     );
 
+    /**
+     * Tells the widget to surface the inline "verify your number" card.
+     *
+     * Fires only when the visitor asked something financial AND we have no
+     * credential for them AND OTP delivery is configured — otherwise we would
+     * nag people who just want house prices, or offer a code we cannot send.
+     */
+    const lastUserMessage = messages[messages.length - 1]?.content ?? "";
+    const verificationRequired =
+      !identity.verified &&
+      !portalToken &&
+      isOtpConfigured() &&
+      FINANCIAL_INTENT.test(lastUserMessage);
+
     return NextResponse.json(
       {
         reply: turn.reply,
@@ -244,6 +284,7 @@ export async function POST(request: NextRequest) {
         verified: identity.verified,
         role: identity.role,
         otpAvailable: isOtpConfigured(),
+        verificationRequired,
         toolCalls: turn.toolCalls.map((t) => t.name),
       },
       { headers: { "Cache-Control": "no-store" } }

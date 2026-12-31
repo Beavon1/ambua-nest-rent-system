@@ -148,13 +148,25 @@ export function isPlatformAgency(input: AssistantBrandingInput): boolean {
   return candidates.some((c) => Boolean(c) && NAME_ALIASES.includes(c));
 }
 
+/**
+ * Canonical identity of a Kenyan phone number, so `0718654762`,
+ * `+254718654762`, `254 718 654 762` and `718654762` all compare equal.
+ * Non-Kenyan or malformed input falls back to its digits.
+ */
+export function phoneDedupeKey(value: string | null | undefined): string {
+  const digits = (value ?? "").replace(/\D+/g, "").replace(/^00/, "");
+  if (digits.startsWith("254") && digits.length === 12) return digits.slice(3);
+  if (digits.startsWith("0") && digits.length === 10) return digits.slice(1);
+  return digits;
+}
+
 function uniquePhones(values: Array<string | null | undefined>): string[] {
   const seen = new Set<string>();
   const phones: string[] = [];
   for (const value of values) {
     const phone = (value ?? "").trim();
     if (!phone) continue;
-    const key = normalizeName(phone);
+    const key = phoneDedupeKey(phone) || normalizeName(phone);
     if (seen.has(key)) continue;
     seen.add(key);
     phones.push(phone);
@@ -287,8 +299,9 @@ export function platformBranding(): AssistantBranding {
  * workspace publishes no number — never a borrowed one.
  */
 export function deskContactPhrase(branding: AssistantBranding): string {
-  if (branding.deskPhones.length === 0) return "contact the desk on this chat";
-  return `call or WhatsApp the desk on ${branding.deskPhones.join(" or ")}`;
+  const phones = uniquePhones(branding.deskPhones);
+  if (phones.length === 0) return "contact the desk on this chat";
+  return `call or WhatsApp the desk on ${phones.join(" or ")}`;
 }
 
 /** `https://wa.me/2547XXXXXXXX` for a Kenyan number, or "" when unusable. */

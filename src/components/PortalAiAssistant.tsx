@@ -28,6 +28,8 @@ type DeskBranding = {
   welcome: string;
   quickReplies: string[];
   whatsAppUrl: string;
+  /** Server-verified signed-in `/dashboard` agency admin. */
+  dashboardAdmin?: boolean;
 };
 
 /**
@@ -201,6 +203,8 @@ export function PortalAiAssistant() {
     () => OTP_SERVER_SNAPSHOT
   );
   const [otpAvailable, setOtpAvailable] = useState(true);
+  /** Signed-in `/dashboard` agency admin: authenticated without an OTP. */
+  const [dashboardAdmin, setDashboardAdmin] = useState(false);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -238,6 +242,7 @@ export function PortalAiAssistant() {
               : PUBLIC_BRANDING.quickReplies,
           whatsAppUrl: data.whatsAppUrl?.trim() || "",
         };
+        setDashboardAdmin(Boolean(data.dashboardAdmin));
         setBranding(next);
         setBrandingPath(pathname ?? "");
         if (welcomeReplaceable.current) {
@@ -276,7 +281,7 @@ export function PortalAiAssistant() {
   }
 
   const portalToken = portalTokenFromPath(pathname);
-  const isVerified = Boolean(otp.token);
+  const isVerified = Boolean(otp.token) || dashboardAdmin;
 
   /**
    * On a workspace-owned route (`/portal/*`, `/dashboard`) we refuse to render

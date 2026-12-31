@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { cookies } from "next/headers";
 import { OTP_COOKIE_NAME } from "@/lib/assistant/otp";
 import { resolveAssistantBrandingForRequest } from "@/lib/assistant/branding-server";
+import { resolveIdentityBySession } from "@/lib/assistant/identity";
 import { whatsAppHref } from "@/lib/assistant/branding";
 
 export const dynamic = "force-dynamic";
@@ -43,6 +44,20 @@ export async function GET(request: NextRequest) {
       otpSessionToken,
     });
 
+    /**
+     * A signed-in `/dashboard` agency admin (shared access code or staff
+     * login) is already authenticated for their agency: the widget hides the
+     * "Verify" pill and the chat turn runs as verified. Failure to read the
+     * session just means "not signed in" — never an error for the widget.
+     */
+    let dashboardAdmin = false;
+    try {
+      const identity = await resolveIdentityBySession(request);
+      dashboardAdmin = Boolean(identity?.verified && identity.role === "admin");
+    } catch (sessionError) {
+      console.error("[GET /api/assistant/branding] session lookup failed", sessionError);
+    }
+
     return NextResponse.json(
       {
         agencyName: branding.agencyName,
@@ -53,6 +68,7 @@ export async function GET(request: NextRequest) {
         quickReplies: branding.quickReplies,
         deskPhone: branding.primaryPhone,
         whatsAppUrl: whatsAppHref(branding.primaryPhone),
+        dashboardAdmin,
       },
       { headers: { "Cache-Control": "no-store" } }
     );

@@ -30,11 +30,16 @@ import {
   buildAssistantBranding,
   deskContactPhrase,
   isPlatformAgency,
+  phoneDedupeKey,
   platformBranding,
   whatsAppHref,
   type AssistantBranding,
 } from "../src/lib/assistant/branding";
 import { buildSystemInstruction } from "../src/lib/assistant/prompt";
+import {
+  adminTenantActionReply,
+  isTenantSelfServiceRequest,
+} from "../src/lib/assistant/intent";
 import {
   SCOUTING_FEE_TIERS,
   VIEWING_FEE_TIERS,
@@ -445,4 +450,77 @@ test("the OTP text uses the workspace name, not the platform's", () => {
   const otp = readRepo("src/lib/assistant/otp.ts");
   assert.match(otp, /agencyName/);
   assert.equal(/Ambua Nest security check/.test(otp), false);
+});
+
+test("desk phones never repeat the same number in different spellings", () => {
+  const branding = buildAssistantBranding({
+    id: "ambua-nest-agency",
+    name: "Ambua Nest Realty",
+    isPlatformOwner: true,
+    isPrimary: true,
+    phone: "+254718654762",
+    secondaryPhone: "0718654762",
+  });
+  const phrase = deskContactPhrase(branding);
+  const hits = [
+    ...phrase.matchAll(/0718654762|\+254718654762|254718654762/g),
+  ];
+  assert.equal(hits.length, 1, `expected one desk number, got: ${phrase}`);
+  assert.equal(phoneDedupeKey("+254 718 654 762"), phoneDedupeKey("0718654762"));
+  assert.equal(
+    deskContactPhrase({
+      ...branding,
+      deskPhones: ["0718654762", "+254718654762", "0722712935"],
+    }),
+    "call or WhatsApp the desk on 0718654762 or 0722712935"
+  );
+});
+
+test("an agency admin asking for a tenant's own invoice gets a clarification", () => {
+  assert.equal(isTenantSelfServiceRequest("Send my rent invoice"), true);
+  assert.equal(isTenantSelfServiceRequest("what is my balance"), true);
+  // Named-tenant and report requests stay with the tools.
+  assert.equal(
+    isTenantSelfServiceRequest("send the invoice for Grace Wanjiku Kamau"),
+    false
+  );
+  assert.equal(isTenantSelfServiceRequest("pull my plot report"), false);
+
+  const branding = buildAssistantBranding({
+    id: "ambua-nest-agency",
+    name: "Ambua Nest Realty",
+    isPlatformOwner: true,
+    isPrimary: true,
+    phone: "+254718654762",
+    secondaryPhone: "0718654762",
+  });
+  const reply = adminTenantActionReply(
+    {
+      verified: true,
+      source: "session",
+      agencyId: "ambua-nest-agency",
+      role: "admin",
+      actorName: "Beavon",
+      landlordName: "",
+      tenantId: "",
+      staffUserId: "",
+      staffRole: "",
+      phone: "",
+      scopeSummary: "Dashboard session (Beavon)",
+    },
+    branding
+  );
+  assert.match(reply, /signed in as the agency admin/);
+  assert.match(reply, /plot report/);
+  assert.match(reply, /specific tenant/);
+  assert.equal((reply.match(/0718654762|254718654762/g) ?? []).length <= 1, true);
+});
+
+test("thinking is switched off only on Flash models and retried once on a 400", () => {
+  const engine = readRepo("src/lib/assistant/engine.ts");
+  assert.match(engine, /\/flash\/i\.test\(model\)/);
+  assert.match(engine, /isInvalidArgument\(error\)/);
+  assert.match(engine, /console\.error\("\[\/api\/assistant\] error:", error\)/);
+  const route = readRepo("src/app/api/assistant/route.ts");
+  assert.match(route, /console\.error\("\[\/api\/assistant\] error:", error\)/);
 });

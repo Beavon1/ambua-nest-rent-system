@@ -3,6 +3,10 @@ import { createToolRuntime } from "./tools";
 import type { AssistantIdentity } from "./identity";
 import { deskContactPhrase, type AssistantBranding } from "./branding";
 import { buildSystemInstruction } from "./prompt";
+import {
+  adminTenantActionReply,
+  isTenantSelfServiceRequest,
+} from "./intent";
 
 /**
  * Gemini function-calling loop for the Ambua Nest desk.
@@ -58,11 +62,48 @@ export interface AssistantTurnResult {
   error?: string;
 }
 
+/**
+ * Gemini rejects a request whose `contents` contain an empty text part, a
+ * model turn before the first user turn, or two identical roles in a row
+ * (HTTP 400 INVALID_ARGUMENT). The widget can send any of those, so the
+ * history is normalised here before it reaches the SDK.
+ */
 function toContents(messages: AssistantChatMessage[]): Content[] {
-  return messages.slice(-12).map((m) => ({
-    role: m.role === "assistant" ? "model" : "user",
-    parts: [{ text: m.content }],
-  }));
+  const out: Content[] = [];
+  for (const m of messages.slice(-12)) {
+    const text = (m.content ?? "").trim();
+    if (!text) continue;
+    const role: "user" | "model" = m.role === "assistant" ? "model" : "user";
+    const last = out[out.length - 1];
+    if (last && last.role === role) {
+      const prev = last.parts?.[0]?.text ?? "";
+      last.parts = [{ text: `${prev}\n\n${text}` }];
+      continue;
+    }
+    out.push({ role, parts: [{ text }] });
+  }
+  while (out.length > 0 && out[0].role !== "user") out.shift();
+  return out;
+}
+
+/**
+ * `thinkingBudget: 0` (thinking off) is only valid on Flash-tier models.
+ * Pro models reject it with a 400, so it is sent only where it is supported.
+ */
+export function thinkingConfigFor(
+  model: string
+): { thinkingBudget: number } | undefined {
+  return /flash/i.test(model) ? { thinkingBudget: 0 } : undefined;
+}
+
+function isInvalidArgument(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { status?: unknown; code?: unknown; message?: unknown };
+  return (
+    e.status === 400 ||
+    e.code === 400 ||
+    /INVALID_ARGUMENT|"code":\s*400/.test(String(e.message ?? ""))
+  );
 }
 
 let client: GoogleGenAI | null = null;
@@ -94,10 +135,34 @@ export async function runAssistantTurn(
     };
   }
 
+  // An agency admin is staff, not a tenant: answer tenant-only billing asks
+  // directly instead of letting the model search for a tenant that does not
+  // exist for this session.
+  const lastUser = [...input.messages].reverse().find((m) => m.role === "user");
+  if (
+    input.identity.verified &&
+    input.identity.role === "admin" &&
+    lastUser &&
+    isTenantSelfServiceRequest(lastUser.content)
+  ) {
+    return {
+      reply: adminTenantActionReply(input.identity, input.branding),
+      toolCalls: [],
+      provider: "fallback",
+    };
+  }
+
   const runtime = createToolRuntime(input.identity, input.period, input.branding);
   const declarations = runtime.declarations;
   const contents = toContents(input.messages);
   const toolCalls: Array<{ name: string; summary: string }> = [];
+  if (contents.length === 0) {
+    return {
+      reply: "I am here. Please tell me a little more so I can help you.",
+      toolCalls,
+      provider: "gemini",
+    };
+  }
 
   const systemInstruction = buildSystemInstruction({
     branding: input.branding,
@@ -106,34 +171,54 @@ export async function runAssistantTurn(
     liveUnits: input.liveUnits,
   });
 
-  try {
-    // One deadline covers every tool round, so a multi-round tool flow cannot
-    // stretch the turn past the ceiling either.
-    const deadline = Date.now() + ASSISTANT_TIMEOUT_MS;
+  // One deadline covers every tool round, so a multi-round tool flow cannot
+  // stretch the turn past the ceiling either.
+  const deadline = Date.now() + ASSISTANT_TIMEOUT_MS;
+  // Set after a 400 so the retry drops the optional thinking knob.
+  let thinkingEnabled = true;
 
+  const callModel = (
+    turnContents: Content[],
+    withTools: boolean
+  ) => {
+    const thinking = thinkingEnabled ? thinkingConfigFor(ASSISTANT_MODEL) : undefined;
+    return ai().models.generateContent({
+      model: ASSISTANT_MODEL,
+      contents: turnContents,
+      config: {
+        systemInstruction,
+        temperature: 0.7,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        // Thinking off on Flash: the desk needs a fast reply, not a chain of thought.
+        ...(thinking ? { thinkingConfig: thinking } : {}),
+        // Client-side abort for a stalled upstream call. The SDK cancels the
+        // HTTP request; the catch below turns it into a clean fallback.
+        abortSignal: AbortSignal.timeout(
+          Math.max(500, deadline - Date.now())
+        ),
+        // Omit the key entirely when empty: passing `tools: []` is accepted
+        // but some SDK versions send an empty declaration array that the
+        // model rejects.
+        ...(withTools && declarations.length > 0
+          ? { tools: [{ functionDeclarations: declarations }] }
+          : {}),
+      },
+    });
+  };
+
+  try {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-      const response = await ai().models.generateContent({
-        model: ASSISTANT_MODEL,
-        contents,
-        config: {
-          systemInstruction,
-          temperature: 0.7,
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
-          // Thinking off: the desk needs a fast reply, not a chain of thought.
-          thinkingConfig: { thinkingBudget: 0 },
-          // Client-side abort for a stalled upstream call. The SDK cancels the
-          // HTTP request; the catch below turns it into a clean fallback.
-          abortSignal: AbortSignal.timeout(
-            Math.max(500, deadline - Date.now())
-          ),
-          // Omit the key entirely when empty: passing `tools: []` is accepted
-          // but some SDK versions send an empty declaration array that the
-          // model rejects.
-          ...(declarations.length > 0
-            ? { tools: [{ functionDeclarations: declarations }] }
-            : {}),
-        },
-      });
+      let response;
+      try {
+        response = await callModel(contents, true);
+      } catch (error) {
+        if (!isInvalidArgument(error) || !thinkingConfigFor(ASSISTANT_MODEL)) {
+          throw error;
+        }
+        console.error("[/api/assistant] error:", error);
+        thinkingEnabled = false;
+        response = await callModel(contents, true);
+      }
 
       const calls = response.functionCalls ?? [];
 
@@ -175,6 +260,7 @@ export async function runAssistantTurn(
       error: "tool_round_budget_exhausted",
     };
   } catch (error) {
+    console.error("[/api/assistant] error:", error);
     const message = error instanceof Error ? error.message : "unknown error";
     const timedOut =
       error instanceof Error &&

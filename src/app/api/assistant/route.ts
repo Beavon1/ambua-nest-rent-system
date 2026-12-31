@@ -312,7 +312,7 @@ export async function POST(request: NextRequest) {
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (error) {
-    console.error("[POST /api/assistant]", error);
+    console.error("[/api/assistant] error:", error);
     return NextResponse.json(
       {
         error:

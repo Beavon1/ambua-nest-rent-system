@@ -4514,3 +4514,51 @@ export type ViewingBookingRow = typeof viewingBookings.$inferSelect;
 export type AgentPushSubscriptionRow = typeof agentPushSubscriptions.$inferSelect;
 export type PushSubscriptionRow = typeof pushSubscriptions.$inferSelect;
 export type WhatsAppSubscriberRow = typeof whatsappSubscribers.$inferSelect;
+
+/**
+ * OTP challenges for the assistant's public financial access (0035).
+ *
+ * A visitor on the public site who types a phone number has proved nothing.
+ * We issue a 4-digit code over the agency's WhatsApp, and only after it comes
+ * back do we mint a session (random 32-byte token, stored hashed) that the
+ * browser carries as an httpOnly cookie.
+ *
+ * `code_hash` is an HMAC keyed by `ASSISTANT_OTP_SECRET`, never a bare digest:
+ * a 10,000-value space is trivial to reverse offline without a key.
+ */
+export const assistantOtpChallenges = pgTable(
+  "assistant_otp_challenges",
+  {
+    id: text("id").primaryKey(),
+    agencyId: text("agency_id").notNull(),
+    /** Normalised `2547XXXXXXXX`. */
+    phone: text("phone").notNull(),
+    codeHash: text("code_hash").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    /** `pending` | `verified` | `expired` | `locked` */
+    status: text("status").notNull().default("pending"),
+    /** Scope proved by the phone at issue time: admin | landlord | tenant. */
+    role: text("role").notNull().default("guest"),
+    tenantId: text("tenant_id").notNull().default(""),
+    landlordName: text("landlord_name").notNull().default(""),
+    actorName: text("actor_name").notNull().default(""),
+    /** SHA-256 of the session token handed to the browser ('' until verified). */
+    sessionTokenHash: text("session_token_hash").notNull().default(""),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    sessionExpiresAt: timestamp("session_expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_assistant_otp_phone").on(table.phone),
+    index("idx_assistant_otp_session").on(table.sessionTokenHash),
+    index("idx_assistant_otp_status").on(table.status),
+  ]
+);
+
+export type AssistantOtpChallengeRow = typeof assistantOtpChallenges.$inferSelect;

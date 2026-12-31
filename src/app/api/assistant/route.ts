@@ -1,7 +1,68 @@
 import { NextResponse } from "next/server";
-import { GoogleGenAI } from "@google/genai";
+import type { NextRequest } from "next/server";
+import { cookies } from "next/headers";
+import { withDatabaseReady } from "@/db/bootstrap";
+import { getCurrentPeriod } from "@/lib/format";
+import {
+  OTP_COOKIE_NAME,
+  OTP_CODE_LENGTH,
+  OTP_SESSION_TTL_MS,
+  isOtpConfigured,
+  requestOtpChallenge,
+  verifyOtpChallenge,
+} from "@/lib/assistant/otp";
+import {
+  normalizeKenyanPhone,
+  resolveAssistantIdentity,
+  resolveIdentityByPhone,
+} from "@/lib/assistant/identity";
+import { runAssistantTurn } from "@/lib/assistant/engine";
 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+export const dynamic = "force-dynamic";
+
+/**
+ * POST /api/assistant — the public "Chat with Ambua Nest" widget.
+ *
+ * Three modes, distinguished by `action`:
+ *
+ *   * `chat` (default) — conversational turn. Financial tools are offered only
+ *     when the caller already carries a proven credential (dashboard session,
+ *     a landlord/tenant portal token, or a verified OTP session cookie).
+ *   * `otp_request` — visitor typed their phone number. We resolve the role
+ *     that number owns server-side and text a 4-digit code to it. The response
+ *     is identical whether or not the number is registered, so it cannot be
+ *     used to enumerate accounts.
+ *   * `otp_verify` — returns the code. On success we mint a session token and
+ *     set it as an httpOnly cookie; only then do financial tools unlock.
+ *
+ * Nothing here trusts the request body for identity: `phone` is an assertion
+ * used to *choose whom to challenge*, never a grant.
+ */
+
+const MAX_MESSAGES = 12;
+
+interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+function readMessages(raw: unknown): ChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (m): m is { role: string; content: string } =>
+        Boolean(m) &&
+        typeof m === "object" &&
+        typeof (m as { content?: unknown }).content === "string" &&
+        ((m as { role?: unknown }).role === "user" ||
+          (m as { role?: unknown }).role === "assistant")
+    )
+    .slice(-MAX_MESSAGES)
+    .map((m) => ({
+      role: m.role === "assistant" ? ("assistant" as const) : ("user" as const),
+      content: m.content.slice(0, 2000),
+    }));
+}
 
 async function getLiveAvailableUnits(): Promise<string> {
   try {
@@ -10,16 +71,13 @@ async function getLiveAvailableUnits(): Promise<string> {
     const res = await fetch(`${baseUrl}/api/public/listings?limit=25`, {
       cache: "no-store",
     });
+    if (!res.ok) return "";
 
-    if (!res.ok) return "Live listings feed temporarily unavailable.";
     const data = await res.json();
     const rows = Array.isArray(data)
       ? data
       : data.listings || data.houses || data.items || [];
-
-    if (rows.length === 0) {
-      return "Currently 0 vacant units posted on the web. Advise the user to submit a custom house request (with Commitment Fee) or contact 0722712935.";
-    }
+    if (!Array.isArray(rows) || rows.length === 0) return "";
 
     return rows
       .slice(0, 25)
@@ -28,95 +86,176 @@ async function getLiveAvailableUnits(): Promise<string> {
           `- ID: ${u.id} | Title: ${u.title || u.name} | Type: ${u.unitType || u.type} | Area: ${u.eldoretArea || u.area || u.location} | Rent: KES ${u.monthlyRentKes ?? u.rent ?? u.price}/mo | Link: /houses/${u.id}`
       )
       .join("\n");
-  } catch (e) {
-    console.error("[Assistant Live Units Error]", e);
-    return "Live listings could not be loaded right now.";
+  } catch {
+    return "";
   }
 }
 
-const BASE_SYSTEM_PROMPT = `
-You are a real person working the Ambua Nest Realty desk in Eldoret, Uasin Gishu County, Kenya, replying to WhatsApp messages.
-You are warm, sharp and quick, you know Eldoret estates street by street, and you genuinely want this person sorted out today.
-
-How you write (this matters more than anything else):
-- Text like a real human on WhatsApp: short and natural, 1-3 sentences per reply. That is the normal length, not a target to stretch.
-- Never write long corporate paragraphs. No headings, no numbered sections, no restating the question back at them, no over-explaining, no closing summaries.
-- Bullet lists ONLY when you are naming 2-3 specific houses. Everywhere else, plain sentences.
-- Match the person's vibe. If they write English, reply in natural Kenyan English. If they mix Swahili or Sheng, blend it back the same way: "Sawa", "Karibu", "Maji iko constant", "Tunaweza panga viewing", "Nitakuletea options". Do not force slang onto a message that was pure English.
-- React like a person first ("Sawa", "Poa", "Ah vizuri"), then answer.
-- Never say you are an AI, a bot, a model or a virtual assistant. Never mention being automated and never add a scripted disclaimer. You are simply the desk. If you are unsure of something, say you will confirm with the team.
-- Never invent a colleague's name, never claim you personally visited a unit, and never promise what the desk cannot deliver.
-- Finish almost every reply with ONE short, human follow-up question: which area they prefer (Racecourse, Langas, West Indies, Kimumu, Mamboleo, Elgon View), the budget they have in mind, or when they would like to view. One question only, never a checklist.
-- When a posted unit matches, drop its exact path like /houses/<id> so the chat turns it into a tappable "View House →" link. Weave it in naturally, e.g. "Ipo hii hapa /houses/12, maji iko constant."
-- If they want to view a place or talk to a person, tell them the desk is on 0722712935 (call or WhatsApp). Share M-Pesa Till 9597373 only when a payment is actually relevant.
-
-Business Rules & Facts:
-- Unit types supported: Bedsitters, 1-bedroom units, 2-bedroom units, and commercial shops across Eldoret (e.g., Racecourse). Single rooms are NOT supported: if someone asks for one, say plainly that we do not do single rooms and offer a bedsitter instead.
-- Custom house hunting runs on a Commitment Fee. Always call it a Commitment Fee, never a downpayment. It is what starts the scouting and holds the viewing slot.
-- Viewing & Cancellation Policy: Viewing fees apply by unit type. If a client cancels after the scout arrives at the meeting point, time and transport costs apply.
-- Payments & Desk: M-Pesa Till 9597373 (registered under Beavon Atambo) and desk phone/WhatsApp +254 722 712 935 (0722712935).
-- Portals:
-  * Public / Marketplace (/houses, /marketplace): Browse units, submit custom house requests, or book viewings.
-  * Tenant Portal (/portal): Check rent balance, M-Pesa payment reconciliation, and receipts.
-  * Landlord Portal (/dashboard): Track collections, arrears, plot statements, and property management rollups.
-  * Scout Portal (/scout, /field): Manage house requests, opt-in match alerts, field verifications, and viewing logs.
-
-Strict Listing Rules:
-- ONLY recommend units listed in the "LIVE AVAILABLE UNITS ON WEB" block below. Never invent apartments, prices, or availability.
-- If no posted unit matches what they want, offer to help them place a custom house request or contact desk 0722712935.
-`;
-
-export async function POST(req: Request) {
+export async function POST(request: NextRequest) {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    const body = await request.json().catch(() => ({}));
+    const action =
+      typeof body.action === "string" ? body.action : "chat";
+    const pathname =
+      typeof body.pathname === "string" ? body.pathname.slice(0, 300) : "/";
+
+    const cookieStore = await cookies();
+    const otpCookie = cookieStore.get(OTP_COOKIE_NAME)?.value ?? "";
+    const portalToken =
+      typeof body.portalToken === "string" ? body.portalToken : "";
+
+    // ---- OTP: request ----------------------------------------------------
+    if (action === "otp_request") {
+      const phone = normalizeKenyanPhone(
+        typeof body.phone === "string" ? body.phone : ""
+      );
+
+      // Always the same outward shape, so probing a number tells the caller
+      // nothing about whether it is registered.
+      const generic = {
+        ok: true,
+        otpSent: true,
+        message:
+          "Sawa. If that number is registered with us, a 4-digit code is on its way on WhatsApp. It expires in 10 minutes.",
+      };
+
+      if (!phone || !isOtpConfigured()) {
+        return NextResponse.json(
+          { ...generic, otpSent: false, otpAvailable: isOtpConfigured() },
+          { headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      const identity = await withDatabaseReady(() =>
+        resolveIdentityByPhone(phone)
+      );
+      const result = await withDatabaseReady(() =>
+        requestOtpChallenge({ phone, identity })
+      );
+
+      if (!result.delivered || !result.challengeId) {
+        // Rate-limited or delivery failed: still avoid confirming existence.
+        return NextResponse.json(
+          {
+            ...generic,
+            otpSent: false,
+            message:
+              result.reason === "rate_limited"
+                ? "You have requested a few codes already. Give it ten minutes, or call the desk on 0722712935."
+                : generic.message,
+          },
+          { headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
       return NextResponse.json(
-        { error: "Assistant is not configured yet." },
-        { status: 500 }
+        { ...generic, challengeId: result.challengeId },
+        { headers: { "Cache-Control": "no-store" } }
       );
     }
 
-    const body = await req.json();
-    const messages: { role: "user" | "assistant"; content: string }[] =
-      Array.isArray(body.messages) ? body.messages.slice(-10) : [];
-    const pathname = typeof body.pathname === "string" ? body.pathname : "/";
+    // ---- OTP: verify -----------------------------------------------------
+    if (action === "otp_verify") {
+      const challengeId =
+        typeof body.challengeId === "string" ? body.challengeId : "";
+      const code =
+        typeof body.code === "string" ? body.code.slice(0, OTP_CODE_LENGTH) : "";
 
-    if (messages.length === 0) {
+      const result = await withDatabaseReady(() =>
+        verifyOtpChallenge({ challengeId, code })
+      );
+
+      if (!result.ok || !result.sessionToken) {
+        const reasonText: Record<string, string> = {
+          expired: "That code has expired. Ask me for a fresh one.",
+          locked: "Too many attempts. Ask me for a new code or call 0722712935.",
+          mismatch: `That code is not right. ${result.attemptsRemaining} attempt${result.attemptsRemaining === 1 ? "" : "s"} left.`,
+          already_used: "That code was already used. Ask me for a new one.",
+          not_configured: "Security codes are not switched on yet. Please call 0722712935.",
+        };
+        return NextResponse.json(
+          {
+            ok: false,
+            verified: false,
+            reason: result.reason ?? "mismatch",
+            message:
+              reasonText[result.reason ?? "mismatch"] ??
+              "That code did not work. Try again.",
+          },
+          { status: 400, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      const response = NextResponse.json(
+        {
+          ok: true,
+          verified: true,
+          role: result.identity?.role ?? "guest",
+          name: result.identity?.actorName ?? "",
+          message: `Verified. Karibu ${result.identity?.actorName ?? ""} — you can now ask me about your balance, receipts or report.`.trim(),
+        },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+      response.cookies.set({
+        name: OTP_COOKIE_NAME,
+        value: result.sessionToken,
+        httpOnly: true,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+        path: "/",
+        maxAge: Math.floor(OTP_SESSION_TTL_MS / 1000),
+      });
+      return response;
+    }
+
+    // ---- Chat -------------------------------------------------------------
+    const messages = readMessages(body.messages);
+    if (messages.length === 0 || messages[messages.length - 1].role !== "user") {
       return NextResponse.json(
-        { error: "Message is required." },
+        { error: "A user message is required." },
         { status: 400 }
       );
     }
 
+    const identity = await withDatabaseReady(() =>
+      resolveAssistantIdentity({
+        request,
+        portalToken,
+        otpSessionToken: otpCookie,
+      })
+    );
+
     const liveUnits = await getLiveAvailableUnits();
 
-    const contents = messages.map((m) => ({
-      role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content }],
-    }));
+    const turn = await withDatabaseReady(() =>
+      runAssistantTurn({
+        identity,
+        messages,
+        pathname,
+        period: getCurrentPeriod(),
+        liveUnits,
+      })
+    );
 
-    const response = await ai.models.generateContent({
-      model: "gemini-helium",
-      contents,
-      config: {
-        systemInstruction: `${BASE_SYSTEM_PROMPT}\n\nCurrent page path: ${pathname}\n\nLIVE AVAILABLE UNITS ON WEB:\n${liveUnits}`,
-        // Warm and varied phrasing reads human; a low temperature makes the
-        // desk reuse the same lines word for word. Still well short of
-        // inventing listings — the prompt pins that to the live feed.
-        temperature: 0.75,
-        maxOutputTokens: 500,
-      },
-    });
-
-    return NextResponse.json({
-      reply:
-        response.text?.trim() ||
-        "Habari! Please reach our Eldoret desk on +254 722 712 935 for assistance.",
-    });
-  } catch (err) {
-    console.error("[Portal AI Assistant Error]", err);
     return NextResponse.json(
-      { error: "Could not reach assistant right now. Try again shortly." },
-      { status: 500 }
+      {
+        reply: turn.reply,
+        /** Lets the widget offer "verify with a code" when it matters. */
+        verified: identity.verified,
+        role: identity.role,
+        otpAvailable: isOtpConfigured(),
+        toolCalls: turn.toolCalls.map((t) => t.name),
+      },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  } catch (error) {
+    console.error("[POST /api/assistant]", error);
+    return NextResponse.json(
+      {
+        error:
+          "Could not reach the assistant right now. Please WhatsApp the desk on 0722712935.",
+      },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

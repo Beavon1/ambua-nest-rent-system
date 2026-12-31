@@ -16,6 +16,17 @@ const QUICK_REPLIES = [
   "How much is the viewing fee?",
 ];
 
+/**
+ * Portal visitors are already authenticated by the token in their URL, so the
+ * assistant can be handed that same token and skip the OTP step entirely.
+ * The path is the only source: a token is never taken from user input.
+ */
+const PORTAL_TOKEN_RE = /^\/portal\/(?:tenant|landlord)\/([A-Za-z0-9_-]{24,200})/;
+
+function portalTokenFromPath(pathname: string | null): string {
+  return PORTAL_TOKEN_RE.exec(pathname ?? "")?.[1] ?? "";
+}
+
 function nowTime() {
   return new Date().toLocaleTimeString("en-KE", {
     hour: "2-digit",
@@ -100,6 +111,7 @@ export function PortalAiAssistant() {
         body: JSON.stringify({
           messages: nextMessages.map(({ role, content }) => ({ role, content })),
           pathname,
+          portalToken: portalTokenFromPath(pathname),
         }),
       });
       const data = await res.json();

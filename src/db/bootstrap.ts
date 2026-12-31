@@ -4508,6 +4508,41 @@ $$ LANGUAGE plpgsql`,
       `
     );
 
+    // ---- Assistant OTP challenges (0035) --------------------------------
+    // Public-site visitors who want their own balances/reports must prove they
+    // hold the phone number: we text a 4-digit code over WhatsApp and mint a
+    // session only after it is returned. The code is stored as an HMAC keyed by
+    // ASSISTANT_OTP_SECRET (a 10,000-value space is otherwise reversible from
+    // a database dump). Idempotent and additive: no existing table is touched.
+    const assistantOtpDdl: string[] = [
+      `CREATE TABLE IF NOT EXISTS assistant_otp_challenges (
+        id text PRIMARY KEY NOT NULL,
+        agency_id text NOT NULL,
+        phone text NOT NULL,
+        code_hash text NOT NULL,
+        attempts integer NOT NULL DEFAULT 0,
+        max_attempts integer NOT NULL DEFAULT 5,
+        status text NOT NULL DEFAULT 'pending',
+        role text NOT NULL DEFAULT 'guest',
+        tenant_id text NOT NULL DEFAULT '',
+        landlord_name text NOT NULL DEFAULT '',
+        actor_name text NOT NULL DEFAULT '',
+        session_token_hash text NOT NULL DEFAULT '',
+        expires_at timestamp with time zone NOT NULL,
+        session_expires_at timestamp with time zone,
+        created_at timestamp with time zone NOT NULL DEFAULT now(),
+        updated_at timestamp with time zone NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_assistant_otp_phone ON assistant_otp_challenges (phone)`,
+      `CREATE INDEX IF NOT EXISTS idx_assistant_otp_session ON assistant_otp_challenges (session_token_hash)`,
+      `CREATE INDEX IF NOT EXISTS idx_assistant_otp_status ON assistant_otp_challenges (status)`,
+      // Housekeeping: a challenge older than 30 days is never usable again.
+      `DELETE FROM assistant_otp_challenges WHERE created_at < now() - interval '30 days'`,
+    ];
+    for (const statement of assistantOtpDdl) {
+      await runOptionalStatement(client, "assistant otp challenges", statement);
+    }
+
     // Record which bootstrap build completed. Never fatal: the marker is a
     // diagnostic, not a functional dependency.
     await runOptionalStatement(

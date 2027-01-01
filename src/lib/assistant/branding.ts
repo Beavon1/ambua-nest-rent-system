@@ -55,6 +55,10 @@ export const PLATFORM_EMAIL = "management@ambuanestrealty.co.ke";
 export const WELCOME_PUBLIC =
   "Hello! 👋 Welcome to our property & rent desk. Looking for a house, or need your rent invoice or property report? Let me know how I can help.";
 
+/** House-hunter welcome for the public `/houses` listings feed (English only). */
+export const WELCOME_PUBLIC_FEED =
+  "Hello! 👋 Welcome to Ambua Nest Desk. Ask me about available Eldoret units, rent, deposits, viewing fees, or how to book a viewing.";
+
 /** Welcome message for any other agency's workspace (English only). */
 export function agencyWelcome(agencyName: string): string {
   const name = agencyName.trim() || "our desk";
@@ -69,6 +73,13 @@ export const DEFAULT_QUICK_REPLIES: readonly string[] = [
   "Available bedsitters in Eldoret",
   "Send my rent invoice",
   "How are my plots doing this month?",
+];
+
+/** House-hunter starter chips for the `/houses` feed (public listing tools only). */
+export const PUBLIC_FEED_QUICK_REPLIES: readonly string[] = [
+  "Available bedsitters in Eldoret",
+  "What viewing fee applies?",
+  "How do I book a viewing?",
 ];
 
 export interface AssistantBrandingInput {

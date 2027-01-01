@@ -202,3 +202,10 @@ body {
     text-shadow: none !important;
   }
 }
+
+/* Public /houses feed: while the Ambua Nest Desk chat drawer is open, fade
+   out the centre video play/pause control so the overlays never collide. */
+html[data-anr-desk-open="true"] .anr-feed-play-toggle {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}

@@ -27,9 +27,7 @@ stays as the fallback, and bookings POST to the portal
  1 file changed, 851 insertions(+), 96 deletions(-)
 
 diff --git a/houses/index.html b/houses/index.html
-index 9933364..26e20d2 100644
---- a/houses/index.html
-+++ b/houses/index.html
+index 9933364..8a09c84e47932d94b71d9e6665638bad738a9299 100644
 @@ -3,22 +3,23 @@
  <head>
    <meta charset="UTF-8" />
@@ -150,7 +148,7 @@ index 9933364..26e20d2 100644
      .empty { height:100dvh; scroll-snap-align:start; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:0 32px; text-align:center; }
      .empty h2 { margin:0; font-size:20px; font-weight:800; } .empty p { margin:0; font-size:14px; color:rgba(255,255,255,.7); }
      .btn-green { border:0; border-radius:999px; padding:12px 20px; font-size:14px; font-weight:800; color:#000; background:#10b981; cursor:pointer; }
-@@ -81,8 +111,62 @@
+@@ -81,8 +111,83 @@
      .ok { border-radius:12px; background:#ecfdf5; color:#065f46; padding:12px; font-size:14px; font-weight:600; }
      .err { color:#e11d48; font-size:12px; font-weight:600; margin:0 0 8px; }
      .honey { position:absolute; left:-9999px; }
@@ -210,10 +208,31 @@ index 9933364..26e20d2 100644
 +    .deep-banner .similar { background:#000; color:#fff; }
 +    .deep-banner .req { background:#fff; color:#000; box-shadow: inset 0 0 0 1px rgba(0,0,0,.2); }
 +    .toast { position:fixed; left:50%; bottom:max(20px, env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:60; max-width:92vw; border-radius:12px; background:#0f172a; color:#fff; padding:12px 16px; font-size:13px; font-weight:700; text-align:center; box-shadow:0 16px 40px rgba(0,0,0,.45); }
++    /* Floating Ambua Nest Desk: anchored in the video area, above the card's
++       bottom action bar (measured live into --anr-feed-actions-height) and
++       clear of the centred video play control. */
++    :root { --anr-feed-actions-height: 0px; }
++    .desk-root { position:fixed; right:8px; z-index:55; font-family:inherit; bottom:clamp(4.5rem, calc(var(--anr-feed-actions-height) + 0.75rem + env(safe-area-inset-bottom)), calc(100dvh - 9rem)); }
++    .desk-launcher { display:inline-flex; align-items:center; gap:6px; border:0; border-radius:999px; padding:9px 12px; font-size:11px; font-weight:800; color:#075E54; background:#25D366; box-shadow:0 6px 20px rgba(0,0,0,.45); outline:2px solid rgba(7,94,84,.4); cursor:pointer; }
++    .desk-drawer { display:flex; flex-direction:column; width:min(calc(100vw - 16px), 380px); max-height:min(calc(100dvh - var(--anr-feed-actions-height) - 8.5rem), 28rem); overflow:hidden; border-radius:16px; border:1px solid #cbd5e1; background:#EFEAE2; color:#0f172a; box-shadow:0 16px 40px rgba(0,0,0,.55); }
++    .desk-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; background:#075E54; color:#fff; }
++    .desk-head strong { display:block; font-size:14px; } .desk-head small { font-size:11px; color:#d1fae5; }
++    .desk-head button { border:0; border-radius:6px; background:rgba(255,255,255,.15); color:#fff; padding:4px 8px; cursor:pointer; }
++    .desk-ctx { padding:6px 12px; background:#ecfdf5; border-bottom:1px solid #a7f3d0; color:#065f46; font-size:10px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
++    .desk-msgs { flex:1 1 auto; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:8px; font-size:13px; line-height:1.35; }
++    .desk-msg { max-width:85%; border-radius:12px; padding:8px 10px; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.08); white-space:pre-wrap; overflow-wrap:anywhere; }
++    .desk-msg.user { align-self:flex-end; background:#D9FDD3; }
++    .desk-chips { display:flex; flex-wrap:wrap; gap:6px; padding:0 12px 8px; }
++    .desk-chips button { border:1px solid #6ee7b7; border-radius:999px; background:#fff; color:#075E54; padding:4px 10px; font-size:11px; font-weight:700; cursor:pointer; }
++    .desk-form { display:flex; gap:8px; padding:8px; background:#F0F2F5; }
++    .desk-form input { flex:1; min-width:0; border:0; border-radius:999px; background:#fff; padding:8px 12px; font-size:12px; color:#0f172a; }
++    .desk-form button { border:0; border-radius:999px; background:#00A884; color:#fff; font-size:13px; font-weight:800; padding:0 14px; cursor:pointer; }
++    .desk-form button:disabled { opacity:.4; }
++    html[data-anr-desk-open="true"] .play-toggle { opacity:0 !important; pointer-events:none !important; }
    </style>
  </head>
  <body>
-@@ -90,10 +174,11 @@
+@@ -90,10 +195,11 @@
      <header class="top">
        <div class="brand">
          <small>Ambua Nest Realty</small>
@@ -227,7 +246,7 @@ index 9933364..26e20d2 100644
          <button id="codeClear" class="pill hidden"></button>
          <button id="openFilters" class="pill">⚙ Filters</button>
        </div>
-@@ -102,37 +187,112 @@
+@@ -102,37 +208,130 @@
      <main id="feed" class="feed"></main>
    </div>
  
@@ -236,6 +255,24 @@ index 9933364..26e20d2 100644
 +
    <div id="sheets"></div>
 +  <div id="ratingModals"></div>
++
++  <!-- Floating Ambua Nest Desk (public house-hunter chat only) -->
++  <div id="anrDesk" class="desk-root">
++    <button id="anrDeskOpen" class="desk-launcher" type="button" aria-label="Chat with Ambua Nest Desk">💬 <span>Desk</span></button>
++    <div id="anrDeskDrawer" class="desk-drawer hidden" role="dialog" aria-label="Ambua Nest Desk">
++      <div class="desk-head">
++        <div><strong>Ambua Nest Desk</strong><small>Online · Available units &amp; viewings</small></div>
++        <button id="anrDeskClose" type="button" aria-label="Close Ambua Nest Desk">✕</button>
++      </div>
++      <div id="anrDeskCtx" class="desk-ctx hidden"></div>
++      <div id="anrDeskMsgs" class="desk-msgs"></div>
++      <div id="anrDeskChips" class="desk-chips"></div>
++      <form id="anrDeskForm" class="desk-form">
++        <input id="anrDeskInput" type="text" placeholder="Ask about units, viewing fees, bookings..." aria-label="Message Ambua Nest Desk" maxlength="500" />
++        <button id="anrDeskSend" type="submit" aria-label="Send message">➤</button>
++      </form>
++    </div>
++  </div>
  
    <script>
    (function () {
@@ -347,7 +384,7 @@ index 9933364..26e20d2 100644
        if (state.type) q.set('type', state.type);
        if (state.area) q.set('area', state.area);
        if (state.maxRent) q.set('max_rent', String(state.maxRent));
-@@ -144,43 +304,100 @@
+@@ -144,43 +343,100 @@
        var html = '<button class="chip' + (!state.type ? ' active' : '') + '" data-type="">All</button>';
        TYPES.forEach(function (t) { html += '<button class="chip' + (state.type === t[0] ? ' active' : '') + '" data-type="' + t[0] + '">' + t[1] + '</button>'; });
        chips.innerHTML = html;
@@ -470,11 +507,12 @@ index 9933364..26e20d2 100644
        }
        if (state.loading) html += '<div class="empty"><div class="spin"></div></div>';
        if (state.hasMore && !state.loading) html += '<div class="more"><button class="pill" data-more>Load more houses</button></div>';
-@@ -189,24 +406,50 @@
+@@ -189,24 +445,51 @@
        count.textContent = state.total ? state.total + ' verified ' + (state.total === 1 ? 'listing' : 'listings') : 'Verified video walkthroughs';
        renderChips();
        observeVideos();
 +      armMediaFallbacks();
++      syncDesk();
        if (deferredInstall) { var b = document.getElementById('install'); if (b) b.style.display = 'inline-flex'; }
      }
  
@@ -527,7 +565,7 @@ index 9933364..26e20d2 100644
      }
  
      function load(offset) {
-@@ -214,8 +457,10 @@
+@@ -214,8 +497,10 @@
        if (offset === 0) { state.items = []; }
        syncUrl(); render();
        var q = new URLSearchParams();
@@ -540,7 +578,7 @@ index 9933364..26e20d2 100644
        if (state.area) q.set('area', state.area);
        if (state.maxRent) q.set('max_rent', String(state.maxRent));
        q.set('limit', '20'); q.set('offset', String(offset));
-@@ -223,21 +468,48 @@
+@@ -223,21 +508,48 @@
          .then(function (r) { if (!r.ok) throw new Error('Feed unavailable (' + r.status + ')'); return r.json(); })
          .then(function (d) { state.items = offset === 0 ? d.items : state.items.concat(d.items); state.total = d.total; state.hasMore = d.page.hasMore; })
          .catch(function (e) { state.error = e.message || 'Could not load houses.'; })
@@ -577,13 +615,13 @@ index 9933364..26e20d2 100644
 +        } else if (navigator.clipboard) {
 +          navigator.clipboard.writeText(data.text + '\n' + data.url).then(function () { showToast('Copied! Paste it in WhatsApp: Updates > Status (My Status) to post it as your WhatsApp Status.'); }).catch(function () {});
 +        }
-         return;
-       }
++        return;
++      }
 +      if (t.hasAttribute('data-play-toggle')) {
 +        var pv = t.closest('.card').querySelector('video');
 +        if (pv) { if (pv.paused) pv.play().catch(function () {}); else pv.pause(); }
-+        return;
-+      }
+         return;
+       }
 +      if (t.hasAttribute('data-copy-status')) {
 +        var copyCode = t.getAttribute('data-copy-status'); var cl = state.items.find(function (x) { return x.listingCode === copyCode; });
 +        if (!cl || !navigator.clipboard) return;
@@ -594,7 +632,7 @@ index 9933364..26e20d2 100644
        if (t.hasAttribute('data-inquire')) { var c2 = t.getAttribute('data-inquire'); openInquiry(state.items.find(function (x) { return x.listingCode === c2; })); }
      });
  
-@@ -249,76 +521,559 @@
+@@ -249,76 +561,710 @@
      }
      function closeSheet() { sheets.innerHTML = ''; }
      function lchips(name, items, selected, multi) {
@@ -1167,6 +1205,157 @@ index 9933364..26e20d2 100644
 +
      if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
  
++    /* ---- Floating Ambua Nest Desk (public house-hunter chat only) ---------
++       Sends only public listing fields from the card currently on screen; no
++       OTP, no landlord/tenant/payout/ledger tools, no raw token logging. */
++    var deskRoot = document.getElementById('anrDesk');
++    var deskOpenBtn = document.getElementById('anrDeskOpen');
++    var deskDrawer = document.getElementById('anrDeskDrawer');
++    var deskCloseBtn = document.getElementById('anrDeskClose');
++    var deskMsgs = document.getElementById('anrDeskMsgs');
++    var deskCtx = document.getElementById('anrDeskCtx');
++    var deskChips = document.getElementById('anrDeskChips');
++    var deskForm = document.getElementById('anrDeskForm');
++    var deskInput = document.getElementById('anrDeskInput');
++    var deskSend = document.getElementById('anrDeskSend');
++    var deskContext = null;
++    var deskObserver = null;
++    var deskResizeObserver = null;
++    var deskHistory = [];
++    var deskBusy = false;
++    var DESK_WELCOME = 'Hello! 👋 Welcome to Ambua Nest Desk. Ask me about available Eldoret units, rent, deposits, viewing fees, or how to book a viewing.';
++    var DESK_CHIPS = ['Available bedsitters in Eldoret', 'What viewing fee applies?', 'How do I book a viewing?'];
++
++    function deskBubble(text, who) {
++      var el = document.createElement('div');
++      el.className = 'desk-msg' + (who === 'user' ? ' user' : '');
++      el.textContent = text;
++      deskMsgs.appendChild(el);
++      deskMsgs.scrollTop = deskMsgs.scrollHeight;
++    }
++    function deskRenderChips() {
++      deskChips.innerHTML = '';
++      var chips = deskContext ? ['Is ' + deskContext.listingCode + ' still available?'].concat(DESK_CHIPS) : DESK_CHIPS.slice();
++      chips.forEach(function (text) {
++        var btn = document.createElement('button');
++        btn.type = 'button';
++        btn.textContent = text;
++        btn.addEventListener('click', function () { deskSendMessage(text); });
++        deskChips.appendChild(btn);
++      });
++    }
++    function deskSetContext(l) {
++      if (!l || !/^ANR-ELD-\d{3,6}$/i.test(String(l.listingCode || ''))) {
++        deskContext = null;
++        deskCtx.classList.add('hidden');
++        deskRenderChips();
++        return;
++      }
++      deskContext = {
++        listingCode: String(l.listingCode).toUpperCase(),
++        title: publicText(l.title || '').slice(0, 160),
++        area: String(l.eldoretArea || '').slice(0, 80),
++        rentKes: Number(l.monthlyRentKes) > 0 ? Math.round(Number(l.monthlyRentKes)) : null,
++        depositKes: Number(l.depositKes) > 0 ? Math.round(Number(l.depositKes)) : null,
++        viewingFeeKes: Number(l.viewingFeeKes) > 0 ? Math.round(Number(l.viewingFeeKes)) : null,
++        availabilityStatus: ['available', 'reserved', 'taken'].indexOf(l.availabilityStatus) >= 0 ? l.availabilityStatus : ''
++      };
++      var parts = [deskContext.listingCode, deskContext.area, deskContext.rentKes !== null ? kes(deskContext.rentKes) + '/mo' : '', deskContext.viewingFeeKes !== null ? 'Viewing fee ' + kes(deskContext.viewingFeeKes) : ''].filter(Boolean);
++      deskCtx.textContent = parts.join(' · ');
++      deskCtx.classList.remove('hidden');
++      deskRenderChips();
++    }
++    function syncDesk() {
++      if (deskObserver) deskObserver.disconnect();
++      if (deskResizeObserver) deskResizeObserver.disconnect();
++      var cards = Array.prototype.slice.call(feed.querySelectorAll('article.card[data-code]'));
++      if (!cards.length) {
++        document.documentElement.style.removeProperty('--anr-feed-actions-height');
++        deskSetContext(null);
++        return;
++      }
++      var measurePanel = function (card) {
++        var bars = card.querySelectorAll('.actions');
++        if (!bars.length) return;
++        var report = function () {
++          var top = bars[0].getBoundingClientRect().top;
++          var bottom = bars[bars.length - 1].getBoundingClientRect().bottom;
++          document.documentElement.style.setProperty('--anr-feed-actions-height', Math.min(Math.max(Math.ceil(bottom - top), 0), 600) + 'px');
++        };
++        report();
++        if ('ResizeObserver' in window) {
++          deskResizeObserver = new ResizeObserver(report);
++          bars.forEach(function (bar) { deskResizeObserver.observe(bar); });
++        }
++      };
++      if ('IntersectionObserver' in window) {
++        deskObserver = new IntersectionObserver(function (entries) {
++          var best = null;
++          entries.forEach(function (en) {
++            if (en.isIntersecting && (!best || en.intersectionRatio > best.ratio)) best = { card: en.target, ratio: en.intersectionRatio };
++          });
++          if (best && best.ratio >= 0.55) {
++            var found = state.items.find(function (i) { return i.listingCode === best.card.dataset.code; });
++            if (found) deskSetContext(found);
++            measurePanel(best.card);
++          }
++        }, { root: feed, threshold: [0.55, 0.75, 1] });
++        cards.forEach(function (card) { deskObserver.observe(card); });
++      }
++      var first = cards[0];
++      var initial = state.items.find(function (i) { return i.listingCode === first.dataset.code; });
++      if (initial) deskSetContext(initial);
++      measurePanel(first);
++    }
++    function deskOpen() {
++      deskOpenBtn.classList.add('hidden');
++      deskDrawer.classList.remove('hidden');
++      document.documentElement.dataset.anrDeskOpen = 'true';
++      deskRenderChips();
++      deskInput.focus();
++    }
++    function deskClose() {
++      deskDrawer.classList.add('hidden');
++      deskOpenBtn.classList.remove('hidden');
++      delete document.documentElement.dataset.anrDeskOpen;
++    }
++    function deskSendMessage(text) {
++      var trimmed = String(text || '').trim();
++      if (!trimmed || deskBusy) return;
++      deskBusy = true;
++      deskSend.disabled = true;
++      deskChips.innerHTML = '';
++      deskBubble(trimmed, 'user');
++      deskHistory = deskHistory.concat([{ role: 'user', content: trimmed.slice(0, 2000) }]).slice(-12);
++      deskInput.value = '';
++      fetch(API + '/api/assistant', {
++        method: 'POST',
++        headers: { 'Content-Type': 'application/json' },
++        credentials: 'omit',
++        body: JSON.stringify({
++          messages: deskHistory,
++          pathname: '/houses',
++          surface: 'public_feed',
++          listingContext: deskContext
++        })
++      }).then(function (res) { return res.json(); }).then(function (data) {
++        var reply = data.reply || data.error || 'Sorry, the connection dropped for a moment. Please try again, or continue on WhatsApp.';
++        deskHistory = deskHistory.concat([{ role: 'assistant', content: String(reply).slice(0, 2000) }]).slice(-12);
++        deskBubble(String(reply), 'assistant');
++      }).catch(function () {
++        deskBubble('The connection hiccuped. Please try again, or continue on WhatsApp.', 'assistant');
++      }).finally(function () {
++        deskBusy = false;
++        deskSend.disabled = false;
++        deskRenderChips();
++      });
++    }
++    deskOpenBtn.addEventListener('click', deskOpen);
++    deskCloseBtn.addEventListener('click', deskClose);
++    deskForm.addEventListener('submit', function (e) { e.preventDefault(); deskSendMessage(deskInput.value); });
++    deskBubble(DESK_WELCOME, 'assistant');
++    deskRenderChips();
++
      if (location.hash === '#request') setTimeout(openRequest, 300);
 +    if (alertToken) setTimeout(function () { openAlertManager(alertToken); }, 300);
      load(0);

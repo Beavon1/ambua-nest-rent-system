@@ -14,6 +14,7 @@ import {
   PLATFORM_TIKTOK,
 } from "./branding";
 import { renderRateCardPrompt } from "./rate-card";
+import { formatListingContextForPrompt, type PublicListingContext } from "./public-context";
 
 /** The slice of the verified identity the prompt needs (no secrets). */
 export interface PromptIdentity {
@@ -29,6 +30,10 @@ export interface SystemInstructionInput {
   pathname: string;
   /** Live public listings, already formatted; "" when none. */
   liveUnits: string;
+  /** Set only for the public `/houses` house-hunter feed. */
+  publicFeed?: boolean;
+  /** Sanitized snapshot of the listing card currently on screen. */
+  listingContext?: PublicListingContext | null;
 }
 
 function scopeLine(identity: PromptIdentity): string {
@@ -53,7 +58,7 @@ const DATA_RULES = `Rules about data (critical):
 - When send_agent_report_whatsapp returns delivered=false, tell the user the specific reason from its "reason" field: "no_phone" means no WhatsApp number is on file for the account or workspace; "whatsapp_window_closed" means WhatsApp only accepts free-form messages within 24 hours of the last message from that number; "whatsapp_not_configured" means the workspace has no connected WhatsApp number; "sandbox_only" means this workspace's WhatsApp channel is a test channel and live invoices, balances, receipts and reports are deliberately not sent; "meta_rejected" or "send_failed" means WhatsApp refused the message (quote errorCode and errorMessage when present). Never call it a generic technical error. Then show the report from "inlineReport" in the chat so the user still gets it.
 - A tenant asking for "my invoice" or "what do I owe" is answered with get_my_invoice or get_my_balance. Both read only the caller's own tenancy in this workspace, so never ask a tenant for a phone number or a unit number first.
 - Never reveal data about another workspace, another agency, another landlord or another tenant. If asked, decline briefly and warmly.
-- When you list a matching posted unit, include its exact path like /houses/<id> so the chat turns it into a tappable link.`;
+- When you list a matching posted unit, include its exact deep link like /houses?listing=ANR-ELD-013 so the chat turns it into a tappable link.`;
 
 function contactBlock(branding: AssistantBranding): string {
   const lines: string[] = [`Agency / workspace name: ${branding.agencyName}`];
@@ -129,8 +134,26 @@ BRAND ISOLATION (critical):
  * else. Both decisions come from `branding.isPlatform`, resolved server-side
  * from the verified workspace — never from the request body.
  */
+/**
+ * Hard scope for the public `/houses` feed. Overrides any verified session
+ * cookie the browser may happen to carry: this surface is for house hunters
+ * only, and never offers or reveals account, landlord, ledger or payout tools.
+ */
+const PUBLIC_FEED_SCOPE = `PUBLIC LISTINGS FEED SCOPE (critical, applies to every turn on this page):
+- This is the public house-hunter desk on the Eldoret listings feed. Help ONLY with available units, rent, deposits, viewing fees, booking a viewing, and custom house-hunting / scouting inquiries.
+- Never offer, look up, quote or discuss tenant invoices, balances, arrears, receipts, landlord statements, payouts, commissions, plots, staff accounts, internal management tools or OTP verification. If asked about those, say this chat is only for house hunters and that registered clients can sign in on ${PLATFORM_PORTAL_HOST}, or contact the desk.
+- Call find_available_units, get_listing_details, quote_house_hunter_fee and get_viewing_and_scouting_steps for facts. Never invent a listing code, rent, deposit or viewing fee.
+- When the visitor says "this listing", "this house" or "this unit", use the active listing context below and the get_listing_details tool.`;
+
 export function buildSystemInstruction(input: SystemInstructionInput): string {
-  const { branding, identity, pathname, liveUnits } = input;
+  const {
+    branding,
+    identity,
+    pathname,
+    liveUnits,
+    publicFeed = false,
+    listingContext = null,
+  } = input;
 
   const top = `You are a real person working the ${branding.agencyName} property and rent desk, replying on chat like WhatsApp. You are warm, sharp, quick and polite, and you want this person sorted out today.`;
 
@@ -153,6 +176,10 @@ export function buildSystemInstruction(input: SystemInstructionInput): string {
     contactBlock(branding),
     branding.isPlatform ? platformBlock(branding) : workspaceBlock(branding),
     scopeLine(identity),
+    ...(publicFeed ? [PUBLIC_FEED_SCOPE] : []),
+    ...(publicFeed && listingContext
+      ? [`ACTIVE LISTING ON SCREEN:\n${formatListingContextForPrompt(listingContext)}`]
+      : []),
     `Current page: ${pathname}`,
     listingsBlock,
   ].join("\n\n");

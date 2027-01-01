@@ -6,6 +6,7 @@ import {
 } from "@google/genai";
 import { createToolRuntime } from "./tools";
 import type { AssistantIdentity } from "./identity";
+import type { PublicListingContext } from "./public-context";
 import { deskContactPhrase, type AssistantBranding } from "./branding";
 import { buildSystemInstruction } from "./prompt";
 import {
@@ -112,6 +113,10 @@ export interface AssistantTurnInput {
   period: string;
   /** Live public listings, already formatted; "" when none. */
   liveUnits: string;
+  /** True on the public `/houses` feed: house-hunter tools only. */
+  publicFeed?: boolean;
+  /** Sanitized snapshot of the card currently on screen. */
+  listingContext?: PublicListingContext | null;
 }
 
 export interface AssistantTurnResult {
@@ -260,11 +265,14 @@ export async function runAssistantTurn(
     };
   }
 
+  const publicFeed = Boolean(input.publicFeed);
+
   // An agency admin is staff, not a tenant: answer tenant-only billing asks
   // directly instead of letting the model search for a tenant that does not
-  // exist for this session.
+  // exist for this session. Never on the public listings feed.
   const lastUser = [...input.messages].reverse().find((m) => m.role === "user");
   if (
+    !publicFeed &&
     input.identity.verified &&
     input.identity.role === "admin" &&
     lastUser &&
@@ -277,7 +285,10 @@ export async function runAssistantTurn(
     };
   }
 
-  const runtime = createToolRuntime(input.identity, input.period, input.branding);
+  const runtime = createToolRuntime(input.identity, input.period, input.branding, {
+    surface: publicFeed ? "public_feed" : "portal",
+    listingContext: input.listingContext ?? null,
+  });
   const declarations = runtime.declarations;
   const contents = toContents(input.messages);
   const toolCalls: Array<{ name: string; summary: string }> = [];
@@ -291,9 +302,21 @@ export async function runAssistantTurn(
 
   const systemInstruction = buildSystemInstruction({
     branding: input.branding,
-    identity: input.identity,
+    // On the public feed the model must see the house-hunter scope, never a
+    // verified landlord/tenant/admin identity from a session cookie.
+    identity: publicFeed
+      ? {
+          ...input.identity,
+          verified: false,
+          role: "guest",
+          actorName: "Public House Hunter",
+          scopeSummary: "Public listings feed — house-hunter tools only",
+        }
+      : input.identity,
     pathname: input.pathname,
     liveUnits: input.liveUnits,
+    publicFeed,
+    listingContext: input.listingContext ?? null,
   });
 
   // One deadline covers every tool round, so a multi-round tool flow cannot

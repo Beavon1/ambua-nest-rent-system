@@ -21,8 +21,14 @@ import {
   resolveAssistantBrandingForRequest,
 } from "@/lib/assistant/branding-server";
 import { deskContactPhrase } from "@/lib/assistant/branding";
+import { platformBranding } from "@/lib/assistant/branding";
 import { runAssistantTurn } from "@/lib/assistant/engine";
 import { getLiveAvailableUnits } from "@/lib/assistant/listings";
+import {
+  isPublicFeedPath,
+  sanitizePublicListingContext,
+  type PublicListingContext,
+} from "@/lib/assistant/public-context";
 
 export const dynamic = "force-dynamic";
 
@@ -94,6 +100,19 @@ export async function POST(request: NextRequest) {
       typeof body.action === "string" ? body.action : "chat";
     const pathname =
       typeof body.pathname === "string" ? body.pathname.slice(0, 300) : "/";
+    /**
+     * Public `/houses` feed: house-hunter tools only, regardless of any
+     * portal/OTP/dashboard credential the browser happens to carry.
+     */
+    const publicFeed =
+      body.surface === "public_feed" || isPublicFeedPath(pathname);
+
+    if (publicFeed && action !== "chat") {
+      return NextResponse.json(
+        { error: "Phone verification is not available on the public listings chat." },
+        { status: 403, headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
     const cookieStore = await cookies();
     const otpCookie = cookieStore.get(OTP_COOKIE_NAME)?.value ?? "";
@@ -249,27 +268,49 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const listingContext: PublicListingContext | null = publicFeed
+      ? sanitizePublicListingContext(body.listingContext)
+      : null;
+
     /**
      * Identity and the public listings feed are independent, so they run
      * together. Both are cheap now: the feed is a cached, indexed PostgreSQL
      * query rather than a loopback HTTP request to this same server.
+     *
+     * On the public feed we never resolve credentials at all: the desk runs as
+     * an unverified house hunter with Ambua Nest branding and only the public
+     * listing tools.
      */
     const [identity, liveUnits] = await Promise.all([
-      withDatabaseReady(() =>
-        resolveAssistantIdentity({
-          request,
-          portalToken,
-          otpSessionToken,
-        })
-      ),
+      publicFeed
+        ? Promise.resolve({
+            verified: false as const,
+            source: "none" as const,
+            agencyId: "",
+            role: "guest" as const,
+            actorName: "Public House Hunter",
+            landlordName: "",
+            tenantId: "",
+            staffUserId: "",
+            staffRole: "",
+            phone: "",
+            scopeSummary: "Public listings feed — house-hunter tools only",
+          })
+        : withDatabaseReady(() =>
+            resolveAssistantIdentity({
+              request,
+              portalToken,
+              otpSessionToken,
+            })
+          ),
       getLiveAvailableUnits(),
     ]);
 
     // Branding is read from the verified workspace only (cached per agency for
     // 60s), so a turn never waits on a second identity lookup.
-    const branding = await withDatabaseReady(() =>
-      assistantBrandingForIdentity(identity)
-    );
+    const branding = publicFeed
+      ? platformBranding()
+      : await withDatabaseReady(() => assistantBrandingForIdentity(identity));
 
     /**
      * One engine call, one model: `runAssistantTurn` resolves the Gemini model
@@ -286,6 +327,8 @@ export async function POST(request: NextRequest) {
         pathname,
         period: getCurrentPeriod(),
         liveUnits,
+        publicFeed,
+        listingContext,
       })
     );
 
@@ -295,9 +338,11 @@ export async function POST(request: NextRequest) {
      * Fires only when the visitor asked something financial AND we have no
      * credential for them AND OTP delivery is configured — otherwise we would
      * nag people who just want house prices, or offer a code we cannot send.
+     * Never on the public feed, where financial tools are out of scope.
      */
     const lastUserMessage = messages[messages.length - 1]?.content ?? "";
     const verificationRequired =
+      !publicFeed &&
       !identity.verified &&
       !portalToken &&
       isOtpConfigured() &&
@@ -311,6 +356,7 @@ export async function POST(request: NextRequest) {
         role: identity.role,
         otpAvailable: isOtpConfigured(),
         verificationRequired,
+        publicFeed,
         toolCalls: turn.toolCalls.map((t) => t.name),
         /**
          * Branding hints for the widget's header and OTP card. Public fields

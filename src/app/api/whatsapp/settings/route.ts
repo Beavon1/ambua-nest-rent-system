@@ -27,6 +27,8 @@ import {
   parseBusinessDays,
   parseKeywordList,
 } from "@/lib/whatsapp-automation";
+import { listAgencyChannels, saveAgencyChannel, setAgencyChannelActive } from "@/lib/whatsapp-channels";
+import { tokenKeyStatus } from "@/lib/whatsapp-token-crypto";
 import { queueSummary } from "@/lib/whatsapp-queue";
 import { listTemplates, syncTemplates } from "@/lib/whatsapp-templates";
 
@@ -253,22 +255,29 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === "disconnect") {
-      const connection = await withDatabaseReady(() => saveConnection({
-        agencyId: actor.agencyId,
-        provider: normalizeProvider(null),
-        phoneNumberId: "",
-        wabaId: "",
-        displayPhoneNumber: "",
-        apiVersion: "",
-        status: "disabled",
-        accessToken: null,
-        appSecret: null,
-        verifyToken: null,
-        lastError: "",
-        actorUserId: actor.userId ?? "",
-        actorName: actor.actorName,
-      }));
-      void connection;
+      await withDatabaseReady(async () => {
+        await saveConnection({
+          agencyId: actor.agencyId,
+          provider: normalizeProvider(null),
+          phoneNumberId: "",
+          wabaId: "",
+          displayPhoneNumber: "",
+          apiVersion: "",
+          status: "disabled",
+          accessToken: null,
+          appSecret: null,
+          verifyToken: null,
+          lastError: "",
+          actorUserId: actor.userId ?? "",
+          actorName: actor.actorName,
+        });
+        // A channel takes precedence over the legacy connection on sends.
+        for (const channel of await listAgencyChannels(actor.agencyId)) {
+          if (channel.isActive) {
+            await setAgencyChannelActive({ agencyId: actor.agencyId, channelId: channel.id, isActive: false });
+          }
+        }
+      });
       await writeAuditLog({
         agencyId: actor.agencyId,
         actorRole: "admin",
@@ -298,11 +307,24 @@ export async function POST(request: NextRequest) {
     }
     const data = parsed.data;
     const existing = await describeConnection(actor.agencyId);
-    const hasToken =
-      data.accessToken != null
-        ? Boolean(data.accessToken.trim())
-        : existing.hasAccessToken;
     const phoneNumberId = data.phoneNumberId || existing.phoneNumberId;
+    const channels = await withDatabaseReady(() => listAgencyChannels(actor.agencyId));
+    const activeChannels = channels.filter((channel) => channel.isActive);
+    const activeChannel = activeChannels.find((channel) => channel.phoneNumberId === phoneNumberId);
+    // Settings and Channels edit the same credential. Never report a successful
+    // rotation of the legacy row while an active channel still sends the old token.
+    if (data.accessToken?.trim() && activeChannels.length && !activeChannel) {
+      return Response.json({
+        error: "This number is not the active channel. Attach it under Channels or enter the active phone number id.",
+        code: "CHANNEL_MISMATCH",
+      }, { status: 409 });
+    }
+    if (data.accessToken?.trim() && activeChannel && !tokenKeyStatus().available) {
+      return Response.json({ error: "WHATSAPP_TOKEN_ENC_KEY is unavailable; the channel token was not changed.", code: "KEY_UNAVAILABLE" }, { status: 503 });
+    }
+    const hasToken = data.accessToken != null
+      ? Boolean(data.accessToken.trim())
+      : activeChannel ? Boolean(activeChannel.encryptedAccessToken) : existing.hasAccessToken;
 
     let status = data.status ? normalizeConnectionStatus(data.status) : undefined;
     if (!status) {
@@ -313,8 +335,17 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      await withDatabaseReady(() =>
-        saveConnection({
+      await withDatabaseReady(async () => {
+        if (activeChannel && data.accessToken !== undefined) {
+          await saveAgencyChannel({
+            agencyId: actor.agencyId,
+            phoneNumberId,
+            wabaId: data.wabaId || activeChannel.wabaId,
+            displayPhone: data.displayPhoneNumber || activeChannel.displayPhone,
+            accessToken: data.accessToken,
+          });
+        }
+        await saveConnection({
           agencyId: actor.agencyId,
           provider: normalizeProvider(data.provider),
           phoneNumberId,
@@ -322,13 +353,15 @@ export async function POST(request: NextRequest) {
           displayPhoneNumber: data.displayPhoneNumber || existing.displayPhoneNumber,
           apiVersion: data.apiVersion || existing.apiVersion,
           status,
-          accessToken: data.accessToken,
+          // Channel credentials use a dedicated key. Remove the legacy token
+          // for that number so it cannot later reappear as a stale fallback.
+          accessToken: activeChannel ? null : data.accessToken,
           appSecret: data.appSecret,
           verifyToken: data.verifyToken,
           actorUserId: actor.userId ?? "",
           actorName: actor.actorName,
-        })
-      );
+        });
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       if (/unique|duplicate/i.test(message)) {

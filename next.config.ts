@@ -56,6 +56,10 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  productionBrowserSourceMaps: false,
+  experimental: {
+    preloadEntriesOnStart: false,
+  },
   images: {
     unoptimized: true,
   },

@@ -43,9 +43,9 @@ export const DEFAULT_AUTOMATION_RULES: WhatsAppAutomationRules = {
   businessEnd: "17:00",
   timezone: "Africa/Nairobi",
   afterHoursText:
-    "Thank you for your message. Our office is closed right now — we will reply when we open.",
+    "Thank you for contacting Ambua Nest Realty. Our office is closed right now — we will reply when we open.",
   fallbackText:
-    "Thank you for your message. A member of our team will get back to you shortly.",
+    "Thank you for contacting Ambua Nest Realty. A member of our team will get back to you shortly.",
   optOutEnabled: true,
   optOutKeywords: ["STOP", "UNSUBSCRIBE", "STOP ALL"],
   optOutReplyText:

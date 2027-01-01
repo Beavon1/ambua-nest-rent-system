@@ -15,7 +15,7 @@ import { db } from "@/db";
 import { agencies, whatsappConnections } from "@/db/schema";
 import { decryptSecret, encryptSecret, hasStoredSecret } from "./whatsapp-crypto";
 import { configuredVerifyTokens } from "./whatsapp-verify";
-import { resolveOutboundChannel } from "./whatsapp-channels";
+import { listAgencyChannels, resolveOutboundChannel } from "./whatsapp-channels";
 import { normalizeAccessToken, normalizeGraphApiVersion } from "./whatsapp-access-token";
 
 export type WhatsAppProvider = "meta_cloud" | "twilio" | "custom";
@@ -211,6 +211,16 @@ export async function resolveWhatsAppConfig(
         }
       );
     }
+  }
+
+  // An active channel is authoritative even when its token is missing or its
+  // dedicated key is unavailable. Never silently send using an older legacy
+  // token (or platform env) for the same workspace instead.
+  if ((await listAgencyChannels(agencyId)).some((row) => row.isActive)) {
+    return {
+      ...empty,
+      reason: "An active WhatsApp channel has no readable token. Check its token and encryption key.",
+    };
   }
 
   /**
@@ -534,9 +544,10 @@ export interface WhatsAppConnectionView {
 export async function describeConnection(
   agencyId: string
 ): Promise<WhatsAppConnectionView> {
-  const [connection, resolved, keyAvailable] = await Promise.all([
+  const [connection, resolved, channels, keyAvailable] = await Promise.all([
     loadConnection(agencyId).catch(() => null),
     resolveWhatsAppConfig(agencyId).catch(() => null),
+    listAgencyChannels(agencyId).catch(() => []),
     Promise.resolve(
       Boolean(
         (process.env.WHATSAPP_CONFIG_KEY?.trim() ||
@@ -548,19 +559,22 @@ export async function describeConnection(
     ),
   ]);
 
+  const activeChannel = channels.find((row) => row.id === resolved?.channelId)
+    ?? channels.find((row) => row.isActive && !row.isSandboxOnly)
+    ?? channels.find((row) => row.isActive);
   return {
     configured: Boolean(resolved?.configured && resolved.source === "agency"),
     provider: normalizeProvider(connection?.provider),
-    phoneNumberId: connection?.phoneNumberId || "",
-    wabaId: connection?.wabaId || "",
-    displayPhoneNumber: connection?.displayPhoneNumber || "",
-    status: normalizeConnectionStatus(connection?.status),
-    apiVersion: connection?.apiVersion || PLATFORM_API_VERSION,
+    phoneNumberId: activeChannel?.phoneNumberId || connection?.phoneNumberId || "",
+    wabaId: activeChannel?.wabaId || connection?.wabaId || "",
+    displayPhoneNumber: activeChannel?.displayPhone || connection?.displayPhoneNumber || "",
+    status: activeChannel ? (resolved?.configured ? "connected" : "pending") : normalizeConnectionStatus(connection?.status),
+    apiVersion: normalizeGraphApiVersion(connection?.apiVersion, PLATFORM_API_VERSION),
     routingKey: connection?.webhookRoutingKey || "",
     webhookPath: connection?.webhookRoutingKey
       ? `/api/whatsapp/webhook/${connection.webhookRoutingKey}`
       : "",
-    hasAccessToken: hasStoredSecret(connection?.accessTokenEnc),
+    hasAccessToken: activeChannel ? Boolean(activeChannel.encryptedAccessToken) : hasStoredSecret(connection?.accessTokenEnc),
     hasAppSecret: hasStoredSecret(connection?.appSecretEnc),
     hasVerifyToken: hasStoredSecret(connection?.verifyTokenEnc),
     lastEventAt: connection?.lastEventAt

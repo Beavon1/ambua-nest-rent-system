@@ -2190,11 +2190,11 @@ export const whatsappAutomation = pgTable(
     afterHoursText: text("after_hours_text")
       .notNull()
       .default(
-        "Thank you for your message. Our office is closed right now — we will reply when we open."
+        "Thank you for contacting Ambua Nest Realty. Our office is closed right now — we will reply when we open."
       ),
     fallbackText: text("fallback_text")
       .notNull()
-      .default("Thank you for your message. A member of our team will get back to you shortly."),
+      .default("Thank you for contacting Ambua Nest Realty. A member of our team will get back to you shortly."),
     optOutEnabled: boolean("opt_out_enabled").notNull().default(true),
     /** Comma-separated keywords, matched case-insensitively on the whole text. */
     optOutKeywords: text("opt_out_keywords").notNull().default("STOP,UNSUBSCRIBE,STOP ALL"),

@@ -747,6 +747,33 @@ test("save paths store the normalised token and version", () => {
   assert.match(channels, /normalizeAccessToken\(input\.accessToken\)/);
 });
 
+test("settings token rotation updates the active channel, not just the legacy row", () => {
+  const route = read("src/app/api/whatsapp/settings/route.ts");
+  const save = route.slice(route.indexOf("const data = parsed.data;"));
+  assert.match(save, /activeChannels\.find\(\(channel\) => channel\.phoneNumberId === phoneNumberId\)/);
+  assert.match(save, /if \(data\.accessToken\?\.trim\(\) && activeChannels\.length && !activeChannel\)/);
+  assert.match(save, /activeChannel && !tokenKeyStatus\(\)\.available/);
+  assert.match(save, /saveAgencyChannel\(\{[\s\S]*?agencyId: actor\.agencyId,[\s\S]*?phoneNumberId,[\s\S]*?accessToken: data\.accessToken/);
+  assert.match(save, /accessToken: activeChannel \? null : data\.accessToken/);
+  const connection = read("src/lib/whatsapp-connection.ts");
+  assert.match(connection, /listAgencyChannels\(agencyId\)\)\.some\(\(row\) => row\.isActive\)/);
+  assert.match(connection, /hasAccessToken: activeChannel \? Boolean\(activeChannel\.encryptedAccessToken\)/);
+  assert.match(route, /setAgencyChannelActive\(\{ agencyId: actor\.agencyId, channelId: channel\.id, isActive: false \}\)/);
+});
+
+test("deployment limits and WhatsApp defaults stay aligned", () => {
+  assert.match(read("next.config.ts"), /productionBrowserSourceMaps: false/);
+  assert.match(read("next.config.ts"), /preloadEntriesOnStart: false/);
+  assert.match(read("package.json"), /--max-old-space-size=384/);
+  assert.match(read("src/components/WhatsAppSettingsSection.tsx"), /apiVersion: "v21\.0"/);
+  for (const file of ["src/lib/whatsapp-automation.ts", "src/db/schema.ts", "src/db/bootstrap.ts"]) {
+    const defaults = read(file);
+    assert.match(defaults, /Thank you for contacting Ambua Nest Realty\. Our office is closed/);
+    assert.match(defaults, /Thank you for contacting Ambua Nest Realty\. A member of our team/);
+    assert.doesNotMatch(defaults.slice(defaults.indexOf("after_hours_text"), defaults.indexOf("opt_out_enabled")), /Eldoret House Finder/);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 9. Token-source audit — no double encryption, no silent legacy fallback
 // ---------------------------------------------------------------------------

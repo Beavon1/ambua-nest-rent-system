@@ -16,6 +16,7 @@ import { agencies, whatsappConnections } from "@/db/schema";
 import { decryptSecret, encryptSecret, hasStoredSecret } from "./whatsapp-crypto";
 import { configuredVerifyTokens } from "./whatsapp-verify";
 import { resolveOutboundChannel } from "./whatsapp-channels";
+import { normalizeAccessToken, normalizeGraphApiVersion } from "./whatsapp-access-token";
 
 export type WhatsAppProvider = "meta_cloud" | "twilio" | "custom";
 export type WhatsAppConnectionStatus =
@@ -44,6 +45,12 @@ export interface ResolvedWhatsAppConfig {
    */
   channelId: string;
   /**
+   * WABA id from the SAME source as `accessToken` (the channel row when the
+   * channel supplies the token, otherwise the legacy connection). Never mixed
+   * across sources: a stale legacy WABA must not be paired with a channel token.
+   */
+  wabaId?: string;
+  /**
    * TRUE when the only usable channel is a sandbox channel. Live invoices,
    * balances, receipts and payout notes must then be refused — see
    * `sandboxBlocksLiveSend`.
@@ -56,15 +63,14 @@ const PLATFORM_PHONE_NUMBER_ID =
   process.env.WHATSAPP_BUSINESS_PHONE_NUMBER_ID?.trim() ||
   "";
 
-const PLATFORM_ACCESS_TOKEN =
-  process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() ||
-  process.env.WHATSAPP_TOKEN?.trim() ||
-  "";
+const PLATFORM_ACCESS_TOKEN = normalizeAccessToken(
+  process.env.WHATSAPP_CLOUD_ACCESS_TOKEN || process.env.WHATSAPP_TOKEN
+);
 
-export const PLATFORM_API_VERSION =
-  process.env.WHATSAPP_API_VERSION?.trim() ||
-  process.env.META_GRAPH_API_VERSION?.trim() ||
-  "v21.0";
+export const PLATFORM_API_VERSION = normalizeGraphApiVersion(
+  process.env.WHATSAPP_API_VERSION || process.env.META_GRAPH_API_VERSION,
+  "v21.0"
+);
 
 export function normalizeProvider(value: string | null | undefined): WhatsAppProvider {
   const clean = (value ?? "").trim().toLowerCase();
@@ -154,8 +160,9 @@ export async function resolveWhatsAppConfig(
   if (channel?.channel && channel.token) {
     return {
       configured: true,
-      accessToken: channel.token,
+      accessToken: normalizeAccessToken(channel.token),
       phoneNumberId: channel.channel.phoneNumberId,
+      wabaId: (channel.channel.wabaId ?? "").trim(),
       apiVersion: PLATFORM_API_VERSION,
       provider: "meta_cloud",
       source: "agency",
@@ -175,7 +182,7 @@ export async function resolveWhatsAppConfig(
 
   if (connection) {
     const status = normalizeConnectionStatus(connection.status);
-    const accessToken = decryptSecret(connection.accessTokenEnc);
+    const accessToken = normalizeAccessToken(decryptSecret(connection.accessTokenEnc));
     const phoneNumberId = (connection.phoneNumberId || "").trim();
 
     if (status === "disabled") {
@@ -192,7 +199,8 @@ export async function resolveWhatsAppConfig(
         configured: true,
         accessToken,
         phoneNumberId,
-        apiVersion: connection.apiVersion || PLATFORM_API_VERSION,
+        apiVersion: normalizeGraphApiVersion(connection.apiVersion, PLATFORM_API_VERSION),
+        wabaId: (connection.wabaId || "").trim(),
         provider: normalizeProvider(connection.provider),
         source: "agency",
         connectionId: connection.id,
@@ -354,6 +362,12 @@ export interface SaveConnectionInput {
  * routing key exists. Credentials are encrypted before they touch the database.
  */
 export async function saveConnection(input: SaveConnectionInput) {
+  // Same normalisation the read path applies, so what is stored is what is used.
+  input = {
+    ...input,
+    accessToken: input.accessToken === undefined ? undefined : normalizeAccessToken(input.accessToken),
+    apiVersion: normalizeGraphApiVersion(input.apiVersion, PLATFORM_API_VERSION),
+  };
   const existing = await loadConnection(input.agencyId);
   const routingKey = existing?.webhookRoutingKey || generateRoutingKey();
   const now = new Date();

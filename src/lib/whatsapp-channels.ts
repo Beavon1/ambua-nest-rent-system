@@ -26,6 +26,7 @@
  *   invoice, balance, receipt or payout note to a real customer.
  */
 import crypto from "crypto";
+import { normalizeAccessToken } from "./whatsapp-access-token";
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { agencyWhatsappChannels } from "@/db/schema";
@@ -377,8 +378,9 @@ export async function saveAgencyChannel(input: SaveChannelInput): Promise<SavedC
   let encrypted = existing?.encryptedAccessToken ?? "";
   let storedKeyVersion = existing?.keyVersion ?? keyVersion;
   if (input.accessToken !== undefined) {
-    if (input.accessToken.trim()) {
-      encrypted = encryptChannelToken(input.accessToken);
+    const token = normalizeAccessToken(input.accessToken);
+    if (token) {
+      encrypted = encryptChannelToken(token);
       storedKeyVersion = keyVersion;
     } else {
       encrypted = "";

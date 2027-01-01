@@ -673,3 +673,72 @@ test("the admin channel API is agency-scoped and write-guarded", () => {
   assert.match(route, /rotateAgencyChannelToken/);
   assert.match(route, /setAgencyChannelSandbox/);
 });
+
+// ---------------------------------------------------------------------------
+// 8. Access-token normalisation and "Sync from WABA" wiring
+// ---------------------------------------------------------------------------
+
+import {
+  accessTokenFingerprint,
+  normalizeAccessToken,
+  normalizeGraphApiVersion,
+} from "../src/lib/whatsapp-access-token";
+
+test("access tokens: a pasted Bearer prefix, quotes or whitespace never reach Meta doubled", () => {
+  const raw = "EAAB" + "x".repeat(40);
+  for (const pasted of [
+    raw,
+    `Bearer ${raw}`,
+    `bearer ${raw}`,
+    `"Bearer ${raw}"`,
+    `Bearer "${raw}"`,
+    `  ${raw}\r\n`,
+    `\u00a0${raw}\u200b`,
+    `'${raw}'`,
+    `Bearer   Bearer ${raw}`,
+  ]) {
+    assert.equal(normalizeAccessToken(pasted), raw, `failed to normalise: ${JSON.stringify(pasted)}`);
+  }
+  assert.equal(normalizeAccessToken(""), "");
+  assert.equal(normalizeAccessToken(null), "");
+  assert.equal(normalizeAccessToken(normalizeAccessToken(`Bearer ${raw}`)), raw, "idempotent");
+  assert.equal(accessTokenFingerprint(`Bearer ${raw}`), accessTokenFingerprint(raw));
+  assert.equal(accessTokenFingerprint(raw).includes(raw), false, "fingerprint never contains the token");
+});
+
+test("graph API version: only a clean vNN.N reaches the URL", () => {
+  assert.equal(normalizeGraphApiVersion("v21.0", "v22.0"), "v21.0");
+  assert.equal(normalizeGraphApiVersion(" 21.0 ", "v22.0"), "v21.0");
+  assert.equal(normalizeGraphApiVersion("https://graph.facebook.com/v21.0/", "v22.0"), "v21.0");
+  assert.equal(normalizeGraphApiVersion("", "v22.0"), "v22.0");
+  assert.equal(normalizeGraphApiVersion("v21.0/../../x", "v22.0"), "v22.0");
+});
+
+test("sync: WABA comes from the same source as the token, never a stale legacy row", () => {
+  const connection = read("src/lib/whatsapp-connection.ts");
+  // Channel-first: the channel's wabaId is read and the legacy WABA only pairs with the legacy token.
+  assert.match(connection, /wabaId: \(channel\.channel\.wabaId \?\? ""\)\.trim\(\)/);
+  assert.match(connection, /wabaId: \(connection\.wabaId \|\| ""\)\.trim\(\)/);
+
+  const templates = read("src/lib/whatsapp-templates.ts");
+  assert.equal(/loadConnection/.test(templates), false, "sync must not read the legacy WABA directly");
+  assert.match(templates, /config\.wabaId/);
+  assert.match(templates, /normalizeAccessToken\(config\.accessToken\)/);
+  assert.match(templates, /describeGraphFailure/);
+  assert.match(templates, /httpStatus: described\.httpStatus/);
+
+  // A failed sync is read-only: no connection write, no lastError, no status flag.
+  const syncBody = templates.slice(
+    templates.indexOf("export async function syncTemplates"),
+    templates.indexOf("/** True when this agency has at least one approved template")
+  );
+  const failureBlock = syncBody.slice(0, syncBody.indexOf("const templates = Array.isArray"));
+  assert.equal(/\bdb\b|whatsappConnections/.test(failureBlock), false, "no DB access before a successful fetch");
+});
+
+test("save paths store the normalised token and version", () => {
+  const connection = read("src/lib/whatsapp-connection.ts");
+  assert.match(connection, /normalizeAccessToken\(input\.accessToken\)/);
+  const channels = read("src/lib/whatsapp-channels.ts");
+  assert.match(channels, /encryptChannelToken\(token\)/);
+});

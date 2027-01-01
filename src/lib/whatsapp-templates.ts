@@ -9,7 +9,9 @@
 import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { whatsappTemplates } from "@/db/schema";
-import { loadConnection, resolveWhatsAppConfig } from "./whatsapp-connection";
+import { resolveWhatsAppConfig } from "./whatsapp-connection";
+import { normalizeAccessToken, accessTokenFingerprint } from "./whatsapp-access-token";
+import { describeGraphFailure } from "./whatsapp-send";
 import { writeAuditLog } from "./audit";
 
 export type TemplateCategory = "UTILITY" | "MARKETING" | "AUTHENTICATION";
@@ -62,11 +64,26 @@ interface GraphTemplate {
   language?: string;
 }
 
+interface GraphResponse {
+  data?: GraphTemplate[];
+  error?: {
+    message?: string;
+    code?: number;
+    error_subcode?: number;
+    error_user_msg?: string;
+    fbtrace_id?: string;
+  };
+}
+
 export interface TemplateSyncResult {
   ok: boolean;
   synced: number;
   error: string;
   code?: string;
+  /** Graph failure detail (HTTP status, Meta error code, fbtrace_id). */
+  httpStatus?: number;
+  graphCode?: number;
+  fbtraceId?: string;
 }
 
 /**
@@ -89,8 +106,11 @@ export async function syncTemplates(input: {
     };
   }
 
-  const row = await loadConnection(input.agencyId).catch(() => null);
-  const wabaId = (row?.wabaId ?? "").trim();
+  // The WABA must come from the same source as the token (see
+  // `resolveWhatsAppConfig`): the connected channel row first, and the legacy
+  // connection only when the legacy connection supplied the token. A stale
+  // legacy WABA is never paired with a channel token.
+  const wabaId = (config.wabaId ?? "").trim();
   if (!wabaId) {
     return {
       ok: false,
@@ -100,21 +120,55 @@ export async function syncTemplates(input: {
     };
   }
 
-  let payload: { data?: GraphTemplate[]; error?: { message?: string } } = {};
+  // Already normalised by the resolver (no `Bearer ` prefix, quotes or
+  // whitespace) and the version is a validated `vNN.N`.
+  const accessToken = normalizeAccessToken(config.accessToken);
+  const tokenId = accessTokenFingerprint(accessToken);
+  let payload: GraphResponse = {};
   try {
     const url =
       `https://graph.facebook.com/${config.apiVersion}/${encodeURIComponent(wabaId)}` +
       `/message_templates?fields=name,status,category,language&limit=200`;
     const response = await fetch(url, {
-      headers: { Authorization: `Bearer ${config.accessToken}` },
+      headers: { Authorization: `Bearer ${accessToken}` },
       cache: "no-store",
     });
-    payload = (await response.json().catch(() => ({}))) as typeof payload;
+    payload = (await response.json().catch(() => ({}))) as GraphResponse;
     if (!response.ok) {
-      const error = payload.error?.message || `Graph API HTTP ${response.status}`;
-      return { ok: false, synced: 0, error, code: "GRAPH_ERROR" };
+      const described = describeGraphFailure({
+        context: "WhatsApp template sync",
+        httpStatus: response.status,
+        json: payload,
+        to: "",
+      });
+      // Exact Meta payload for support/debugging. It never contains the token.
+      console.error("[whatsapp-templates] sync rejected by Graph", {
+        httpStatus: response.status,
+        apiVersion: config.apiVersion,
+        wabaId,
+        channelId: config.channelId || null,
+        tokenFingerprint: tokenId,
+        graphError: payload.error ?? null,
+      });
+      // Read-only: a failed sync never touches the connection status, lastError
+      // or the connected-channel banner.
+      return {
+        ok: false,
+        synced: 0,
+        error: described.error,
+        code: "GRAPH_ERROR",
+        httpStatus: described.httpStatus,
+        graphCode: described.errorCode,
+        fbtraceId: described.fbtraceId,
+      };
     }
   } catch (error) {
+    console.error("[whatsapp-templates] sync network failure", {
+      apiVersion: config.apiVersion,
+      wabaId,
+      tokenFingerprint: tokenId,
+      message: error instanceof Error ? error.message : String(error),
+    });
     return {
       ok: false,
       synced: 0,

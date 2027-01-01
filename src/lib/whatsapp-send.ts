@@ -24,6 +24,7 @@ import {
   type WhatsAppRelatedType,
 } from "./whatsapp-log";
 import { resolveWhatsAppConfig } from "./whatsapp-connection";
+import { normalizeAccessToken, normalizeGraphApiVersion } from "./whatsapp-access-token";
 import {
   sandboxBlocksLiveSend,
   type WhatsAppSendKind,
@@ -62,18 +63,17 @@ export interface WhatsAppCloudConfig {
  * most tutorials use, so a Render service configured either way works.
  */
 export function getWhatsAppCloudConfig(): WhatsAppCloudConfig {
-  const accessToken =
-    process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() ||
-    process.env.WHATSAPP_TOKEN?.trim() ||
-    "";
+  const accessToken = normalizeAccessToken(
+    process.env.WHATSAPP_CLOUD_ACCESS_TOKEN || process.env.WHATSAPP_TOKEN
+  );
   const phoneNumberId =
     process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() ||
     process.env.WHATSAPP_BUSINESS_PHONE_NUMBER_ID?.trim() ||
     "";
-  const apiVersion =
-    process.env.WHATSAPP_API_VERSION?.trim() ||
-    process.env.META_GRAPH_API_VERSION?.trim() ||
-    "v21.0";
+  const apiVersion = normalizeGraphApiVersion(
+    process.env.WHATSAPP_API_VERSION || process.env.META_GRAPH_API_VERSION,
+    "v21.0"
+  );
   return {
     accessToken,
     phoneNumberId,

@@ -1,3 +1,31 @@
+# Ambua Nest Realty — Update Summary (2027-01-01, WhatsApp "Sync from WABA" fix)
+
+## "Sync from WABA" no longer fails with "Invalid OAuth access token - Cannot parse access token"
+
+Root causes, all in the template-sync path:
+
+* **Doubled auth header.** A token pasted with a `Bearer ` prefix, quotes or
+  whitespace was stored and sent as `Authorization: Bearer Bearer EAAB…`.
+* **Stale WABA.** The WABA id came from the legacy `whatsapp_connections` row
+  even when the connected channel (`agency_whatsapp_channels`) supplied the token.
+* **Version handling.** The Graph version was interpolated into the URL unchecked.
+* **Opaque errors.** Only `error.message` was surfaced; the HTTP status, Meta
+  error code and `fbtrace_id` were dropped.
+
+### Modified files
+| File | Description |
+|------|-------------|
+| `src/lib/whatsapp-access-token.ts` | New: `normalizeAccessToken()` (NFKC, invisible spaces, quotes, any `Bearer ` prefix, embedded whitespace), `accessTokenFingerprint()` (log-safe), `normalizeGraphApiVersion()` (accepts `21.0` / URL forms, otherwise falls back). |
+| `src/lib/whatsapp-connection.ts` | Resolver normalizes the token and version on every source and returns `wabaId` from the same source as the token (channel first). `saveConnection()` normalizes token and version before encrypting. |
+| `src/lib/whatsapp-channels.ts` | Channel token is normalized before `encryptChannelToken`. |
+| `src/lib/whatsapp-send.ts` | `getWhatsAppCloudConfig()` uses the same normalizers, so Cloud sends cannot get a doubled header either. |
+| `src/lib/whatsapp-templates.ts` | `syncTemplates()` uses the resolver's WABA id (no legacy read), sends the normalized token, and on a Graph error returns HTTP status, Meta code and `fbtrace_id` via `describeGraphFailure()`, logging the full Meta payload (never the token, only its fingerprint). A failed sync does no DB writes, so the connection status, `lastError` and the connected banner stay untouched. |
+| `scripts/test-whatsapp-multitenant.ts` | 4 new tests: token and version normalization, WABA source pairing, read-only failure path, save-path normalization. |
+
+### Guardrails kept
+* No cross-agency fallback: the WABA is never taken from a different credential source.
+* Tokens are still encrypted at rest; the fingerprint is the only token-derived value logged.
+
 # Ambua Nest Realty — Update Summary (2026-12-31, Gemini model hotfix)
 
 ## `/api/assistant` no longer falls back: retired Gemini model replaced

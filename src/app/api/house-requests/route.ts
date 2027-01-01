@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { and, desc, eq, gt, inArray, ne, or, sql } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { db } from "@/db";
-import { ensureHouseAlertDatabaseReady } from "@/db/bootstrap";
+import { ensureHouseAlertDatabaseReady, withHouseAlertDatabaseReady } from "@/db/bootstrap";
 import {
   clientBlacklist,
   houseRequestClaims,
@@ -24,7 +24,13 @@ import {
   parseHouseRequestAreaFilter,
 } from "@/lib/marketplace/house-requests";
 import { MAX_ACTIVE_CLAIMS_PER_REQUEST } from "@/lib/marketplace/request-unlock";
-import { isPlatformOwnerActor, resolveMarketplaceActor } from "@/lib/marketplace/server";
+import { resolveMarketplaceActor } from "@/lib/marketplace/server";
+import {
+  boardFailureReason,
+  canViewClientRequests,
+  scoutAreaCondition,
+  type BoardFailureLog,
+} from "@/lib/marketplace/house-request-board";
 import { resolveActorContext } from "@/lib/rbac";
 import { checkRateLimit, clientIpFromRequest } from "@/lib/rate-limit";
 import { writeAuditLog } from "@/lib/audit";
@@ -221,6 +227,20 @@ export async function POST(request: NextRequest) {
   );
 }
 
+/** Metadata-only diagnostic for a non-200 board response (never phones or PII). */
+function boardFailure(
+  status: number,
+  code: string,
+  message: string,
+  reason: string,
+  countOnly: boolean
+): Response {
+  console.warn("[GET /api/house-requests] non-200", { status, code, reason, countOnly } satisfies BoardFailureLog);
+  return Response.json({ error: message, code }, { status, headers: NO_STORE });
+}
+
+const VERIFICATION_STATUSES = new Set(["pending", "verified", "flagged", "suspended"]);
+
 /**
  * GET /api/house-requests (verified scouts + admin)
  * - Default status = "open"
@@ -230,32 +250,55 @@ export async function POST(request: NextRequest) {
  * - Returns requesterPhone ONLY for admin/primary-agent or scouts with an active claim / prior unlock
  */
 export async function GET(request: NextRequest) {
+  const url = new URL(request.url);
+  const countOnly = url.searchParams.get("countOnly") === "1";
+  try {
+    return await withHouseAlertDatabaseReady(() => handleBoardGet(request, url, countOnly));
+  } catch (error) {
+    // A structured JSON 500 with a metadata-only reason replaces Next's
+    // generic HTML 500, which the board could only show as
+    // "The request failed. Try again."
+    return boardFailure(
+      500,
+      "BOARD_UNAVAILABLE",
+      "Client requests are temporarily unavailable. Try again.",
+      boardFailureReason(error),
+      countOnly
+    );
+  }
+}
+
+async function handleBoardGet(request: NextRequest, url: URL, countOnly: boolean): Promise<Response> {
+  const empty = () => Response.json(countOnly ? { count: 0 } : { requests: [] }, { headers: NO_STORE });
   const actor = await resolveActorContext(request);
   if (!actor.authenticated) {
-    return Response.json(
-      { error: "Authentication required.", code: "UNAUTHENTICATED" },
-      { status: 401, headers: NO_STORE }
-    );
+    return boardFailure(401, "UNAUTHENTICATED", "Authentication required.", "session_missing_or_expired", countOnly);
   }
 
-  const isAdmin = await isPlatformOwnerActor(actor);
+  // `resolveMarketplaceActor` looks up the agent strictly inside
+  // `actor.agencyId` and resolves platform ownership from the same
+  // server-side session — no client header or body can widen the scope.
   const resolved = await resolveMarketplaceActor(actor);
-  const agent = resolved.agent;
+  const { agent, isPlatformAdmin: isAdmin } = resolved;
   const isPrimaryAgent = agent?.id === PRIMARY_AGENT_ID;
-  const isVerifiedScout =
-    agent != null && agent.verificationStatus === "verified";
 
-  if (!isAdmin && !isVerifiedScout) {
-    return Response.json(
-      {
-        error: "Forbidden: only verified scouts and admins can view client requests.",
-        code: "FORBIDDEN",
-      },
-      { status: 403, headers: NO_STORE }
+  if (!canViewClientRequests({ isAdmin, agent })) {
+    const status = agent?.verificationStatus ?? "";
+    const reason =
+      actor.role === "scout_only" && !actor.userId
+        ? "scout_session_unbound"
+        : !agent
+          ? "no_agent_profile"
+          : `verification_${VERIFICATION_STATUSES.has(status) ? status : "other"}`;
+    return boardFailure(
+      403,
+      "FORBIDDEN",
+      "Forbidden: only verified scouts and admins can view client requests.",
+      reason,
+      countOnly
     );
   }
 
-  const url = new URL(request.url);
   const statusParam = (url.searchParams.get("status") ?? "open").trim().toLowerCase();
   const areaValues = url.searchParams.getAll("area");
   if (!areaValues.length) areaValues.push(...url.searchParams.getAll("estate"));
@@ -266,21 +309,10 @@ export async function GET(request: NextRequest) {
 
   // Strict multi-tenant scoping: verified scouts only see requests in their
   // operating areas (eldoretAreas + operatingEstates). Admins see all.
-  if (!isAdmin && agent) {
-    const scoutAreas = [
-      ...(Array.isArray(agent.eldoretAreas) ? agent.eldoretAreas : []),
-      ...(Array.isArray(agent.operatingEstates) ? agent.operatingEstates : []),
-    ].filter((a) => typeof a === "string" && a.trim());
-    if (scoutAreas.length) {
-      conditions.push(or(
-        sql`${houseRequests.area} = ANY(${scoutAreas})`,
-        sql`${houseRequests.estate} = ANY(${scoutAreas})`,
-        ...scoutAreas.map((area) => sql`${area} = ANY(${houseRequests.preferredAreas})`),
-      ));
-    } else {
-      // A scout with no declared operating areas sees nothing — strict isolation.
-      return Response.json(url.searchParams.get("countOnly") === "1" ? { count: 0 } : { requests: [] }, { headers: NO_STORE });
-    }
+  if (!isAdmin) {
+    const areaCondition = scoutAreaCondition(agent);
+    if (!areaCondition) return empty();
+    conditions.push(areaCondition);
   }
 
   if (statusParam !== "all") {
@@ -303,7 +335,7 @@ export async function GET(request: NextRequest) {
     ));
   } else if (areaFilter.invalid) {
     // Unknown-only filters return empty list cleanly (and never broaden to all requests).
-    return Response.json(url.searchParams.get("countOnly") === "1" ? { count: 0 } : { requests: [] }, { headers: NO_STORE });
+    return empty();
   }
 
   const categoryParam = normalizeUnitCategory(url.searchParams.get("category") ?? unitTypeParam);
@@ -318,7 +350,7 @@ export async function GET(request: NextRequest) {
     conditions.push(eq(houseRequests.unitType, unitTypeParam));
   }
 
-  if (url.searchParams.get("countOnly") === "1") {
+  if (countOnly) {
     const [row] = await db.select({ count: sql<number>`count(*)::int` }).from(houseRequests)
       .where(conditions.length ? and(...conditions) : undefined);
     return Response.json({ count: row?.count ?? 0 }, { headers: NO_STORE });
@@ -331,7 +363,7 @@ export async function GET(request: NextRequest) {
     .orderBy(desc(houseRequests.createdAt));
 
   if (rows.length === 0) {
-    return Response.json({ requests: [] }, { headers: NO_STORE });
+    return empty();
   }
 
   const requestIds = rows.map((r) => r.id);

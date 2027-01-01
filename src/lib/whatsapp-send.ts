@@ -23,8 +23,16 @@ import {
   recordWhatsAppMessage,
   type WhatsAppRelatedType,
 } from "./whatsapp-log";
-import { resolveWhatsAppConfig } from "./whatsapp-connection";
-import { normalizeAccessToken, normalizeGraphApiVersion } from "./whatsapp-access-token";
+import {
+  resolveWhatsAppConfig,
+  type ResolvedWhatsAppConfig,
+} from "./whatsapp-connection";
+import {
+  accessTokenFingerprint,
+  auditAccessToken,
+  normalizeAccessToken,
+  normalizeGraphApiVersion,
+} from "./whatsapp-access-token";
 import {
   sandboxBlocksLiveSend,
   type WhatsAppSendKind,
@@ -32,6 +40,7 @@ import {
 import { readOptOutState } from "./whatsapp-automation";
 import {
   enqueueOutbound,
+  markOutboundSending,
   queueKindFromRelated,
   settleOutbound,
 } from "./whatsapp-queue";
@@ -87,6 +96,15 @@ export interface SendWhatsAppTextInput {
   /** Tenant phone in any notation; normalised to 254… before sending. */
   to: string;
   body: string;
+  /**
+   * Optional log/queue preview. Sensitive one-time codes can supply a redacted
+   * preview while the actual body is sent only to Meta.
+   */
+  bodyPreview?: string;
+  /** Internal retry handle: settle this row instead of enqueueing a duplicate. */
+  queueId?: string;
+  /** One-time secrets must not become retryable queue payloads. */
+  skipQueue?: boolean;
   relatedType?: WhatsAppRelatedType;
   relatedId?: string;
   templateName?: string;
@@ -139,6 +157,10 @@ export interface SendWhatsAppTemplateInput {
   relatedId?: string;
   /** Rendered text kept in the delivery log so the log stays human-readable. */
   bodyPreview: string;
+  /** Internal retry handle: settle this row instead of enqueueing a duplicate. */
+  queueId?: string;
+  /** One-time secrets must not become retryable queue payloads. */
+  skipQueue?: boolean;
   /** See `SendWhatsAppTextInput.kind`; defaults to `notice`. */
   kind?: WhatsAppSendKind;
 }
@@ -207,6 +229,27 @@ export function describeGraphFailure(input: {
     toLast4: input.to.slice(-4),
   });
   return { error: error.slice(0, 400), errorCode: code, httpStatus: input.httpStatus, fbtraceId };
+}
+
+/**
+ * Success telemetry shared by text and template sends. It deliberately contains
+ * no access token (and no token-bearing config object): support can compare the
+ * credential store, Meta phone number and a truncated fingerprint without
+ * exposing the secret. Field names mirror the token audit used by template sync.
+ */
+function logWhatsAppSendSuccess(
+  context: "text" | "template",
+  config: ResolvedWhatsAppConfig
+): void {
+  const token = normalizeAccessToken(config.accessToken);
+  const audit = auditAccessToken(token, `send-${context}`);
+  console.info(`[whatsapp] ${context} send succeeded`, {
+    tokenSource: config.tokenSource,
+    phoneNumberId: config.phoneNumberId,
+    fingerprint: accessTokenFingerprint(token),
+    length: audit.length,
+    shape: audit.shape,
+  });
 }
 
 /** Template body parameters must be single-line and short. */
@@ -298,18 +341,28 @@ export async function sendWhatsAppText(
    * `(#100) Invalid parameter`, which is exactly what Render logged.
    */
   const body = sanitizeWhatsAppTextBody(input.body);
-  const queueId = (
-    await enqueueOutbound({
-      agencyId: input.agencyId,
-      kind: queueKindFromRelated(input.relatedType),
-      recipientPhone: msisdn || input.to,
-      bodyPreview: body,
-      templateName: input.templateName,
-      relatedType: input.relatedType,
-      relatedId: input.relatedId,
-      credentialSource: config.source,
-    })
-  ).id;
+  const preview =
+    input.bodyPreview === undefined
+      ? body
+      : sanitizeWhatsAppTextBody(input.bodyPreview);
+  const queueId = input.skipQueue
+    ? ""
+    : input.queueId?.trim() ||
+      (
+        await enqueueOutbound({
+          agencyId: input.agencyId,
+          kind: queueKindFromRelated(input.relatedType),
+          recipientPhone: msisdn || input.to,
+          bodyPreview: preview,
+          templateName: input.templateName,
+          relatedType: input.relatedType,
+          relatedId: input.relatedId,
+          credentialSource: config.source,
+        })
+      ).id;
+  // From this point the row is visibly in flight. If the process dies, the
+  // existing reapStuckSending housekeeping can recover it to `failed`.
+  await markOutboundSending(input.agencyId, queueId);
 
   if (!msisdn) {
     const logged = await recordWhatsAppMessage({
@@ -320,7 +373,7 @@ export async function sendWhatsAppText(
       relatedId: input.relatedId,
       recipientPhone: input.to,
       templateName: input.templateName,
-      bodyPreview: body,
+      bodyPreview: preview,
       status: "failed",
       error: "Recipient phone is not a valid Kenyan number.",
       provider: "manual",
@@ -398,7 +451,7 @@ export async function sendWhatsAppText(
       relatedId: input.relatedId,
       recipientPhone: msisdn,
       templateName: input.templateName,
-      bodyPreview: body,
+      bodyPreview: preview,
       status: "failed",
       error: `${SANDBOX_SEND_BLOCKED}: ${SANDBOX_SEND_BLOCKED_REASON}`,
       provider: "manual",
@@ -437,7 +490,7 @@ export async function sendWhatsAppText(
       relatedId: input.relatedId,
       recipientPhone: msisdn,
       templateName: input.templateName,
-      bodyPreview: body,
+      bodyPreview: preview,
       status: "failed",
       error: reason,
       provider: "manual",
@@ -473,7 +526,7 @@ export async function sendWhatsAppText(
       relatedId: input.relatedId,
       recipientPhone: msisdn,
       templateName: input.templateName,
-      bodyPreview: body,
+      bodyPreview: preview,
       status: "queued",
       error: reason,
       provider: "manual",
@@ -506,7 +559,7 @@ export async function sendWhatsAppText(
     relatedId: input.relatedId,
     recipientPhone: msisdn,
     templateName: input.templateName,
-    bodyPreview: body,
+    bodyPreview: preview,
     status: "queued",
     provider: "cloud",
   });
@@ -569,6 +622,7 @@ export async function sendWhatsAppText(
       waMessageId,
       credentialSource: config.source,
     });
+    logWhatsAppSendSuccess("text", config);
     return {
       status: "sent",
       waMessageId,
@@ -649,18 +703,22 @@ export async function sendWhatsAppTemplate(
   const preview =
     sanitizeWhatsAppTextBody(input.bodyPreview) ||
     `[template:${input.templateName}]`;
-  const queueId = (
-    await enqueueOutbound({
-      agencyId: input.agencyId,
-      kind: queueKindFromRelated(input.relatedType),
-      recipientPhone: msisdn || input.to,
-      bodyPreview: preview,
-      templateName: input.templateName,
-      relatedType: input.relatedType,
-      relatedId: input.relatedId,
-      credentialSource: config.source,
-    })
-  ).id;
+  const queueId = input.skipQueue
+    ? ""
+    : input.queueId?.trim() ||
+      (
+        await enqueueOutbound({
+          agencyId: input.agencyId,
+          kind: queueKindFromRelated(input.relatedType),
+          recipientPhone: msisdn || input.to,
+          bodyPreview: preview,
+          templateName: input.templateName,
+          relatedType: input.relatedType,
+          relatedId: input.relatedId,
+          credentialSource: config.source,
+        })
+      ).id;
+  await markOutboundSending(input.agencyId, queueId);
 
   if (!msisdn) {
     const logged = await recordWhatsAppMessage({
@@ -887,6 +945,7 @@ export async function sendWhatsAppTemplate(
       waMessageId,
       credentialSource: config.source,
     });
+    logWhatsAppSendSuccess("template", config);
     return {
       status: "sent",
       waMessageId,

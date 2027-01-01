@@ -1,3 +1,38 @@
+# Ambua Nest Realty — Update Summary (2027-01-01, PR #106 WhatsApp follow-ups)
+
+## Tenant-safe retries, receipts, Scout OTP and send telemetry
+
+This is the follow-up to PR #106's template-sync `#100` fix. It keeps the
+platform phone number id `1021243117745395`, Graph API `v21.0`, stored account
+id `2869246040244073`, Render memory flag and database bootstrap unchanged.
+
+### Modified files
+| File | Description |
+|------|-------------|
+| `src/lib/whatsapp-queue.ts` | Adds a bounded, agency-scoped queue processor with atomic `queued → sending` claims, a five-attempt retry ceiling and idempotent settlement. `requeueFailed()` now re-checks row state during the update, and `reapStuckSending()` still recovers abandoned `sending` rows to `failed`. |
+| `src/app/api/whatsapp/queue/route.ts` | The `requeue_failed` action now runs the retry processor before returning the refreshed queue and delivery counts. |
+| `src/components/WhatsAppSettingsSection.tsx` | “Retry failed” refreshes the queue after the worker run and announces the result to the operator. |
+| `src/lib/whatsapp-send.ts` | Retry callers can settle an existing queue row instead of creating a duplicate. Successful text and template sends emit log-safe telemetry containing only `tokenSource`, `phoneNumberId`, `fingerprint`, `length` and `shape`; text senders also support a redacted preview for one-time codes. |
+| `src/lib/whatsapp-receipt.ts` | Receipt delivery resolves credentials with the payment/plot agency id instead of reading raw deployment tokens, and no longer falls back to the first agency row. |
+| `src/lib/marketplace/scout-auth.ts` | Scout OTP free-text fallback now uses `sendWhatsAppText({ agencyId })`; template OTP sends are also marked as `otp` for sandbox protection, log previews are redacted, and one-time codes are not persisted as retryable queue payloads. |
+| `src/lib/marketplace/whatsapp-reply.ts` | Documents the platform-only marketplace auto-matcher adapter and explicitly excludes it from tenant OTP/receipt flows. |
+| `docs/video-marketplace.md` | Clarifies that the platform auto-matcher adapter is separate from agency-scoped Scout OTP delivery. |
+| `scripts/test-whatsapp-multitenant.ts` | Updates the receipt wiring assertion and adds guards for tenant-scoped Scout OTP delivery. |
+
+### Verification
+* `npm run typecheck` — passed.
+* `npm run lint` — 0 errors (the repository's existing warnings remain).
+* `npm run test:assistant-tools` — 73/73 passed.
+* `npm run test:whatsapp-verify` — 11/11 passed.
+* `DATABASE_URL=… npm run build` — passed.
+
+### Guardrails kept
+* No agency can borrow another agency's token or the platform number. The
+  platform auto-matcher remains a separate, documented platform-owned flow.
+* No raw access token is logged; success telemetry uses only the allowlisted
+  credential metadata above.
+* `render.yaml`, `src/db/bootstrap.ts` and `BOOTSTRAP_VERSION` are untouched.
+
 # Ambua Nest Realty — Update Summary (2027-01-01, WhatsApp template sync `#100` fallback)
 
 ## "Sync from WABA" no longer hard-fails when the stored account id cannot list templates

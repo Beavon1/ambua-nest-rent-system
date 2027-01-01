@@ -883,11 +883,17 @@ test("sync logs the token source, WABA id and fingerprint; the resolver names ch
 
 test("every Graph send path normalises the token before it reaches Meta", () => {
   const receipt = read("src/lib/whatsapp-receipt.ts");
-  assert.match(receipt, /getWhatsAppCloudConfig\(\)/);
+  assert.match(receipt, /resolveWhatsAppConfig\(agencyId\)/);
+  assert.match(receipt, /payment\.agencyId/);
+  assert.equal(
+    /getWhatsAppCloudConfig\(/.test(receipt),
+    false,
+    "receipts must resolve the payment agency's credentials, not raw env config"
+  );
   assert.equal(
     /process\.env\.WHATSAPP_CLOUD_ACCESS_TOKEN\?\.trim\(\)/.test(receipt),
     false,
-    "the receipt path must use the shared normaliser"
+    "the receipt path must not read a platform token directly"
   );
 
   const alerts = read("src/lib/marketplace/house-alert-delivery.ts");
@@ -896,6 +902,37 @@ test("every Graph send path normalises the token before it reaches Meta", () => 
 
   const reply = read("src/lib/marketplace/whatsapp-reply.ts");
   assert.match(reply, /getWhatsAppCloudConfig/);
+  assert.match(reply, /platform-owned marketplace auto-matcher/);
+
+  const scout = read("src/lib/marketplace/scout-auth.ts");
+  assert.match(scout, /sendWhatsAppText\(/);
+  assert.match(scout, /agencyId: agent\.agencyId/);
+  assert.equal(
+    /cloudApiSender/.test(scout),
+    false,
+    "Scout OTP must never fall back to the platform marketplace sender"
+  );
+});
+
+test("queue retries are atomic and send telemetry stays log-safe", () => {
+  const queue = read("src/lib/whatsapp-queue.ts");
+  assert.match(queue, /export async function processWhatsAppQueue/);
+  assert.match(queue, /claimQueuedOutbound/);
+  assert.match(queue, /WHATSAPP_QUEUE_MAX_ATTEMPTS/);
+  assert.match(queue, /queueId: row\.id/);
+  assert.match(read("src/app/api/whatsapp/queue/route.ts"), /processWhatsAppQueue/);
+
+  const send = read("src/lib/whatsapp-send.ts");
+  assert.match(send, /logWhatsAppSendSuccess\("text", config\)/);
+  assert.match(send, /logWhatsAppSendSuccess\("template", config\)/);
+  for (const field of ["tokenSource", "phoneNumberId", "fingerprint", "length", "shape"]) {
+    assert.match(send, new RegExp(`${field}:`));
+  }
+  assert.equal(
+    /console\.info\([^;]*config\.accessToken/.test(send),
+    false,
+    "success telemetry must never log the access token or its config object"
+  );
 });
 
 test("the write-only credential forms omit an empty secret instead of clearing it", () => {

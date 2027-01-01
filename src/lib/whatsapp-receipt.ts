@@ -22,6 +22,7 @@ import { writeAuditLog } from "./audit";
 import { chargeLabel, rentCredit, waterCredit } from "./payment-allocation";
 import { netWater } from "./water-balance";
 import { recordWhatsAppMessage } from "./whatsapp-log";
+import { describeGraphFailure, getWhatsAppCloudConfig } from "./whatsapp-send";
 
 export interface WhatsAppReceiptFormatInput {
   agencyName: string;
@@ -256,10 +257,17 @@ export async function dispatchWhatsAppReceipt(options: {
   const waPhone = toWhatsAppPhone(tenantPhone);
   const waLink = buildWhatsAppLink(tenantPhone, receiptText);
 
-  const accessToken = process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() || "";
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || "";
-  const apiVersion = process.env.WHATSAPP_API_VERSION?.trim() || "v20.0";
-  const cloudConfigured = Boolean(accessToken && phoneNumberId);
+  /**
+   * Same credential reader as every other Graph call: the token is normalised
+   * (a `Bearer ` prefix, quotes or whitespace pasted into the environment can
+   * otherwise reach Meta verbatim) and the version is validated before it is
+   * interpolated into the URL.
+   */
+  const cloud = getWhatsAppCloudConfig();
+  const accessToken = cloud.accessToken;
+  const phoneNumberId = cloud.phoneNumberId;
+  const apiVersion = cloud.apiVersion;
+  const cloudConfigured = cloud.configured;
 
   const nowIso = new Date().toISOString();
   let status: WhatsAppReceiptStatus = "manual_ready";
@@ -302,7 +310,12 @@ export async function dispatchWhatsAppReceipt(options: {
 
       const json = (await response.json().catch(() => ({}))) as {
         messages?: Array<{ id?: string }>;
-        error?: { message?: string };
+        error?: {
+          message?: string;
+          code?: number;
+          error_subcode?: number;
+          fbtrace_id?: string;
+        };
       };
 
       if (response.ok) {
@@ -311,9 +324,15 @@ export async function dispatchWhatsAppReceipt(options: {
         messageId = json.messages?.[0]?.id || `wa-cloud-${Date.now()}`;
       } else {
         status = "failed";
-        errorMsg =
-          json.error?.message ||
-          `WhatsApp Cloud API returned HTTP ${response.status}`;
+        // HTTP status + Meta code + fbtrace_id, same shape as every other
+        // Graph failure in the codebase.
+        const failure = describeGraphFailure({
+          context: "WhatsApp receipt",
+          httpStatus: response.status,
+          json,
+          to: waPhone,
+        });
+        errorMsg = failure.error;
       }
     } catch (err) {
       status = "failed";

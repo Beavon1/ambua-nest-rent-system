@@ -42,6 +42,114 @@ export function accessTokenFingerprint(value: string | null | undefined): string
   return `len=${token.length} sha256=${digest}`;
 }
 
+/**
+ * Shape checks used to answer "is this value actually a Meta access token?".
+ *
+ * Meta answers a malformed credential with `401 / code 190 / Cannot parse
+ * access token`, which is unhelpful when the value came out of a column that
+ * may hold a double-encrypted envelope, a JWT from a login flow, or a token
+ * an operator pasted truncated. These shapes let the sync path log WHICH one
+ * it is without ever logging the value.
+ */
+const BASE64URL_RUN = /^[A-Za-z0-9_-]+$/;
+/** `header.payload.signature` — a login/id token, never a Graph access token. */
+const JWT_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+/** This module's own envelope: `v1.<keyVersion>.<iv>.<tag>.<ciphertext>`. */
+const CHANNEL_ENVELOPE_SHAPE =
+  /^v1\.\d+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+/** The legacy module's envelope: `v1.<iv>.<tag>.<ciphertext>`. */
+const LEGACY_ENVELOPE_SHAPE =
+  /^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+/**
+ * `meta` is the only healthy value. Everything else is a diagnosis an operator
+ * can act on; `short` is the truncation case.
+ */
+export type AccessTokenShape =
+  | "meta"
+  | "empty"
+  | "jwt"
+  | "channel_envelope"
+  | "legacy_envelope"
+  | "short"
+  | "unparseable";
+
+export interface AccessTokenAudit {
+  shape: AccessTokenShape;
+  length: number;
+  /** Same value as `accessTokenFingerprint`, repeated so a log line is self-contained. */
+  fingerprint: string;
+  /** Log-safe sentence; `""` when the value looks like a real Meta token. */
+  warning: string;
+}
+
+/**
+ * Classifies a credential without ever returning it. `source` is a short
+ * label ("sync", "channel", "legacy") used only inside `warning`.
+ */
+export function auditAccessToken(
+  value: string | null | undefined,
+  source = "token"
+): AccessTokenAudit {
+  const token = normalizeAccessToken(value);
+  const fingerprint = accessTokenFingerprint(token);
+  if (!token) {
+    return { shape: "empty", length: 0, fingerprint, warning: `${source}: token is empty.` };
+  }
+  if (JWT_SHAPE.test(token)) {
+    return {
+      shape: "jwt",
+      length: token.length,
+      fingerprint,
+      warning: `${source}: value is a JWT/login token, not a Graph access token.`,
+    };
+  }
+  if (CHANNEL_ENVELOPE_SHAPE.test(token)) {
+    return {
+      shape: "channel_envelope",
+      length: token.length,
+      fingerprint,
+      warning:
+        `${source}: double-encrypted — the stored plaintext is itself a ` +
+        `v1.<keyVersion>.<iv>.<tag>.<ciphertext> envelope; it was encrypted twice.`,
+    };
+  }
+  if (LEGACY_ENVELOPE_SHAPE.test(token)) {
+    return {
+      shape: "legacy_envelope",
+      length: token.length,
+      fingerprint,
+      warning:
+        `${source}: value is a legacy v1.<iv>.<tag>.<ciphertext> envelope, not a token.`,
+    };
+  }
+  if (token.length < 20) {
+    return {
+      shape: "short",
+      length: token.length,
+      fingerprint,
+      warning: `${source}: suspiciously short (${token.length} chars) — truncated?`,
+    };
+  }
+  if (!BASE64URL_RUN.test(token)) {
+    return {
+      shape: "unparseable",
+      length: token.length,
+      fingerprint,
+      warning: `${source}: contains characters Meta cannot parse.`,
+    };
+  }
+  if (!/^EA/.test(token)) {
+    return {
+      shape: "unparseable",
+      length: token.length,
+      fingerprint,
+      warning: `${source}: does not start with EA… like a Meta access token.`,
+    };
+  }
+  return { shape: "meta", length: token.length, fingerprint, warning: "" };
+}
+
 const GRAPH_VERSION = /^v\d+\.\d+$/;
 
 /**

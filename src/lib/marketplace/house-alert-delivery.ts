@@ -1,6 +1,10 @@
 import crypto from "crypto";
 import webpush from "web-push";
 import { validateOutboundUrl } from "@/lib/platform-billing-security";
+import {
+  normalizeAccessToken,
+  normalizeGraphApiVersion,
+} from "@/lib/whatsapp-access-token";
 import { HOUSE_ALERT_DESK_PHONE, houseAlertMessage, houseAlertPushPayload, houseAlertSafeText, type HouseAlertChannel } from "./house-alerts";
 import type { HouseAlertPushInput } from "./house-alert-security";
 
@@ -68,9 +72,14 @@ function hookConfig(channel: "whatsapp" | "sms", env: NodeJS.ProcessEnv) {
 
 function cloudConfig(env: NodeJS.ProcessEnv) {
   return {
-    token: env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() || env.WHATSAPP_TOKEN?.trim() || "",
+    // Same normalisation as every other Graph call, so a `Bearer ` prefix or
+    // whitespace pasted into the environment cannot be sent to Meta verbatim.
+    token: normalizeAccessToken(env.WHATSAPP_CLOUD_ACCESS_TOKEN || env.WHATSAPP_TOKEN),
     phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID?.trim() || env.WHATSAPP_BUSINESS_PHONE_NUMBER_ID?.trim() || "",
-    version: env.WHATSAPP_API_VERSION?.trim() || env.META_GRAPH_API_VERSION?.trim() || "v21.0",
+    version: normalizeGraphApiVersion(
+      env.WHATSAPP_API_VERSION || env.META_GRAPH_API_VERSION,
+      "v21.0"
+    ),
     template: env.HOUSE_ALERT_WHATSAPP_TEMPLATE?.trim() || "",
     language: env.HOUSE_ALERT_WHATSAPP_TEMPLATE_LANGUAGE?.trim() || "en",
   };

@@ -124,7 +124,9 @@ export function WhatsAppChannelsSection({ actorRole }: { actorRole: StaffRole })
               phoneNumberId: form.phoneNumberId,
               wabaId: form.wabaId,
               displayPhone: form.displayPhone,
-              accessToken: form.accessToken,
+              // Write-only field: omitted (not `""`) when empty, so saving a
+              // channel's routing/sandbox flags never wipes its stored token.
+              accessToken: form.accessToken || undefined,
               isSandboxOnly: form.isSandboxOnly,
             },
           }),

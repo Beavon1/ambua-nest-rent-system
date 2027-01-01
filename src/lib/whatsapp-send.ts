@@ -186,6 +186,8 @@ interface GraphError {
   error_subcode?: number;
   error_user_msg?: string;
   fbtrace_id?: string;
+  /** Meta's structured detail payload, e.g. `error_data.details`. */
+  error_data?: { details?: string };
 }
 
 interface GraphResponse {
@@ -196,8 +198,9 @@ interface GraphResponse {
 /**
  * Builds a full, operator-readable description of a failed Graph send and logs
  * it. Keeps the HTTP status, `error.code`, `error.error_subcode`,
- * `error.message` and `fbtrace_id` (Meta's support handle). Never drops the
- * error silently. The phone is masked to its last four digits in logs.
+ * `error.error_data.details`, `error.message` and `fbtrace_id` (Meta's support
+ * handle). Never drops the error silently. The phone is masked to its last four
+ * digits in logs.
  */
 export function describeGraphFailure(input: {
   context: string;
@@ -209,11 +212,13 @@ export function describeGraphFailure(input: {
   const code = Number(graph.code ?? 0);
   const subcode = Number(graph.error_subcode ?? 0);
   const message = graph.message || input.json.error?.error_user_msg || "";
+  const details = graph.error_data?.details ?? "";
   const fbtraceId = graph.fbtrace_id ?? "";
   const error = [
     `${input.context} HTTP ${input.httpStatus}`,
     code ? `code ${code}` : "",
     subcode ? `subcode ${subcode}` : "",
+    details ? `details ${details}` : "",
     message || "no error message from Graph",
     fbtraceId ? `fbtrace_id ${fbtraceId}` : "",
   ]
@@ -224,6 +229,7 @@ export function describeGraphFailure(input: {
     httpStatus: input.httpStatus,
     errorCode: code,
     errorSubcode: subcode,
+    errorDetails: details,
     errorMessage: message,
     fbtrace_id: fbtraceId,
     toLast4: input.to.slice(-4),

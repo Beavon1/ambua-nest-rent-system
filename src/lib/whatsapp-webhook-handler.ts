@@ -604,18 +604,37 @@ export async function handleWhatsAppWebhook(
                 : null;
 
               if (issued?.ok) {
-                await replyAndContinue({
-                  text: `${stepUp.message} The code expires in 10 minutes.`,
-                  intent: `otp_step_up_${stepUp.reason}`,
-                });
-                await sendWhatsAppText({
+                /**
+                 * The code goes out FIRST. The desk only claims "I have sent a
+                 * 4-digit code" once Meta has actually accepted the message —
+                 * if the Graph API call errors (e.g. #100 Invalid parameter) or
+                 * the message is not enqueued, the desk says it could not send
+                 * instead of promising a code that never arrived.
+                 *
+                 * The one-time code is never written to the delivery-log preview
+                 * or persisted as a retryable queue payload; the redacted
+                 * preview keeps the secret out of logs while the real body is
+                 * handed only to Meta.
+                 */
+                const codeSent = await sendWhatsAppText({
                   agencyId,
                   to: from,
                   body: `Your verification code is ${issued.code}. It expires in 10 minutes. If you did not request it, please ignore this message.`,
+                  bodyPreview: "[verification code — redacted]",
                   relatedType: "chat",
                   relatedId: logged.id,
                   kind: "otp",
-                }).catch(() => undefined);
+                  skipQueue: true,
+                }).catch(() => null);
+                const codeDelivered = codeSent?.status === "sent";
+                await replyAndContinue({
+                  text: codeDelivered
+                    ? `${stepUp.message} The code expires in 10 minutes.`
+                    : "I was not able to send the verification code to this number just now. Please contact the office and the team will help you directly.",
+                  intent: codeDelivered
+                    ? `otp_step_up_${stepUp.reason}`
+                    : "otp_send_failed",
+                });
                 await withDatabaseReady(() => touchConnectionEvent(route.connectionId));
                 continue;
               }

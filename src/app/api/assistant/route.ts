@@ -144,7 +144,9 @@ export async function POST(request: NextRequest) {
       );
 
       if (!result.delivered || !result.challengeId) {
-        // Rate-limited or delivery failed: still avoid confirming existence.
+        // Rate-limited or delivery failed: still avoid confirming existence,
+        // and never claim a code is on its way when the Graph API call errored
+        // or the message was not enqueued for delivery.
         return NextResponse.json(
           {
             ...generic,
@@ -152,7 +154,9 @@ export async function POST(request: NextRequest) {
             message:
               result.reason === "rate_limited"
                 ? `You have requested a few codes already. Please wait ten minutes, or ${deskContactPhrase(branding)}.`
-                : generic.message,
+                : result.reason === "send_failed"
+                  ? `Thank you. I was not able to send the code to that number just now. Please try again in a moment, or ${deskContactPhrase(branding)}.`
+                  : generic.message,
           },
           { headers: { "Cache-Control": "no-store" } }
         );

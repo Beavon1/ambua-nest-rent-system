@@ -179,9 +179,18 @@ export async function requestOtpChallenge(
       agencyId: identity.agencyId,
       to: identity.phone,
       body: `${sender ? `${sender} security check` : "Security check"}: your code is ${code}. It expires in ${minutes} minutes. Never share this code — our desk will never ask for it.`,
+      // The one-time code is a secret: it is never written to the delivery
+      // log preview or persisted as a retryable queue payload. The real body
+      // goes only to Meta.
+      bodyPreview: "[verification code — redacted]",
       relatedId: challengeId,
+      // A one-time code is never queued for a later retry; request a fresh code.
+      skipQueue: true,
+      // OTP is a live send: a sandbox-only channel must refuse it, exactly as
+      // the Scout and desk OTP paths do.
+      kind: "otp",
     });
-    delivered = send.status === "sent" || send.status === "queued";
+    delivered = send.status === "sent";
   } catch (error) {
     // Delivery problems must not surface as a 500 — the visitor is told to
     // call the desk, and the challenge simply stays unused until it expires.

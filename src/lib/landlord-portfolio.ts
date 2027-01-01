@@ -19,6 +19,7 @@ import { collectPlotSubmissions, landlordQueue } from "./portal-submissions-serv
 import { currentBillingMonth } from "./portal-link-server";
 import { formatKES, formatPeriodLabel } from "./format";
 import { normalizeKenyanPhone, samePhone } from "./phone";
+import { isOccupiedTenantStatus } from "./unit-key";
 
 export interface LandlordPhoneMatch {
   landlordName: string;
@@ -207,7 +208,12 @@ export async function buildLandlordPortfolioSummary(
   const plotLines: LandlordPlotLine[] = plotRows.map((plot) => {
     const plotTenants = tenantsByPlot.get(plot.id) ?? [];
     const active = plotTenants.filter((tenant) => tenant.status === "active");
-    const totalUnits = Math.max(toNumber(plot.totalUnits), active.length);
+    // Occupancy follows the dashboard definition: a resident is still in the
+    // unit during `notice`. Rent/water maths stay on `active` tenants only.
+    const occupied = plotTenants.filter((tenant) =>
+      isOccupiedTenantStatus(tenant.status)
+    );
+    const totalUnits = Math.max(toNumber(plot.totalUnits), occupied.length);
     const rentDue = active.reduce(
       (sum, tenant) =>
         sum + toNumber(tenant.monthlyRent) + toNumber(tenant.arrearsBroughtForward),
@@ -224,7 +230,7 @@ export async function buildLandlordPortfolioSummary(
     );
     return {
       name: plot.name,
-      occupiedUnits: active.length,
+      occupiedUnits: occupied.length,
       totalUnits,
       rentCollected,
       rentArrears: Math.max(0, rentDue - rentCollected),

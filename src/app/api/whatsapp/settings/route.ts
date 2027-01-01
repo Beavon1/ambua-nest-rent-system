@@ -223,9 +223,13 @@ export async function POST(request: NextRequest) {
         syncTemplates({ agencyId: actor.agencyId, actorName: actor.actorName })
       );
       const templates = await listTemplates(actor.agencyId);
-      return Response.json({ ...result, templates }, {
-        status: result.ok ? 200 : 400,
-      });
+      /**
+       * A `(#100)` `templates_unavailable_for_account_id` result is
+       * non-blocking: HTTP 200 with a warning, never the hard 400 error banner.
+       * Every other Graph failure keeps the existing 400 behaviour.
+       */
+      const status = result.ok || result.nonBlocking ? 200 : 400;
+      return Response.json({ ...result, templates }, { status });
     }
 
     if (action === "rotate_key") {

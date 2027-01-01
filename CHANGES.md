@@ -1,3 +1,28 @@
+# Ambua Nest Realty — Update Summary (2027-01-01, WhatsApp template sync `#100` fallback)
+
+## "Sync from WABA" no longer hard-fails when the stored account id cannot list templates
+
+Meta returned `HTTP 400 · code 100 (#100) Tried accessing nonexisting field
+(message_templates)` for `GET /v21.0/2869246040244073/message_templates`. The
+stored account id is not a WhatsApp Business Account node that exposes
+`message_templates` — a configuration problem, not a delivery failure. The phone
+number id `1021243117745395` and the stored encrypted access token still send
+messages and receive webhooks.
+
+### Modified files
+| File | Description |
+|------|-------------|
+| `src/lib/whatsapp-templates.ts` | A Graph `(#100)` "nonexisting field (message_templates)" error is now a non-blocking outcome: `status: "templates_unavailable_for_account_id"`, `syncedCount: 0`, and an operator warning. The exact Meta payload is logged server-side (only the token fingerprint is token-derived), and the manually configured names `scout_login_otp` / `viewing_booking_alert` are preserved in `whatsapp_templates` — existing rows are never overwritten. |
+| `src/app/api/whatsapp/settings/route.ts` | `sync_templates` returns HTTP 200 for the non-blocking outcome instead of the hard 400 error banner; every other Graph failure keeps the 400 behaviour. |
+| `src/components/WhatsAppSettingsSection.tsx` | The outcome renders as an amber warning, never the rose error banner. |
+| `scripts/test-whatsapp-multitenant.ts` | Regression test for the `#100` fallback contract. |
+
+### Guardrails kept
+* Save connection, outbound sending and webhook routing still use the phone
+  number id and the stored encrypted token; no credential source changed.
+* Render memory flags (`--max-old-space-size=384`) and DB bootstrap behaviour
+  are untouched.
+
 # Ambua Nest Realty — Update Summary (2027-01-01, WhatsApp "Sync from WABA" fix)
 
 ## "Sync from WABA" no longer fails with "Invalid OAuth access token - Cannot parse access token"

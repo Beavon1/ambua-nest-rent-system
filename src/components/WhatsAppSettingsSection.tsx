@@ -203,6 +203,7 @@ export function WhatsAppSettingsSection({
   const [saving, setSaving] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
 
   const [connection, setConnection] = useState<ConnectionView | null>(null);
   const [automation, setAutomation] = useState<AutomationRules | null>(null);
@@ -227,6 +228,7 @@ export function WhatsAppSettingsSection({
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setWarning(null);
     try {
       const [settingsRes, queueRes] = await Promise.all([
         fetch("/api/whatsapp/settings", { cache: "no-store" }),
@@ -280,6 +282,7 @@ export function WhatsAppSettingsSection({
       setSaving(key);
       setError(null);
       setNotice(null);
+      setWarning(null);
       try {
         const response = await fetch("/api/whatsapp/settings", {
           method: "POST",
@@ -294,6 +297,9 @@ export function WhatsAppSettingsSection({
           automationSummary?: string;
           templates?: TemplateRow[];
           synced?: number;
+          syncedCount?: number;
+          status?: string;
+          warning?: string;
         };
         if (!response.ok) {
           setError(data.error || "The change could not be saved.");
@@ -357,13 +363,24 @@ export function WhatsAppSettingsSection({
 
   const syncTemplates = async () => {
     const data = await post({ action: "sync_templates" }, "templates");
-    if (data) {
-      setNotice(
-        typeof data.synced === "number" && data.synced > 0
-          ? `${data.synced} template(s) synced from this agency's WABA.`
-          : "No templates were returned — check the WABA id and token."
+    if (!data) return;
+    /**
+     * A `(#100)` "templates unavailable for this account id" response is
+     * non-blocking: show the operator a warning, never the rose error banner.
+     */
+    if (data.status === "templates_unavailable_for_account_id") {
+      setWarning(
+        data.warning ||
+          "Meta did not expose message_templates on the stored account ID; verify template names manually in WhatsApp Manager."
       );
+      return;
     }
+    const synced = data.syncedCount ?? data.synced ?? 0;
+    setNotice(
+      synced > 0
+        ? `${synced} template(s) synced from this agency's WABA.`
+        : "No templates were returned — check the WABA id and token."
+    );
   };
 
   const saveAutomation = async () => {
@@ -453,6 +470,15 @@ export function WhatsAppSettingsSection({
         <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11.5px] font-semibold text-rose-800">
           <AlertTriangle size={14} className="mt-0.5 shrink-0" />
           <span>{error}</span>
+        </div>
+      ) : null}
+      {warning ? (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] font-semibold text-amber-900">
+          <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+          <span className="flex-1">{warning}</span>
+          <button type="button" onClick={() => setWarning(null)} aria-label="Dismiss">
+            <X size={12} />
+          </button>
         </div>
       ) : null}
       {notice ? (

@@ -96,6 +96,109 @@ export interface TemplateSyncResult {
   tokenSource?: string;
   /** Log-safe token diagnosis; `""` when the value looks like a real token. */
   tokenWarning?: string;
+  /**
+   * Machine-readable outcome for a non-blocking Graph failure (for example
+   * `templates_unavailable_for_account_id`). Absent on a clean success or a
+   * real error.
+   */
+  status?: string;
+  /** Alias of `synced` used by the sync contract/UI. */
+  syncedCount?: number;
+  /** Operator-facing warning shown instead of an error banner. */
+  warning?: string;
+  /** TRUE when the request completed without blocking the settings card. */
+  nonBlocking?: boolean;
+  /** The account id the sync attempted (support context, never a secret). */
+  wabaId?: string;
+  /** The phone number id the connection actually sends from. */
+  phoneNumberId?: string;
+  /** Manual template names kept locally after the fallback. */
+  preservedTemplates?: string[];
+}
+
+/**
+ * Meta `(#100)` shape returned when the stored account id is not a WhatsApp
+ * Business Account node that exposes `message_templates`, e.g. a stale or
+ * different id was saved in the connection/channel row.
+ */
+function isMessageTemplatesFieldMissing(payload: GraphResponse): boolean {
+  const error = payload.error;
+  const code = Number(error?.code ?? 0);
+  const message = error?.message ?? "";
+  return code === 100 && /nonexisting field\s*\(message_templates\)/i.test(message);
+}
+
+/**
+ * Template names the operator configures by hand in WhatsApp Manager. When the
+ * stored account id cannot expose `message_templates`, these are still kept in
+ * the local mirror so the settings card and the queue's template status keep
+ * working off the names the business actually approved.
+ */
+const MANUAL_TEMPLATE_FALLBACKS: ReadonlyArray<{
+  name: string;
+  category: TemplateCategory;
+  note: string;
+}> = [
+  {
+    name: "scout_login_otp",
+    category: "AUTHENTICATION",
+    note: "Manually configured Scout login OTP template; preserved when Meta cannot list templates.",
+  },
+  {
+    name: "viewing_booking_alert",
+    category: "UTILITY",
+    note: "Manually configured viewing booking alert; preserved when Meta cannot list templates.",
+  },
+];
+
+/**
+ * Keeps the manually configured template names present in PostgreSQL.
+ *
+ * Existing rows are never overwritten — a previously synced approval status is
+ * more truthful than the `unknown` we would insert — so only missing names are
+ * added. A failure here is logged and swallowed: the non-blocking response is
+ * still returned, because losing the local mirror must not turn a configuration
+ * warning into a hard error.
+ */
+async function preserveManualTemplates(agencyId: string): Promise<string[]> {
+  const now = new Date();
+  const preserved: string[] = [];
+  for (const fallback of MANUAL_TEMPLATE_FALLBACKS) {
+    try {
+      /**
+       * `id` is the table's global primary key, so it must be agency-scoped:
+       * the sync's name-derived id would collide with another workspace's row
+       * for the same template name. The `(agency_id, name, language_code)`
+       * unique index still guarantees one row per agency.
+       */
+      const id = `wat-${agencyId}-${fallback.name}-en`
+        .replace(/[^a-zA-Z0-9_-]/g, "")
+        .slice(0, 120);
+      await db
+        .insert(whatsappTemplates)
+        .values({
+          id,
+          agencyId,
+          name: fallback.name,
+          languageCode: "en",
+          category: fallback.category,
+          status: "unknown",
+          note: fallback.note,
+          lastSyncedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoNothing();
+      preserved.push(fallback.name);
+    } catch (error) {
+      console.error("[whatsapp-templates] could not preserve a manual template", {
+        agencyId,
+        name: fallback.name,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return preserved;
 }
 
 /**
@@ -170,14 +273,15 @@ export async function syncTemplates(input: {
       cache: "no-store",
     });
     payload = (await response.json().catch(() => ({}))) as GraphResponse;
-    if (!response.ok) {
+    if (!response.ok || payload.error) {
       const described = describeGraphFailure({
         context: "WhatsApp template sync",
         httpStatus: response.status,
         json: payload,
         to: "",
       });
-      // Exact Meta payload for support/debugging. It never contains the token.
+      // Exact Meta payload for support/debugging. It never contains the token:
+      // Graph echoes the response body, not the Authorization header.
       console.error("[whatsapp-templates] sync rejected by Graph", {
         httpStatus: response.status,
         apiVersion: config.apiVersion,
@@ -191,7 +295,75 @@ export async function syncTemplates(input: {
         tokenShape: tokenAudit.shape,
         tokenWarning: tokenWarning || null,
         graphError: payload.error ?? null,
+        graphPayload: payload,
       });
+
+      /**
+       * Meta `(#100)` "nonexisting field (message_templates)" means the stored
+       * account id is not a WhatsApp Business Account node that exposes
+       * templates (a stale/other id was saved). That is a configuration
+       * problem, not a delivery failure: the phone number id and the stored
+       * encrypted token still work for saving the connection, outbound sending
+       * and webhooks. So the sync must not fail the whole settings card with a
+       * hard 400/500 error banner. Keep the manually configured template names
+       * locally and tell the operator to verify them in WhatsApp Manager.
+       */
+      if (isMessageTemplatesFieldMissing(payload)) {
+        const preservedTemplates = await preserveManualTemplates(input.agencyId);
+        console.warn("[whatsapp-templates] templates unavailable for account id", {
+          agencyId: input.agencyId,
+          apiVersion: config.apiVersion,
+          tokenSource,
+          wabaId,
+          phoneNumberId: config.phoneNumberId,
+          tokenFingerprint: tokenId,
+          preservedTemplates,
+        });
+        try {
+          await writeAuditLog({
+            agencyId: input.agencyId,
+            actorRole: "admin",
+            actorName: input.actorName,
+            action: "whatsapp.templates_unavailable",
+            entityType: "whatsapp_templates",
+            entityId: input.agencyId,
+            summary: `${input.actorName} attempted a template sync, but Meta did not expose message_templates on account ${wabaId}.`,
+            metadata: {
+              wabaId,
+              phoneNumberId: config.phoneNumberId,
+              tokenSource,
+              tokenFingerprint: tokenId,
+              preservedTemplates,
+            },
+          });
+        } catch (error) {
+          // The warning is the point; an audit-write failure must not turn it
+          // into the hard 500 this path exists to avoid.
+          console.error("[whatsapp-templates] unavailable-sync audit failed", {
+            agencyId: input.agencyId,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return {
+          ok: true,
+          nonBlocking: true,
+          status: "templates_unavailable_for_account_id",
+          synced: 0,
+          syncedCount: 0,
+          error: "",
+          warning:
+            "Meta did not expose message_templates on the stored account ID; verify template names manually in WhatsApp Manager.",
+          httpStatus: described.httpStatus,
+          graphCode: described.errorCode,
+          fbtraceId: described.fbtraceId,
+          tokenSource,
+          tokenWarning,
+          wabaId,
+          phoneNumberId: config.phoneNumberId,
+          preservedTemplates,
+        };
+      }
+
       // Read-only: a failed sync never touches the connection status, lastError
       // or the connected-channel banner.
       return {

@@ -738,6 +738,41 @@ test("sync: WABA comes from the same source as the token, never a stale legacy r
   assert.equal(/\bdb\b|whatsappConnections/.test(failureBlock), false, "no DB access before a successful fetch");
 });
 
+test("sync: a #100 nonexisting message_templates field is non-blocking and preserves manual names", () => {
+  const templates = read("src/lib/whatsapp-templates.ts");
+  assert.match(templates, /templates_unavailable_for_account_id/);
+  assert.match(templates, /syncedCount: 0/);
+  assert.match(
+    templates,
+    /Meta did not expose message_templates on the stored account ID; verify template names manually in WhatsApp Manager\./
+  );
+  assert.match(templates, /nonexisting field/);
+  assert.match(templates, /message_templates/);
+  assert.match(templates, /scout_login_otp/);
+  assert.match(templates, /viewing_booking_alert/);
+  // The exact Meta payload is logged server-side; only the fingerprint is token-derived.
+  assert.match(templates, /graphPayload: payload/);
+  assert.match(templates, /preserveManualTemplates\(input\.agencyId\)/);
+
+  // The fallback branch must never reference the raw access token.
+  const syncBody = templates.slice(
+    templates.indexOf("export async function syncTemplates"),
+    templates.indexOf("/** True when this agency has at least one approved template")
+  );
+  const fallbackBranch = syncBody.slice(syncBody.indexOf("isMessageTemplatesFieldMissing(payload)"));
+  assert.equal(/accessToken\b/.test(fallbackBranch), false, "fallback must not reference the raw token");
+
+  // The route returns HTTP 200 for the non-blocking outcome, 400 for a real error.
+  const route = read("src/app/api/whatsapp/settings/route.ts");
+  assert.match(route, /result\.ok \|\| result\.nonBlocking \? 200 : 400/);
+
+  // The settings card shows a warning, not the rose error banner.
+  const settings = read("src/components/WhatsAppSettingsSection.tsx");
+  assert.match(settings, /templates_unavailable_for_account_id/);
+  assert.match(settings, /data\.warning/);
+  assert.match(settings, /setWarning/);
+});
+
 test("save paths store the normalised token and version", () => {
   const connection = read("src/lib/whatsapp-connection.ts");
   assert.match(connection, /normalizeAccessToken\(input\.accessToken\)/);

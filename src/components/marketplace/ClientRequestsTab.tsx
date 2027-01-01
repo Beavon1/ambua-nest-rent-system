@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Lock, MessageCircle, Phone, Send, ShieldCheck, Unlock } from "lucide-react";
 import {
   api,
+  apiErrorDetail,
   card,
   errorText,
   field,
@@ -57,6 +58,28 @@ interface ListResponse {
   requests: ClientRequestItem[];
 }
 
+const BOARD_ENDPOINT = "/api/house-requests";
+
+/** Strip phone-like digit runs from a server reason before logging it. */
+function redactLogReason(reason: string): string {
+  return reason.replace(/\+?\d[\d\s()-]{7,}\d/g, "[redacted]").slice(0, 160);
+}
+
+/**
+ * Metadata-only diagnostic for a non-200 board response. Never logs request
+ * bodies, query parameters, phone numbers or any other client PII.
+ */
+function logBoardFailure(error: unknown, action: string): void {
+  const { status, code, message } = apiErrorDetail(error);
+  console.warn("[ClientRequestsBoard] non-200", {
+    action,
+    endpoint: BOARD_ENDPOINT,
+    status,
+    code,
+    reason: redactLogReason(message),
+  });
+}
+
 // Module-level fetch helper: pure (no setState), so the effect can call it
 // directly and only setState inside the async callbacks — never synchronously
 // in the effect body (react-hooks/set-state-in-effect).
@@ -69,8 +92,9 @@ async function fetchOpenRequests(
   // area params so the API returns the whole open board.
   areaFilters.filter((area) => area && !isAllAreasActive([area])).forEach((area) => params.append("area", area));
   if (unitTypeFilter) params.set("unitType", unitTypeFilter);
-  const res = await api<ListResponse>(`/api/house-requests?${params.toString()}`);
-  return res.requests ?? [];
+  const res = await api<ListResponse>(`${BOARD_ENDPOINT}?${params.toString()}`);
+  // A 200 with 0 open requests is a valid empty board, never an error.
+  return Array.isArray(res.requests) ? res.requests : [];
 }
 
 export function ClientRequestsTab() {
@@ -87,7 +111,11 @@ export function ClientRequestsTab() {
   const [retryNonce, setRetryNonce] = useState(0);
   const filterKey = JSON.stringify([areaFilters, unitTypeFilter, retryNonce]);
   const loading = loadedKey !== filterKey;
+  // `error` is strictly for board load failures (drives the red Retry banner).
   const [error, setError] = useState("");
+  // Action failures (unlock/claim/pitch) get their own inline message so they
+  // never masquerade as "Could not load client requests.".
+  const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
   const [busyId, setBusyId] = useState("");
   const [respondingId, setRespondingId] = useState("");
@@ -103,6 +131,7 @@ export function ClientRequestsTab() {
       setRequests(reqs);
       setError("");
     } catch (err) {
+      logBoardFailure(err, "reload");
       setError(errorText(err));
     } finally {
       setLoadedKey(key);
@@ -125,6 +154,7 @@ export function ClientRequestsTab() {
       })
       .catch((err) => {
         if (!active) return;
+        logBoardFailure(err, "load");
         setError(errorText(err));
         setLoadedKey(key);
       });
@@ -140,6 +170,7 @@ export function ClientRequestsTab() {
     if (!code?.trim()) return;
     setBusyId(req.id);
     setNotice("");
+    setActionError("");
     try {
       const res = await api<{ unlocked: boolean; requesterPhone?: string }>(
         `/api/house-requests/${req.id}/unlock`,
@@ -153,7 +184,8 @@ export function ClientRequestsTab() {
         await reload();
       }
     } catch (err) {
-      setError(errorText(err));
+      logBoardFailure(err, "unlock");
+      setActionError(errorText(err));
     } finally {
       setBusyId("");
     }
@@ -162,6 +194,7 @@ export function ClientRequestsTab() {
   const handleClaim24h = async (req: ClientRequestItem) => {
     setBusyId(req.id);
     setNotice("");
+    setActionError("");
     try {
       const res = await api<{ unlocked: boolean; expiresAt?: string }>(
         `/api/house-requests/${req.id}/unlock`,
@@ -175,7 +208,8 @@ export function ClientRequestsTab() {
         await reload();
       }
     } catch (err) {
-      setError(errorText(err));
+      logBoardFailure(err, "claim");
+      setActionError(errorText(err));
     } finally {
       setBusyId("");
     }
@@ -183,10 +217,11 @@ export function ClientRequestsTab() {
 
   const handleSendPitch = async (requestId: string) => {
     if (!pitchNote.trim()) {
-      setError("Please enter a short pitch note.");
+      setActionError("Please enter a short pitch note.");
       return;
     }
     setBusyId(requestId);
+    setActionError("");
     try {
       const res = await api<{ clientCheck?: { level: string; message: string } }>(
         `/api/house-requests/${requestId}/pitches`,
@@ -209,7 +244,8 @@ export function ClientRequestsTab() {
       setPitchNote("");
       setPitchListingCode("");
     } catch (err) {
-      setError(errorText(err));
+      logBoardFailure(err, "pitch");
+      setActionError(errorText(err));
     } finally {
       setBusyId("");
     }
@@ -289,6 +325,15 @@ export function ClientRequestsTab() {
           >
             Retry
           </button>
+        </div>
+      ) : null}
+
+      {actionError ? (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          {actionError}
         </div>
       ) : null}
 

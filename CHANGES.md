@@ -1,3 +1,33 @@
+# Ambua Nest Realty — Update Summary (2027-01-01, Scout Client Requests board fix)
+
+## "Could not load client requests. The request failed. Try again." on the Scout Portal
+
+Verified field scouts (e.g. Calvin Kyaye, `@eldoret_home_link`) saw a generic
+board error because `GET /api/house-requests` scoped their read with
+`sql\`${houseRequests.area} = ANY(${scoutAreas})\``. Drizzle renders a raw JS
+array inside a `sql` template as a parenthesised expression list
+(`ANY(($1, $2))`), which PostgreSQL rejects with SQLSTATE 42883
+("op ANY/ALL (array) requires array on right side"). The unhandled exception
+became a non-JSON 500, so `api()` fell back to "The request failed. Try again."
+Platform admins bypass that scoping branch, which is why only scouts were hit.
+
+### Modified files
+| File | Description |
+|------|-------------|
+| `src/lib/marketplace/house-request-board.ts` | New pure helpers: `scoutOperatingAreas`, `scoutAreaCondition` (`inArray` + scalar-vs-`text[]` predicates, never `ANY(($…))`), `canViewClientRequests`, and metadata-only `boardFailureReason` (SQLSTATE / error name only). |
+| `src/app/api/house-requests/route.ts` | Uses the valid scoping predicate; resolves the agent strictly within `actor.agencyId` via `resolveMarketplaceActor` (one lookup instead of two); wraps the read in `withHouseAlertDatabaseReady` and a structured JSON 500 handler; logs HTTP status, code and metadata-only reason for every non-200; returns a clean `{ requests: [] }` / `{ count: 0 }` for 0 open requests. |
+| `src/components/marketplace/ClientRequestsTab.tsx` | Logs status/code/redacted failure reason (metadata only) on non-200 board responses; separates action errors from board-load errors so they never show "Could not load client requests."; keeps `[]` on a 200 as the empty state. |
+| `src/components/scout/ScoutPortal.tsx` | Metadata-only status/reason log on a non-200 open-request count response. |
+| `scripts/test-client-requests-board.ts`, `package.json` | Regression tests for valid PostgreSQL scoping, verified-scout/agencyId authorization, metadata-only failure reasons and empty-state rendering; wired into `test:scout`. |
+
+### Verification
+* `npm run typecheck`, `npm run lint` (0 errors), `npm run test:assistant-tools`, `npm run test:whatsapp-verify`, `DATABASE_URL=… npm run build` — passed.
+* `npm run test:scout`, `npm run test:house-alerts`, `npm run test:houses-update` — new and related tests passed (one pre-existing `test-scout-portal.ts` trading-name guard failure from PR #108 remains unrelated).
+
+### Guardrails kept
+* Phone number ID `1021243117745395`, Graph API `v21.0`, account ID `2869246040244073`, `NODE_OPTIONS="--max-old-space-size=384"` and DB bootstrap are unchanged.
+* No cross-agency widening: profile lookup stays bound to `actor.agencyId`; suspended/pending/flagged scouts still get 403; no phone numbers or PII are logged.
+
 # Ambua Nest Realty — Update Summary (2027-01-01, PR #106 WhatsApp follow-ups)
 
 ## Tenant-safe retries, receipts, Scout OTP and send telemetry

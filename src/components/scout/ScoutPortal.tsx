@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { BadgeCheck, Clock3, Copy, Edit3, LogOut, MessageCircle, Plus, Share2, ShieldAlert, Trash2 } from "lucide-react";
-import { api, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
+import { api, apiErrorDetail, card, errorText, field, Field, Pill, primaryButton, quietButton } from "@/components/ui-kit";
 import { ELDORET_AREAS, HOUSE_REQUEST_AREA_OPTIONS, UNIT_TYPE_LABELS, UNIT_TYPES } from "@/lib/marketplace/constants";
 import {
   LISTING_LANDMARK_HELPER,
@@ -106,7 +106,14 @@ export function ScoutPortal({ initialAgent }: { initialAgent: ScoutAgent }) {
         const data = await api<{ count?: number; requests?: unknown[] }>("/api/house-requests?status=open&countOnly=1");
         const count = typeof data.count === "number" ? data.count : data.requests?.length;
         if (active && typeof count === "number") setOpenRequestCount(count);
-      } catch { /* Keep the last known count; the board surfaces its own retryable error. */ }
+      } catch (err) {
+        // Metadata-only diagnostic for a non-200 count response.
+        const { status, code, message } = apiErrorDetail(err);
+        if (status) {
+          console.warn("[ScoutPortal] non-200", { endpoint: "/api/house-requests", status, code, reason: message.slice(0, 160), countOnly: true });
+        }
+        /* Keep the last known count; the board surfaces its own retryable error. */
+      }
     };
     void refreshCount();
     const timer = window.setInterval(() => { void refreshCount(); }, 60_000);

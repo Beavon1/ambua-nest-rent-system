@@ -1,6 +1,12 @@
 /**
- * Thin Meta Cloud API sender for the auto-matcher. Uses the platform's
- * `WHATSAPP_PHONE_NUMBER_ID` + access token; never throws.
+ * Thin Meta Cloud API sender for the **platform-owned marketplace auto-matcher**.
+ *
+ * This endpoint intentionally uses the deployment's `WHATSAPP_PHONE_NUMBER_ID`
+ * + access token so the existing house-match auto-reply keeps its documented
+ * platform-number behaviour. It is NOT a general tenant sender: Scout OTPs,
+ * receipts and other agency messages must use `sendWhatsAppText` /
+ * `sendWhatsAppTemplate` with an explicit `agencyId`, which resolve that
+ * agency's own encrypted credentials. Never throw from this matcher adapter.
  */
 import { describeGraphFailure, getWhatsAppCloudConfig } from "@/lib/whatsapp-send";
 import type { MatcherSender } from "./matcher";

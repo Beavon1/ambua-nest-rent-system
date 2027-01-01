@@ -12,6 +12,7 @@ import { staffCan } from "@/lib/staff";
 import {
   cancelQueued,
   listQueue,
+  processWhatsAppQueue,
   queueSummary,
   reapStuckSending,
   requeueFailed,
@@ -113,14 +114,28 @@ export async function POST(request: NextRequest) {
     const ids = await withDatabaseReady(() =>
       requeueFailed(actor.agencyId, actor.actorName)
     );
+    // Re-queueing is not delivery. Run the bounded worker before returning so
+    // the settings button reflects sent/failed/queued rows immediately.
+    // Process eligible queued rows too: a previous attempt can return to
+    // `queued` for a manual resend when credentials are temporarily absent.
+    // Restricting this to only the newly re-queued ids would strand that row.
+    const retry = await withDatabaseReady(() =>
+      processWhatsAppQueue(actor.agencyId)
+    ).catch(() => null);
     const items = await listQueue({ agencyId: actor.agencyId });
+    const processed = retry?.processed ?? 0;
     return Response.json({
       ok: true,
       message: ids.length
-        ? `${ids.length} failed message(s) re-queued.`
-        : "There are no failed messages to retry.",
+        ? retry
+          ? `${ids.length} failed message(s) re-queued; ${retry.sent} sent, ${retry.failed} failed, ${retry.queued} still queued.`
+          : `${ids.length} failed message(s) re-queued; the retry worker could not start.`
+        : processed > 0
+          ? `${processed} queued message(s) processed; ${retry?.sent ?? 0} sent, ${retry?.failed ?? 0} failed.`
+          : "There are no retryable failed messages to retry.",
       requeued: ids.length,
       reaped,
+      retry,
       items,
       summary: await queueSummary(actor.agencyId),
     });

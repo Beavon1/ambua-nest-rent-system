@@ -22,7 +22,8 @@ import { writeAuditLog } from "./audit";
 import { chargeLabel, rentCredit, waterCredit } from "./payment-allocation";
 import { netWater } from "./water-balance";
 import { recordWhatsAppMessage } from "./whatsapp-log";
-import { describeGraphFailure, getWhatsAppCloudConfig } from "./whatsapp-send";
+import { resolveWhatsAppConfig } from "./whatsapp-connection";
+import { describeGraphFailure } from "./whatsapp-send";
 
 export interface WhatsAppReceiptFormatInput {
   agencyName: string;
@@ -152,8 +153,8 @@ export interface DispatchWhatsAppReceiptResult {
 
 /**
  * Triggers automated WhatsApp receipt delivery for a payment:
- * - If WHATSAPP_CLOUD_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID are configured,
- *   sends directly via Meta WhatsApp Business Cloud API.
+ * - If the payment's agency has a resolved WhatsApp connection, sends directly
+ *   via Meta WhatsApp Business Cloud API with that agency's own credentials.
  * - Otherwise marks status as "manual_ready" with formatted receipt & wa.me link.
  * - If mode === "manual_sent", marks status as "sent" after user launches wa.me.
  * - Always persists delivery status on payments, logs message, and records audit trail.
@@ -188,13 +189,17 @@ export async function dispatchWhatsAppReceipt(options: {
     .where(eq(plots.id, payment.plotId))
     .limit(1);
 
-  const [agency] = plot
+  // The payment and plot both carry their workspace. Never use the first
+  // agency in the table as a credential/branding fallback: an external
+  // agency's receipt must resolve only its own WhatsApp connection.
+  const agencyId = plot?.agencyId || payment.agencyId || tenant?.agencyId || "";
+  const [agency] = agencyId
     ? await db
         .select()
         .from(agencies)
-        .where(eq(agencies.id, plot.agencyId))
+        .where(eq(agencies.id, agencyId))
         .limit(1)
-    : await db.select().from(agencies).limit(1);
+    : [];
 
   const periodPayments = await db
     .select()
@@ -258,12 +263,11 @@ export async function dispatchWhatsAppReceipt(options: {
   const waLink = buildWhatsAppLink(tenantPhone, receiptText);
 
   /**
-   * Same credential reader as every other Graph call: the token is normalised
-   * (a `Bearer ` prefix, quotes or whitespace pasted into the environment can
-   * otherwise reach Meta verbatim) and the version is validated before it is
-   * interpolated into the URL.
+   * Resolve credentials for THIS payment's agency. The resolver decrypts the
+   * agency channel/legacy token (or permits deployment credentials only for the
+   * platform owner's own workspace); raw deployment tokens are never read here.
    */
-  const cloud = getWhatsAppCloudConfig();
+  const cloud = await resolveWhatsAppConfig(agencyId);
   const accessToken = cloud.accessToken;
   const phoneNumberId = cloud.phoneNumberId;
   const apiVersion = cloud.apiVersion;
@@ -344,7 +348,8 @@ export async function dispatchWhatsAppReceipt(options: {
   } else {
     status = "manual_ready";
     errorMsg =
-      "WhatsApp Cloud API env vars not configured — one-click wa.me receipt ready.";
+      cloud.reason ||
+      "This agency has not connected WhatsApp — one-click wa.me receipt ready.";
   }
 
   // Delivery log entry (queued/sent/delivered/read is advanced by the webhook).

@@ -29,8 +29,7 @@ import { hashPassword, verifyPassword } from "@/lib/agency-auth";
 import { normalizeKenyanPhone } from "@/lib/phone";
 import { validateOutboundUrl } from "@/lib/platform-billing-security";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { cloudApiSender } from "./whatsapp-reply";
-import { sendWhatsAppTemplate } from "@/lib/whatsapp-send";
+import { sendWhatsAppTemplate, sendWhatsAppText } from "@/lib/whatsapp-send";
 
 export const SCOUT_VERIFICATION_TTL_MS = 15 * 60 * 1000;
 export const SCOUT_VERIFICATION_CODE_LENGTH = 6;
@@ -248,6 +247,16 @@ async function sendScoutWhatsApp(
   message: string,
   code: string
 ): Promise<ProviderResult> {
+  // Resolve the scout's workspace once. Both the template and free-text paths
+  // must use this agency's own WABA; the marketplace's platform sender is not
+  // an OTP fallback and must never be used for a verification secret.
+  const [agent] = await db
+    .select({ agencyId: marketplaceAgents.agencyId })
+    .from(marketplaceAgents)
+    .where(eq(marketplaceAgents.id, row.agentId))
+    .limit(1);
+  if (!agent) return { ok: false, providerId: "", error: "Scout workspace not found" };
+
   const templateName =
     process.env.WHATSAPP_TEMPLATE_SCOUT_VERIFICATION?.trim() ||
     process.env.SCOUT_WHATSAPP_TEMPLATE?.trim() ||
@@ -257,12 +266,6 @@ async function sendScoutWhatsApp(
     // an approved Utility template is the reliable first choice. The preview
     // stored by the shared delivery log is redacted; the code is only a Meta
     // template parameter and is never written to our message body log.
-    const [agent] = await db
-      .select({ agencyId: marketplaceAgents.agencyId })
-      .from(marketplaceAgents)
-      .where(eq(marketplaceAgents.id, row.agentId))
-      .limit(1);
-    if (!agent) return { ok: false, providerId: "", error: "Scout workspace not found" };
     // Meta Authentication template payload: the code is the body `{{1}}`
     // parameter and the copy-code button parameter. Set
     // WHATSAPP_SCOUT_OTP_COPY_CODE_BUTTON=false only if the approved template
@@ -282,6 +285,10 @@ async function sendScoutWhatsApp(
       bodyPreview: "[Scout verification code — redacted]",
       relatedType: "notice",
       relatedId: row.id,
+      // A one-time code is never queued for a later retry; request a fresh code.
+      skipQueue: true,
+      // OTP is a live send on a sandbox channel, even when it uses a template.
+      kind: "otp",
     });
     return {
       ok: result.status === "sent",
@@ -289,8 +296,26 @@ async function sendScoutWhatsApp(
       error: result.status === "sent" ? "" : result.error || `WhatsApp ${result.status}`,
     };
   }
-  const result = await cloudApiSender.sendText(row.whatsappPhone || row.phone, message);
-  return { ok: result.ok, providerId: result.waMessageId ?? "", error: result.error ?? "" };
+
+  // No approved template: use the same tenant-scoped sender as every other
+  // OTP. A redacted preview keeps the one-time code/reset link out of queue
+  // and delivery-log previews; the real body is sent only to Meta.
+  const result = await sendWhatsAppText({
+    agencyId: agent.agencyId,
+    to: row.whatsappPhone || row.phone,
+    body: message,
+    bodyPreview: "[Scout verification — redacted]",
+    relatedType: "notice",
+    relatedId: row.id,
+    // Do not persist a one-time code as a retryable queue payload.
+    skipQueue: true,
+    kind: "otp",
+  });
+  return {
+    ok: result.status === "sent",
+    providerId: result.waMessageId ?? "",
+    error: result.status === "sent" ? "" : result.error || `WhatsApp ${result.status}`,
+  };
 }
 
 async function claimSms(row: RegistrationVerificationRow, now: Date): Promise<boolean> {

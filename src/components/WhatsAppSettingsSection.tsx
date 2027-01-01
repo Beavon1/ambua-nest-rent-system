@@ -403,24 +403,37 @@ export function WhatsAppSettingsSection({
         const data = (await response.json().catch(() => ({}))) as {
           error?: string;
           message?: string;
+          requeued?: number;
+          retry?: { processed: number; sent: number; failed: number; queued: number } | null;
           items?: QueueItem[];
           summary?: QueueSummary;
         };
         if (!response.ok) {
           setError(data.error || "The queue could not be updated.");
-          return;
+          return null;
         }
         if (data.items) setQueue(data.items);
         if (data.summary) setSummary(data.summary);
         if (data.message) setNotice(data.message);
+        return data;
       } catch {
         setError("The queue could not be updated.");
+        return null;
       } finally {
         setSaving("");
       }
     },
     []
   );
+
+  const retryFailed = useCallback(async () => {
+    const data = await queueAction({ action: "requeue_failed" }, "requeue");
+    if (data?.requeued || (data?.retry?.processed ?? 0) > 0) {
+      // The route has already run the bounded retry worker. Refresh once so
+      // the table also reflects any immediate delivery webhook update.
+      await load();
+    }
+  }, [load, queueAction]);
 
   const copyCallback = async () => {
     if (!connection?.callbackUrl) return;
@@ -482,7 +495,11 @@ export function WhatsAppSettingsSection({
         </div>
       ) : null}
       {notice ? (
-        <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11.5px] font-semibold text-emerald-800">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11.5px] font-semibold text-emerald-800"
+        >
           <BadgeCheck size={14} className="mt-0.5 shrink-0" />
           <span className="flex-1">{notice}</span>
           <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss">
@@ -1003,8 +1020,8 @@ export function WhatsAppSettingsSection({
           {canManage ? (
             <button
               type="button"
-              onClick={() => void queueAction({ action: "requeue_failed" }, "requeue")}
-              disabled={saving === "requeue"}
+              onClick={() => void retryFailed()}
+              disabled={saving === "requeue" || loading}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[10.5px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
             >
               {saving === "requeue" ? (

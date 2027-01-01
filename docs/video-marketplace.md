@@ -145,7 +145,7 @@ Browser origins are limited to `https://www.ambuanestrealty.co.ke` and `https://
 1. In Meta → WhatsApp → Configuration set the callback URL to `https://portal.ambuanestrealty.co.ke/api/webhooks/whatsapp` and the verify token to `WHATSAPP_VERIFY_TOKEN` (aliases and normalisation: [whatsapp-verify.md](whatsapp-verify.md)). Subscribe to `messages`.
 2. `WHATSAPP_APP_SECRET` **must** be set — the route answers `503` without it and `401` on a bad `X-Hub-Signature-256`.
 3. Every `messages[].id` is inserted into `whatsapp_inbound_log` with `ON CONFLICT DO NOTHING`; a retry/replay is ACKed with `200` and never answered twice.
-4. The reply is sent after the `200` is flushed (`after()`), via `WHATSAPP_PHONE_NUMBER_ID` + `WHATSAPP_CLOUD_ACCESS_TOKEN`.
+4. The reply is sent after the `200` is flushed (`after()`), via `WHATSAPP_PHONE_NUMBER_ID` + `WHATSAPP_CLOUD_ACCESS_TOKEN`. This adapter is deliberately platform-owned and is only for house-match replies; Scout OTPs and other agency messages use the agency-scoped WhatsApp sender instead, so a verification secret never falls back to this platform number.
 
 Understood phrases: `bedsitter`, `1br / one bedroom / 1 bed`, `2br / two bedroom`, `3br / three bedroom`, `shop / duka / stall`; estates Pioneer, Langas, Kapsoya, Racecourse, West Indies, Annex, Elgon View, Kisumu Road, Kimumu, Kahoya, Action, Town/CBD (+ aliases like `cbd`, `westy`, `kisumu rd`); budgets `10k`, `15,000`, `ksh 12000`, `under 20000`, `20000/=`; listing codes `ANR-ELD-007` → availability answer.
 

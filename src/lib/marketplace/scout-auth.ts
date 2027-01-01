@@ -290,11 +290,24 @@ async function sendScoutWhatsApp(
       // OTP is a live send on a sandbox channel, even when it uses a template.
       kind: "otp",
     });
-    return {
-      ok: result.status === "sent",
-      providerId: result.waMessageId ?? "",
-      error: result.status === "sent" ? "" : result.error || `WhatsApp ${result.status}`,
-    };
+    if (result.status === "sent") {
+      return { ok: true, providerId: result.waMessageId ?? "", error: "" };
+    }
+    /**
+     * FALLBACK on Meta error 100 (Invalid parameter): the template itself was
+     * rejected — a stale/un-approved template name or a missing copy-code
+     * button — which is a payload problem, not a delivery-window problem. Try
+     * the free-text path once: when the scout is inside the 24-hour window
+     * (they just messaged us) the code goes through; when the window is closed
+     * the text attempt fails with 131047 and is recorded, exactly as before.
+     */
+    if (result.errorCode !== 100) {
+      return {
+        ok: false,
+        providerId: result.waMessageId ?? "",
+        error: result.error || `WhatsApp ${result.status}`,
+      };
+    }
   }
 
   // No approved template: use the same tenant-scoped sender as every other

@@ -14,6 +14,19 @@ export function isLiveUnitStatus(status: string | null | undefined): boolean {
   return (LIVE_UNIT_STATUSES as readonly string[]).includes(status ?? "");
 }
 
+/**
+ * A unit is OCCUPIED when a resident is still in it. That is an `active`
+ * tenancy or a tenancy on `notice` (the tenant is moving out but has not
+ * left yet). This is the single definition shared by the dashboard KPI card
+ * (`ledgerKpis`), the workspace KPIs, the portal summaries and the
+ * portfolio/Executive-Brief reports, so every "occupied" figure agrees.
+ *
+ * A `vacant` unit is not occupied; a former tenant row is not occupied.
+ */
+export function isOccupiedTenantStatus(status: string | null | undefined): boolean {
+  return status === "active" || status === "notice";
+}
+
 export function unitKey(raw: string | null | undefined): string {
   return (raw ?? "")
     .toUpperCase()

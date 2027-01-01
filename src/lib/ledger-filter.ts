@@ -1,6 +1,6 @@
 /** Ledger rows, filter pills and headline figures. Pure and client-safe. */
 import type { TenantLedgerItem } from "./types";
-import { isLiveUnitStatus, unitKey } from "./unit-key";
+import { isLiveUnitStatus, isOccupiedTenantStatus, unitKey } from "./unit-key";
 
 export type LedgerFilter =
   | "all"
@@ -23,7 +23,7 @@ export const LEDGER_FILTERS: Array<{ id: LedgerFilter; label: string }> = [
   { id: "link_unsent", label: "Link Not Sent" },
 ];
 
-const occupied = (row: TenantLedgerItem) => row.status === "active" || row.status === "notice";
+const occupied = (row: TenantLedgerItem) => isOccupiedTenantStatus(row.status);
 
 export function matchesFilter(row: TenantLedgerItem, filter: LedgerFilter): boolean {
   switch (filter) {

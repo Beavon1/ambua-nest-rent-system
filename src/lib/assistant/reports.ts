@@ -2,6 +2,7 @@ import { db } from "@/db";
 import { maintenanceRequests, plotExpenses, portalAccessLinks } from "@/db/schema";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { formatKES, formatPeriodLabel } from "@/lib/format";
+import { isOccupiedTenantStatus } from "@/lib/unit-key";
 import type { TenantLedgerItem, WorkspacePayload } from "@/lib/types";
 
 /**
@@ -248,11 +249,11 @@ export async function buildLandlordReport(input: {
   const myTenants = payload.tenants.filter((t) => plotIds.has(t.plotId));
 
   const totalUnits = myPlots.reduce((sum, p) => sum + (p.totalUnits || 0), 0);
-  const occupiedUnits = myTenants.filter((t) => t.status === "active").length;
+  const occupiedUnits = myTenants.filter((t) => isOccupiedTenantStatus(t.status)).length;
 
   const perPlot: PlotBreakdown[] = myPlots.map((plot) => {
     const tenants = myTenants.filter((t) => t.plotId === plot.id);
-    const occupied = tenants.filter((t) => t.status === "active").length;
+    const occupied = tenants.filter((t) => isOccupiedTenantStatus(t.status)).length;
     const billed = tenants.reduce((s, t) => s + t.expectedForPeriod, 0);
     const collected = tenants.reduce((s, t) => s + t.paidForPeriod, 0);
     const balance = tenants.reduce((s, t) => s + Math.max(0, t.balanceForPeriod), 0);
@@ -394,11 +395,13 @@ export async function buildAgentPortfolioReport(
   payload: WorkspacePayload
 ): Promise<AgentPortfolioReport> {
   const plotIds = payload.plots.map((p) => p.id);
-  const activeTenants = payload.tenants.filter((t) => t.status === "active");
+  const occupiedTenants = payload.tenants.filter((t) =>
+    isOccupiedTenantStatus(t.status)
+  );
 
   const perPlot: PlotBreakdown[] = payload.plots.map((plot) => {
     const tenants = payload.tenants.filter((t) => t.plotId === plot.id);
-    const occupied = tenants.filter((t) => t.status === "active").length;
+    const occupied = tenants.filter((t) => isOccupiedTenantStatus(t.status)).length;
     const billed = tenants.reduce((s, t) => s + t.expectedForPeriod, 0);
     const collected = tenants.reduce((s, t) => s + t.paidForPeriod, 0);
     const balance = tenants.reduce((s, t) => s + Math.max(0, t.balanceForPeriod), 0);
@@ -464,9 +467,9 @@ export async function buildAgentPortfolioReport(
     plotCount: payload.plots.length,
     plotNames: payload.plots.map((p) => p.name),
     totalUnits,
-    occupiedUnits: activeTenants.length,
-    vacantUnits: Math.max(0, totalUnits - activeTenants.length),
-    occupancyPct: pct(activeTenants.length, totalUnits),
+    occupiedUnits: occupiedTenants.length,
+    vacantUnits: Math.max(0, totalUnits - occupiedTenants.length),
+    occupancyPct: pct(occupiedTenants.length, totalUnits),
     rentBilled,
     rentCollected,
     collectionRate: pct(rentCollected, rentBilled),

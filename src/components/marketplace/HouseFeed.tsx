@@ -30,6 +30,7 @@ import { fetchRatingSummary, type RatingSummary } from "@/lib/marketplace/rating
 import { HOUSE_ALERT_TOKEN_PATTERN, type HouseAlertChannel } from "@/lib/marketplace/house-alerts";
 import { HouseAlertManager, HouseAlertOptIn } from "@/components/marketplace/HouseAlertControls";
 import { ViewingBookingSheet } from "@/components/marketplace/ViewingBookingSheet";
+import { setFeedAssistantContext } from "@/lib/assistant/public-context";
 
 interface FeedResponse {
   items: PublicListing[];
@@ -250,6 +251,88 @@ export function HouseFeed({ apiBase = "", initialFilters = {} }: HouseFeedProps)
     targets.forEach((target) => observer.observe(target));
     return () => observer.disconnect();
   }, [items, apiBase]);
+
+  // Publish the listing card currently on screen (and its bottom action-bar
+  // height) for the floating Ambua Nest Desk widget. The launcher/drawer uses
+  // the height to stay above WhatsApp / Book Viewing / Share / Rate · Details,
+  // and the chat session receives the exact code, area, rent and viewing fee.
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+    let activeCode = "";
+    let resizeObserver: ResizeObserver | null = null;
+
+    const measureActions = (article: HTMLElement) => {
+      resizeObserver?.disconnect();
+      const actions = article.querySelector<HTMLElement>("[data-listing-actions]");
+      if (!actions) {
+        setFeedAssistantContext({ actionsHeight: 0 });
+        return;
+      }
+      const report = () => setFeedAssistantContext({ actionsHeight: actions.getBoundingClientRect().height });
+      report();
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(report);
+        resizeObserver.observe(actions);
+      }
+    };
+
+    const setActive = (code: string) => {
+      if (code === activeCode) return;
+      activeCode = code;
+      const listing = items.find((i) => i.listingCode === code);
+      const article = code ? root.querySelector<HTMLElement>(`article[data-code="${CSS.escape(code)}"]`) : null;
+      setFeedAssistantContext({
+        context: listing
+          ? {
+              listingCode: listing.listingCode,
+              title: listing.title,
+              area: listing.eldoretArea,
+              rentKes: listing.monthlyRentKes,
+              depositKes: listing.depositKes ?? null,
+              viewingFeeKes: listing.viewingFeeKes ?? null,
+              availabilityStatus: listing.availabilityStatus,
+            }
+          : null,
+      });
+      measureActions(article ?? root);
+    };
+
+    const articles = Array.from(root.querySelectorAll<HTMLElement>("article[data-code]"));
+    if (!articles.length) {
+      setFeedAssistantContext({ context: null, actionsHeight: 0 });
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let best: { code: string; ratio: number } | null = null;
+        for (const entry of entries) {
+          const code = (entry.target as HTMLElement).dataset.code ?? "";
+          if (entry.isIntersecting && (!best || entry.intersectionRatio > best.ratio)) {
+            best = { code, ratio: entry.intersectionRatio };
+          }
+        }
+        if (best && best.ratio >= 0.55) setActive(best.code);
+      },
+      { root, threshold: [0.55, 0.75, 1] }
+    );
+    articles.forEach((article) => observer.observe(article));
+
+    // Initial card (including a deep-linked card before any scrolling).
+    const visible = articles.find((article) => {
+      const rect = article.getBoundingClientRect();
+      const rootRect = root.getBoundingClientRect();
+      return rect.top < rootRect.bottom && rect.bottom > rootRect.top;
+    });
+    setActive(visible?.dataset.code ?? articles[0]?.dataset.code ?? "");
+
+    return () => {
+      observer.disconnect();
+      resizeObserver?.disconnect();
+      setFeedAssistantContext({ context: null, actionsHeight: 0 });
+    };
+  }, [items]);
 
   // Fetch rating summaries for visible listings.
   const listingCodesKey = items.map(i => i.listingCode).join(",");
@@ -669,7 +752,7 @@ function ListingCard({ listing, onInquire, onBookViewing, onReviews, onRate, rat
             type="button"
             onClick={togglePlay}
             aria-label={playing ? "Pause walkthrough video" : "Play walkthrough video"}
-            className={`absolute left-1/2 top-1/2 z-10 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/25 backdrop-blur transition hover:bg-black/70 ${playing ? "opacity-60 hover:opacity-100" : "opacity-100"}`}
+            className={`anr-feed-play-toggle absolute left-1/2 top-1/2 z-10 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/25 backdrop-blur transition hover:bg-black/70 ${playing ? "opacity-60 hover:opacity-100" : "opacity-100"}`}
           >
             {playing ? <Pause className="h-7 w-7 fill-current" /> : <Play className="h-7 w-7 translate-x-0.5 fill-current" />}
           </button>
@@ -694,7 +777,7 @@ function ListingCard({ listing, onInquire, onBookViewing, onReviews, onRate, rat
 
       {/* Below the media: one compact metadata strip, the deduplicated
           title / scout / area / rent lines, then a single action row. */}
-      <div className="relative z-10 bg-black px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
+      <div data-listing-actions className="relative z-10 bg-black px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
         {deepLinked && !available ? (
           <div className="mb-2.5 rounded-xl bg-amber-400/95 px-3 py-2 text-xs font-semibold text-black" role="status">
             <p>

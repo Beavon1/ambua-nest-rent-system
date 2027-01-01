@@ -4,7 +4,12 @@ import { cookies } from "next/headers";
 import { OTP_COOKIE_NAME } from "@/lib/assistant/otp";
 import { resolveAssistantBrandingForRequest } from "@/lib/assistant/branding-server";
 import { resolveIdentityBySession } from "@/lib/assistant/identity";
-import { whatsAppHref } from "@/lib/assistant/branding";
+import {
+  PUBLIC_FEED_QUICK_REPLIES,
+  WELCOME_PUBLIC_FEED,
+  platformBranding,
+  whatsAppHref,
+} from "@/lib/assistant/branding";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +34,7 @@ export async function GET(request: NextRequest) {
   try {
     const url = new URL(request.url);
     const portalToken = (url.searchParams.get("portalToken") ?? "").slice(0, 240);
+    const publicFeed = url.searchParams.get("surface") === "public_feed";
 
     const cookieStore = await cookies();
     const otpSessionToken = cookieStore.get(OTP_COOKIE_NAME)?.value ?? "";
@@ -37,12 +43,17 @@ export async function GET(request: NextRequest) {
      * No `withDatabaseReady` wrapper on purpose: the resolver owns database
      * readiness, and a portal token must fail closed (500 → widget hidden)
      * rather than degrade to the platform's brand on another agency's page.
+     *
+     * The public `/houses` feed is always Ambua Nest Realty's house-hunter
+     * desk, regardless of any portal/OTP/dashboard cookie in the browser.
      */
-    const branding = await resolveAssistantBrandingForRequest({
-      request,
-      portalToken,
-      otpSessionToken,
-    });
+    const branding = publicFeed
+      ? platformBranding()
+      : await resolveAssistantBrandingForRequest({
+          request,
+          portalToken,
+          otpSessionToken,
+        });
 
     /**
      * A signed-in `/dashboard` agency admin (shared access code or staff
@@ -51,11 +62,13 @@ export async function GET(request: NextRequest) {
      * session just means "not signed in" — never an error for the widget.
      */
     let dashboardAdmin = false;
-    try {
-      const identity = await resolveIdentityBySession(request);
-      dashboardAdmin = Boolean(identity?.verified && identity.role === "admin");
-    } catch (sessionError) {
-      console.error("[GET /api/assistant/branding] session lookup failed", sessionError);
+    if (!publicFeed) {
+      try {
+        const identity = await resolveIdentityBySession(request);
+        dashboardAdmin = Boolean(identity?.verified && identity.role === "admin");
+      } catch (sessionError) {
+        console.error("[GET /api/assistant/branding] session lookup failed", sessionError);
+      }
     }
 
     return NextResponse.json(
@@ -64,11 +77,12 @@ export async function GET(request: NextRequest) {
         isPlatform: branding.isPlatform,
         headerTitle: branding.headerTitle,
         initials: branding.initials,
-        welcome: branding.welcome,
-        quickReplies: branding.quickReplies,
+        welcome: publicFeed ? WELCOME_PUBLIC_FEED : branding.welcome,
+        quickReplies: publicFeed ? [...PUBLIC_FEED_QUICK_REPLIES] : branding.quickReplies,
         deskPhone: branding.primaryPhone,
         whatsAppUrl: whatsAppHref(branding.primaryPhone),
         dashboardAdmin,
+        publicFeed,
       },
       { headers: { "Cache-Control": "no-store" } }
     );

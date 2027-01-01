@@ -30,6 +30,11 @@ import {
   renderLandlordReport,
   renderTenantReport,
 } from "./reports";
+import {
+  PUBLIC_TOOL_DECLARATIONS,
+  executePublicTool,
+} from "./public-tools";
+import type { PublicListingContext } from "./public-context";
 
 /**
  * Gemini function-calling tools for the Ambua Nest desk.
@@ -265,6 +270,18 @@ export function safeProviderMessage(raw: string): string {
     .slice(0, 300);
 }
 
+export interface ToolRuntimeOptions {
+  /**
+   * `public_feed` is the `/houses` house-hunter surface: ONLY the public
+   * listing tools are declared and executed, even when the browser happens to
+   * carry a portal/OTP/dashboard credential. Financial tools stay on verified
+   * portal sessions.
+   */
+  surface?: "portal" | "public_feed";
+  /** Optional sanitized snapshot of the card currently on screen. */
+  listingContext?: PublicListingContext | null;
+}
+
 /**
  * Runtime for one conversation turn. The scoped payload is loaded once and
  * reused, so several tool calls in a single turn stay consistent.
@@ -272,8 +289,10 @@ export function safeProviderMessage(raw: string): string {
 export function createToolRuntime(
   identity: AssistantIdentity,
   period: string,
-  branding: AssistantBranding
+  branding: AssistantBranding,
+  options: ToolRuntimeOptions = {}
 ) {
+  const publicFeed = options.surface === "public_feed";
   let cached: WorkspacePayload | null = null;
   /**
    * Cached sandbox answer for this turn. A sandbox-only channel may read
@@ -359,6 +378,15 @@ export function createToolRuntime(
       rawArgs && typeof rawArgs === "object"
         ? (rawArgs as Record<string, unknown>)
         : {};
+
+    // Public listings feed: only the four house-hunter tools can ever run.
+    // This gate runs even if the model hallucinates a financial tool name.
+    if (publicFeed) {
+      return await executePublicTool(name, args, {
+        branding,
+        listingContext: options.listingContext ?? null,
+      });
+    }
 
     if (!allowedTools(identity).has(name as ToolName)) {
       // Denied calls are reported as data, not thrown: the model must be able
@@ -891,5 +919,10 @@ export function createToolRuntime(
     }
   }
 
-  return { execute, declarations: buildToolDeclarations(identity) };
+  return {
+    execute,
+    declarations: publicFeed
+      ? [...PUBLIC_TOOL_DECLARATIONS]
+      : buildToolDeclarations(identity),
+  };
 }

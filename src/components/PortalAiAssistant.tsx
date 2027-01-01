@@ -3,11 +3,20 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
+import { MessageCircle } from "lucide-react";
 import {
   DEFAULT_QUICK_REPLIES,
   PLATFORM_AGENCY_NAME,
+  PUBLIC_FEED_QUICK_REPLIES,
   WELCOME_PUBLIC,
+  WELCOME_PUBLIC_FEED,
 } from "@/lib/assistant/branding";
+import {
+  getActiveListingContext,
+  isPublicFeedPath,
+  subscribeFeedAssistantContext,
+  type PublicListingContext,
+} from "@/lib/assistant/public-context";
 
 type ChatMessage = {
   role: "user" | "assistant";
@@ -30,6 +39,7 @@ type DeskBranding = {
   whatsAppUrl: string;
   /** Server-verified signed-in `/dashboard` agency admin. */
   dashboardAdmin?: boolean;
+  publicFeed?: boolean;
 };
 
 /**
@@ -49,6 +59,14 @@ const PUBLIC_BRANDING: DeskBranding = {
   welcome: WELCOME_PUBLIC,
   quickReplies: [...DEFAULT_QUICK_REPLIES],
   whatsAppUrl: "https://wa.me/254722712935",
+};
+
+/** House-hunter branding for the `/houses` feed (no invoice/report copy). */
+const PUBLIC_FEED_BRANDING: DeskBranding = {
+  ...PUBLIC_BRANDING,
+  welcome: WELCOME_PUBLIC_FEED,
+  quickReplies: [...PUBLIC_FEED_QUICK_REPLIES],
+  publicFeed: true,
 };
 
 /** Routes owned by a specific workspace, whose brand must be confirmed first. */
@@ -166,18 +184,26 @@ function renderMessageWithLinks(text: string) {
 
 type VerifyStep = "idle" | "phone" | "code" | "sending" | "verifying";
 
-export function PortalAiAssistant() {
+export function PortalAiAssistant({ publicFeed = false }: { publicFeed?: boolean }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  /** Snapshot of the listing card currently in view on the public feed. */
+  const activeListing = useSyncExternalStore<PublicListingContext | null>(
+    subscribeFeedAssistantContext,
+    getActiveListingContext,
+    () => null
+  );
 
   /**
    * Branding of the workspace this page belongs to, plus the pathname it was
    * resolved for. `brandingPath === pathname` is the "confirmed" signal.
    */
-  const [branding, setBranding] = useState<DeskBranding>(PUBLIC_BRANDING);
+  const [branding, setBranding] = useState<DeskBranding>(
+    publicFeed ? PUBLIC_FEED_BRANDING : PUBLIC_BRANDING
+  );
   const [brandingPath, setBrandingPath] = useState("");
   /** While true, the first bubble may still be replaced by the server welcome. */
   const welcomeReplaceable = useRef(true);
@@ -185,7 +211,7 @@ export function PortalAiAssistant() {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: "assistant",
-      content: WELCOME_PUBLIC,
+      content: publicFeed ? WELCOME_PUBLIC_FEED : WELCOME_PUBLIC,
       time: nowTime(),
     },
   ]);
@@ -220,8 +246,12 @@ export function PortalAiAssistant() {
    */
   useEffect(() => {
     const controller = new AbortController();
-    const token = portalTokenFromPath(pathname);
-    const query = token ? `?portalToken=${encodeURIComponent(token)}` : "";
+    const token = publicFeed ? "" : portalTokenFromPath(pathname);
+    const query = publicFeed
+      ? "?surface=public_feed"
+      : token
+        ? `?portalToken=${encodeURIComponent(token)}`
+        : "";
 
     fetch(`/api/assistant/branding${query}`, {
       signal: controller.signal,
@@ -230,17 +260,19 @@ export function PortalAiAssistant() {
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error("branding"))))
       .then((data: Partial<DeskBranding>) => {
         if (controller.signal.aborted) return;
+        const fallback = publicFeed ? PUBLIC_FEED_BRANDING : PUBLIC_BRANDING;
         const next: DeskBranding = {
-          agencyName: data.agencyName?.trim() || PUBLIC_BRANDING.agencyName,
-          isPlatform: data.isPlatform ?? PUBLIC_BRANDING.isPlatform,
-          headerTitle: data.headerTitle?.trim() || PUBLIC_BRANDING.headerTitle,
-          initials: data.initials?.trim() || PUBLIC_BRANDING.initials,
-          welcome: data.welcome?.trim() || PUBLIC_BRANDING.welcome,
+          agencyName: data.agencyName?.trim() || fallback.agencyName,
+          isPlatform: data.isPlatform ?? fallback.isPlatform,
+          headerTitle: data.headerTitle?.trim() || fallback.headerTitle,
+          initials: data.initials?.trim() || fallback.initials,
+          welcome: data.welcome?.trim() || fallback.welcome,
           quickReplies:
             Array.isArray(data.quickReplies) && data.quickReplies.length > 0
               ? data.quickReplies.filter((q): q is string => typeof q === "string")
-              : PUBLIC_BRANDING.quickReplies,
+              : fallback.quickReplies,
           whatsAppUrl: data.whatsAppUrl?.trim() || "",
+          publicFeed,
         };
         setDashboardAdmin(Boolean(data.dashboardAdmin));
         setBranding(next);
@@ -259,7 +291,18 @@ export function PortalAiAssistant() {
       });
 
     return () => controller.abort();
-  }, [pathname]);
+  }, [pathname, publicFeed]);
+
+  // While the public-feed chat drawer is open, hide the feed's centre video
+  // play/pause control so the two overlays never fight for the same space.
+  useEffect(() => {
+    if (!publicFeed) return;
+    if (open) document.documentElement.dataset.anrDeskOpen = "true";
+    else delete document.documentElement.dataset.anrDeskOpen;
+    return () => {
+      delete document.documentElement.dataset.anrDeskOpen;
+    };
+  }, [publicFeed, open]);
 
   // Never render the floating widget on printable / signing surfaces:
   // `/print/*` (A4 + 80mm thermal receipts, E-sign, tick sheet) and
@@ -280,8 +323,14 @@ export function PortalAiAssistant() {
     return null;
   }
 
-  const portalToken = portalTokenFromPath(pathname);
-  const isVerified = Boolean(otp.token) || dashboardAdmin;
+  // The public feed mounts its own house-hunter instance in
+  // `src/app/houses/layout.tsx`; the root-layout instance stays off there.
+  if (publicFeed ? !isPublicFeedPath(pathname) : isPublicFeedPath(pathname)) {
+    return null;
+  }
+
+  const portalToken = publicFeed ? "" : portalTokenFromPath(pathname);
+  const isVerified = !publicFeed && (Boolean(otp.token) || dashboardAdmin);
 
   /**
    * On a workspace-owned route (`/portal/*`, `/dashboard`) we refuse to render
@@ -290,7 +339,6 @@ export function PortalAiAssistant() {
    */
   const workspaceRoute = TENANT_SCOPED_PATH_RE.test(pathname ?? "");
   const brandingReady = !workspaceRoute || brandingPath === pathname;
-  const quickReplies = branding.quickReplies;
   // "Ambua Nest Desk" → "Ambua Nest"; another agency keeps its full name.
   const launcherName = branding.headerTitle.replace(/\s+Desk$/i, "");
 
@@ -328,8 +376,9 @@ export function PortalAiAssistant() {
         body: JSON.stringify({
           messages: nextMessages.map(({ role, content }) => ({ role, content })),
           pathname,
-          portalToken,
-          otpSession: otp.token,
+          ...(publicFeed
+            ? { surface: "public_feed", listingContext: getActiveListingContext() }
+            : { portalToken, otpSession: otp.token }),
         }),
       });
       const data = await res.json();
@@ -355,7 +404,8 @@ export function PortalAiAssistant() {
       ]);
 
       // The desk asked for something financial that needs a proved number.
-      if (data.verificationRequired && data.otpAvailable) {
+      // Never on the public listings feed.
+      if (!publicFeed && data.verificationRequired && data.otpAvailable) {
         setVerifyNotice(
           "To pull your invoice, receipt or plot report, confirm your number first."
         );
@@ -475,10 +525,50 @@ export function PortalAiAssistant() {
           ? "Agency"
           : "";
 
+  /**
+   * Public feed overlays stay in the video area: above the listing card's
+   * bottom action bar (measured live by HouseFeed) and below the top header
+   * and category chips. The compact circular launcher on the right edge also
+   * stays clear of the centred video play/pause control.
+   */
+  const feedOffsetStyle = publicFeed
+    ? {
+        bottom:
+          "clamp(4.5rem, calc(var(--anr-feed-actions-height, 0px) + 0.75rem + env(safe-area-inset-bottom)), calc(100dvh - 9rem))",
+      }
+    : undefined;
+
+  const quickReplies =
+    publicFeed && activeListing
+      ? [
+          `Is ${activeListing.listingCode} still available?`,
+          ...branding.quickReplies.filter(
+            (q) => !q.toLowerCase().includes("invoice") && !q.toLowerCase().includes("plot")
+          ),
+        ]
+      : branding.quickReplies;
+
   return (
-    <div className="fixed bottom-5 right-5 z-[9999] font-sans">
+    <div
+      className={publicFeed ? "fixed right-2 z-[9999] font-sans" : "fixed bottom-5 right-5 z-[9999] font-sans"}
+      style={feedOffsetStyle}
+    >
       {open ? (
-        <div className="flex h-[520px] w-[350px] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-[#EFEAE2] shadow-2xl sm:w-[380px]">
+        <div
+          className={
+            publicFeed
+              ? "flex w-[min(calc(100vw-1rem),380px)] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-[#EFEAE2] shadow-2xl"
+              : "flex h-[520px] w-[350px] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-[#EFEAE2] shadow-2xl sm:w-[380px]"
+          }
+          style={
+            publicFeed
+              ? {
+                  maxHeight:
+                    "min(calc(100dvh - var(--anr-feed-actions-height, 0px) - 8.5rem), 28rem)",
+                }
+              : undefined
+          }
+        >
           {/* WhatsApp-style top bar */}
           <div className="flex items-center justify-between bg-[#075E54] px-3.5 py-2.5 text-white">
             <div className="flex items-center gap-2.5">
@@ -501,7 +591,7 @@ export function PortalAiAssistant() {
             </div>
 
             <div className="flex items-center gap-1.5">
-              {!isVerified && otpAvailable && verifyStep === "idle" && (
+              {!publicFeed && !isVerified && otpAvailable && verifyStep === "idle" && (
                 <button
                   type="button"
                   onClick={() => {
@@ -535,6 +625,25 @@ export function PortalAiAssistant() {
               </button>
             </div>
           </div>
+
+          {/* Active listing context from the card currently on screen */}
+          {publicFeed && activeListing ? (
+            <div className="flex items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[10px] text-[#075E54]">
+              <p className="min-w-0 truncate font-semibold">
+                <span className="font-mono">{activeListing.listingCode}</span>
+                {activeListing.area ? ` · ${activeListing.area}` : ""}
+                {activeListing.rentKes !== null
+                  ? ` · KES ${activeListing.rentKes.toLocaleString("en-KE")}/mo`
+                  : ""}
+                {activeListing.viewingFeeKes !== null
+                  ? ` · Viewing fee KES ${activeListing.viewingFeeKes.toLocaleString("en-KE")}`
+                  : ""}
+              </p>
+              <span className="shrink-0 rounded-full bg-[#075E54] px-2 py-0.5 font-bold text-white">
+                Viewing
+              </span>
+            </div>
+          ) : null}
 
           {/* Chat messages feed */}
           <div className="flex-1 space-y-2.5 overflow-y-auto px-3 py-3 text-[13px] leading-snug">
@@ -579,7 +688,7 @@ export function PortalAiAssistant() {
           </div>
 
           {/* ---- Inline phone / OTP verification card ---- */}
-          {(isVerified || verifyStep !== "idle") && (
+          {!publicFeed && (isVerified || verifyStep !== "idle") && (
             <div className="border-t border-emerald-200 bg-white px-3 py-2.5">
               {isVerified ? (
                 <div className="flex items-center justify-between gap-2">
@@ -753,10 +862,25 @@ export function PortalAiAssistant() {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="flex items-center gap-2.5 rounded-full bg-[#25D366] px-4 py-3 text-xs font-bold text-slate-950 shadow-lg transition hover:scale-105 hover:bg-[#20BD5A]"
+          aria-label={`Chat with ${branding.headerTitle}`}
+          className={
+            publicFeed
+              ? "flex items-center gap-1.5 rounded-full bg-[#25D366] px-3 py-2.5 text-[11px] font-extrabold text-[#075E54] shadow-lg ring-2 ring-[#075E54]/40 transition hover:scale-105 hover:bg-[#20BD5A]"
+              : "flex items-center gap-2.5 rounded-full bg-[#25D366] px-4 py-3 text-xs font-bold text-slate-950 shadow-lg transition hover:scale-105 hover:bg-[#20BD5A]"
+          }
         >
-          <span className="h-2.5 w-2.5 rounded-full bg-[#075E54]" />
-          <span>Chat with {launcherName}</span>
+          {publicFeed ? (
+            <>
+              <MessageCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span className="sm:hidden">Desk</span>
+              <span className="hidden sm:inline">{branding.headerTitle}</span>
+            </>
+          ) : (
+            <>
+              <span className="h-2.5 w-2.5 rounded-full bg-[#075E54]" />
+              <span>Chat with {launcherName}</span>
+            </>
+          )}
         </button>
       )}
     </div>

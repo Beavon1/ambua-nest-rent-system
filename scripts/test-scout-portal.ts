@@ -520,6 +520,8 @@ test("trading-name guard: no legacy 'Eldoret House Finder' defaults outside migr
     "drizzle/0033_split_rails_founder_profile.sql",
     "src/db/split-rails-ddl.ts",
     "src/lib/founder-profile.ts",
+    // A test that asserts the legacy trading name is ABSENT from default copy.
+    "scripts/test-whatsapp-multitenant.ts",
   ]);
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {

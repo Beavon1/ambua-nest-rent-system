@@ -322,6 +322,316 @@ export function buildTextMessagePayload(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Interactive messages (Zuri menus): reply buttons + list rows
+// ---------------------------------------------------------------------------
+
+export interface WhatsAppInteractiveButton {
+  /** Stable reply id (≤256 chars), echoed back on the inbound webhook. */
+  id: string;
+  /** ≤20 chars (Meta limit). */
+  title: string;
+}
+
+export interface WhatsAppInteractiveListRow {
+  id: string;
+  /** ≤20 chars (Meta limit). */
+  title: string;
+  /** ≤72 chars (Meta limit). */
+  description?: string;
+}
+
+export interface WhatsAppInteractiveListSection {
+  title: string;
+  rows: WhatsAppInteractiveListRow[];
+}
+
+function cleanButtonTitle(title: string): string {
+  return (title ?? "").replace(/\s+/g, " ").trim().slice(0, 20);
+}
+
+/**
+ * Graph API v21+ interactive reply-buttons payload (max 3 buttons). Pure and
+ * exported so the menu shape can be unit-tested without a network call.
+ */
+export function buildInteractiveButtonsPayload(input: {
+  msisdn: string;
+  bodyText: string;
+  buttons: WhatsAppInteractiveButton[];
+  footerText?: string;
+}): Record<string, unknown> {
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: input.msisdn,
+    type: "interactive",
+    interactive: {
+      type: "button",
+      body: { text: sanitizeWhatsAppTextBody(input.bodyText, 1024) },
+      ...(input.footerText?.trim()
+        ? { footer: { text: input.footerText.trim().slice(0, 60) } }
+        : {}),
+      action: {
+        buttons: input.buttons.slice(0, 3).map((button) => ({
+          type: "reply",
+          reply: {
+            id: (button.id ?? "").trim().slice(0, 256),
+            title: cleanButtonTitle(button.title) || "OK",
+          },
+        })),
+      },
+    },
+  };
+}
+
+/**
+ * Graph API v21+ interactive list payload (max 10 rows across sections).
+ * Used for the four-option Platform Owner menu, where reply buttons (max 3)
+ * are not enough. Pure and exported for tests.
+ */
+export function buildInteractiveListPayload(input: {
+  msisdn: string;
+  bodyText: string;
+  buttonText: string;
+  sections: WhatsAppInteractiveListSection[];
+  footerText?: string;
+}): Record<string, unknown> {
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: input.msisdn,
+    type: "interactive",
+    interactive: {
+      type: "list",
+      body: { text: sanitizeWhatsAppTextBody(input.bodyText, 1024) },
+      ...(input.footerText?.trim()
+        ? { footer: { text: input.footerText.trim().slice(0, 60) } }
+        : {}),
+      action: {
+        button: (input.buttonText ?? "Options").trim().slice(0, 20) || "Options",
+        sections: input.sections.map((section) => ({
+          title: (section.title ?? "").trim().slice(0, 24),
+          rows: section.rows.slice(0, 10).map((row) => ({
+            id: (row.id ?? "").trim().slice(0, 256),
+            title: cleanButtonTitle(row.title) || "Option",
+            ...(row.description?.trim()
+              ? { description: row.description.trim().slice(0, 72) }
+              : {}),
+          })),
+        })),
+      },
+    },
+  };
+}
+
+export interface SendWhatsAppInteractiveInput {
+  agencyId: string;
+  to: string;
+  /** Fallback/preview body (also the numbered menu shown in the log). */
+  body: string;
+  /** Pre-built Graph payload from `buildInteractive*Payload`. */
+  payload: Record<string, unknown>;
+  relatedType?: WhatsAppRelatedType;
+  relatedId?: string;
+  allowOptOutReply?: boolean;
+  kind?: WhatsAppSendKind;
+}
+
+/**
+ * Sends one interactive message on the agency's own channel, mirroring
+ * `sendWhatsAppText`: queue + delivery log first, sandbox/opt-out gates,
+ * agency-scoped credentials, Graph failures described (never a raw token).
+ * Never throws.
+ */
+export async function sendWhatsAppInteractive(
+  input: SendWhatsAppInteractiveInput
+): Promise<SendWhatsAppTextResult> {
+  const msisdn = toWhatsAppMsisdn(input.to);
+  const config = await resolveWhatsAppConfig(input.agencyId);
+  const body = sanitizeWhatsAppTextBody(input.body);
+  const preview = body;
+  const queueId = (
+    await enqueueOutbound({
+      agencyId: input.agencyId,
+      kind: queueKindFromRelated(input.relatedType),
+      recipientPhone: msisdn || input.to,
+      bodyPreview: preview,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      credentialSource: config.source,
+    })
+  ).id;
+  await markOutboundSending(input.agencyId, queueId);
+
+  const fail = async (
+    status: "failed" | "queued" | "suppressed",
+    error: string,
+    provider: "cloud" | "manual"
+  ): Promise<SendWhatsAppTextResult> => {
+    const logged = await recordWhatsAppMessage({
+      agencyId: input.agencyId,
+      direction: "outbound",
+      waMessageId: `wa-${status === "queued" ? "manual" : "interactive-failed"}-${crypto.randomUUID().slice(0, 12)}`,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      recipientPhone: msisdn || input.to,
+      bodyPreview: preview,
+      status: status === "suppressed" ? "failed" : status,
+      error,
+      provider,
+    });
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: status === "suppressed" ? "failed" : status,
+      error,
+      credentialSource: config.source,
+    });
+    return {
+      status: status === "suppressed" ? "failed" : status,
+      waMessageId: "",
+      logId: logged.id,
+      error,
+      errorCode: 0,
+      provider,
+      waLinkTo: msisdn,
+      body,
+    };
+  };
+
+  if (!msisdn) {
+    return fail("failed", "Recipient phone is not a valid Kenyan number.", "manual");
+  }
+  if (!body) {
+    return fail("failed", "The message body is empty.", "manual");
+  }
+  if (
+    sandboxBlocksLiveSend({
+      isSandboxOnly: config.sandboxOnly,
+      kind: input.kind ?? "chat",
+    })
+  ) {
+    return fail("failed", `${SANDBOX_SEND_BLOCKED}: ${SANDBOX_SEND_BLOCKED_REASON}`, "manual");
+  }
+  const optOut = input.allowOptOutReply
+    ? { optedOut: false, reason: "" }
+    : await readOptOutState(input.agencyId, msisdn);
+  if (optOut.optedOut) {
+    return fail(
+      "failed",
+      "This recipient opted out of automated WhatsApp messages from this agency.",
+      "manual"
+    );
+  }
+  if (!config.configured) {
+    return fail(
+      "queued",
+      config.reason ||
+        "This agency has not connected its own WhatsApp Business number — send with the wa.me link.",
+      "manual"
+    );
+  }
+
+  const pending = await recordWhatsAppMessage({
+    agencyId: input.agencyId,
+    direction: "outbound",
+    waMessageId: `wa-pending-${crypto.randomUUID().slice(0, 12)}`,
+    relatedType: input.relatedType,
+    relatedId: input.relatedId,
+    recipientPhone: msisdn,
+    bodyPreview: preview,
+    status: "queued",
+    provider: "cloud",
+  });
+  try {
+    const response = await fetch(
+      `https://graph.facebook.com/${config.apiVersion}/${config.phoneNumberId}/messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${config.accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(input.payload),
+      }
+    );
+    const json = (await response.json().catch(() => ({}))) as GraphResponse;
+    if (!response.ok || json.error) {
+      const failure = describeGraphFailure({
+        context: "WhatsApp interactive",
+        httpStatus: response.status,
+        json,
+        to: msisdn,
+      });
+      await markMessageFailed(pending.id, failure.error);
+      await settleOutbound({
+        id: queueId,
+        agencyId: input.agencyId,
+        status: "failed",
+        error: failure.error,
+        credentialSource: config.source,
+      });
+      return {
+        status: "failed",
+        waMessageId: "",
+        logId: pending.id,
+        error: failure.error,
+        errorCode: failure.errorCode,
+        httpStatus: failure.httpStatus,
+        fbtraceId: failure.fbtraceId,
+        provider: "cloud",
+        waLinkTo: msisdn,
+        body,
+      };
+    }
+    const waMessageId = json.messages?.[0]?.id || "";
+    if (waMessageId) {
+      await adoptWaMessageId(pending.id, waMessageId);
+    } else {
+      await markMessageStatus(pending.id, "sent");
+    }
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "sent",
+      waMessageId,
+      credentialSource: config.source,
+    });
+    logWhatsAppSendSuccess("text", config);
+    return {
+      status: "sent",
+      waMessageId,
+      logId: pending.id,
+      error: "",
+      errorCode: 0,
+      provider: "cloud",
+      waLinkTo: msisdn,
+      body,
+    };
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Network error calling the WhatsApp API.";
+    await markMessageFailed(pending.id, message);
+    await settleOutbound({
+      id: queueId,
+      agencyId: input.agencyId,
+      status: "failed",
+      error: message,
+      credentialSource: config.source,
+    });
+    return {
+      status: "failed",
+      waMessageId: "",
+      logId: pending.id,
+      error: message,
+      errorCode: 0,
+      provider: "cloud",
+      waLinkTo: msisdn,
+      body,
+    };
+  }
+}
+
 function msisdnOrError(to: string): string {
   return toWhatsAppMsisdn(to);
 }

@@ -201,6 +201,67 @@ export function decryptChannelToken(
   return decryptChannelTokenResult(stored, options)?.token ?? "";
 }
 
+/**
+ * Why a stored ciphertext could not be used. Log-safe: every value is a
+ * category, never key material or the token.
+ *
+ *  - `legacy_envelope`  → the row holds a 4-part `v1.iv.tag.ct` value, i.e. it
+ *    was written by the legacy `whatsapp-crypto` module (wrong key, wrong
+ *    column). Re-saving the token through the channel UI fixes it.
+ *  - `auth_failed`     → it IS our 5-part envelope but the current
+ *    `WHATSAPP_TOKEN_ENC_KEY` cannot open it (key rotated without bumping
+ *    `WHATSAPP_TOKEN_ENC_KEY_VERSION`, or the row came from another deploy).
+ *  - `key_unavailable` → no usable token key is configured at all.
+ */
+export type StoredTokenIssue =
+  | ""
+  | "empty"
+  | "key_unavailable"
+  | "legacy_envelope"
+  | "malformed_envelope"
+  | "bad_key_version"
+  | "auth_failed"
+  | "empty_plaintext";
+
+export interface StoredTokenDiagnosis {
+  issue: StoredTokenIssue;
+  keyVersion: number;
+  readable: boolean;
+}
+
+/**
+ * Classifies a stored channel ciphertext. Pure and side-effect free, so the
+ * resolver can log exactly why a channel with a token was skipped instead of
+ * silently borrowing the legacy connection's credentials.
+ */
+export function diagnoseChannelToken(
+  stored: string | null | undefined,
+  options: { env?: Env } = {}
+): StoredTokenDiagnosis {
+  const value = (stored ?? "").trim();
+  if (!value) return { issue: "empty", keyVersion: 0, readable: false };
+  if (!tokenEncryptionAvailable(options.env)) {
+    return { issue: "key_unavailable", keyVersion: tokenKeyVersion(options.env), readable: false };
+  }
+  const parts = value.split(".");
+  // 4-part envelope = the legacy module's format, not ours.
+  if (parts.length === 4 && parts[0] === TOKEN_ENVELOPE_PREFIX) {
+    return { issue: "legacy_envelope", keyVersion: 0, readable: false };
+  }
+  if (parts.length !== 5 || parts[0] !== TOKEN_ENVELOPE_PREFIX) {
+    return { issue: "malformed_envelope", keyVersion: 0, readable: false };
+  }
+  const keyVersion = Number.parseInt(parts[1] ?? "", 10);
+  if (!Number.isFinite(keyVersion) || keyVersion <= 0) {
+    return { issue: "bad_key_version", keyVersion: 0, readable: false };
+  }
+  const result = decryptChannelTokenResult(value, options);
+  if (!result || !result.token) {
+    return { issue: result ? "empty_plaintext" : "auth_failed", keyVersion, readable: false };
+  }
+  return { issue: "", keyVersion: result.keyVersion, readable: true };
+}
+
 /** `EAAB…9f2c` style preview that is safe to render in the admin UI. */
 export function maskChannelToken(plain: string | null | undefined): string {
   const value = (plain ?? "").trim();

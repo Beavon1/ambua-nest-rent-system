@@ -48,10 +48,14 @@ const connectionSchema = z.object({
   wabaId: z.string().trim().max(120).optional().default(""),
   displayPhoneNumber: z.string().trim().max(40).optional().default(""),
   apiVersion: z.string().trim().max(20).optional().default(""),
-  /** Presence flag from the form: `undefined` keeps, `""` clears. */
-  accessToken: z.string().max(2000).optional(),
-  appSecret: z.string().max(500).optional(),
-  verifyToken: z.string().max(200).optional(),
+  /**
+   * Presence flag from the form: `undefined` keeps the stored value, `""` or
+   * `null` clears it. The form is write-only and omits the field when the
+   * operator has not typed a new secret, so a routine save never wipes one.
+   */
+  accessToken: z.string().max(2000).nullable().optional(),
+  appSecret: z.string().max(500).nullable().optional(),
+  verifyToken: z.string().max(200).nullable().optional(),
   status: z
     .enum(["not_configured", "pending", "connected", "error", "disabled"])
     .optional(),
@@ -257,9 +261,9 @@ export async function POST(request: NextRequest) {
         displayPhoneNumber: "",
         apiVersion: "",
         status: "disabled",
-        accessToken: "",
-        appSecret: "",
-        verifyToken: "",
+        accessToken: null,
+        appSecret: null,
+        verifyToken: null,
         lastError: "",
         actorUserId: actor.userId ?? "",
         actorName: actor.actorName,
@@ -295,7 +299,7 @@ export async function POST(request: NextRequest) {
     const data = parsed.data;
     const existing = await describeConnection(actor.agencyId);
     const hasToken =
-      data.accessToken !== undefined
+      data.accessToken != null
         ? Boolean(data.accessToken.trim())
         : existing.hasAccessToken;
     const phoneNumberId = data.phoneNumberId || existing.phoneNumberId;

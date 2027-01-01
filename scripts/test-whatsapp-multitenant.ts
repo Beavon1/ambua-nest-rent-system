@@ -25,6 +25,7 @@ import {
   FORBIDDEN_TOKEN_KEY_ENVS,
   decryptChannelToken,
   decryptChannelTokenResult,
+  diagnoseChannelToken,
   encryptChannelToken,
   tokenKeyStatus,
 } from "../src/lib/whatsapp-token-crypto";
@@ -680,6 +681,7 @@ test("the admin channel API is agency-scoped and write-guarded", () => {
 
 import {
   accessTokenFingerprint,
+  auditAccessToken,
   normalizeAccessToken,
   normalizeGraphApiVersion,
 } from "../src/lib/whatsapp-access-token";
@@ -741,4 +743,104 @@ test("save paths store the normalised token and version", () => {
   assert.match(connection, /normalizeAccessToken\(input\.accessToken\)/);
   const channels = read("src/lib/whatsapp-channels.ts");
   assert.match(channels, /encryptChannelToken\(token\)/);
+  // Rotation goes through the same normaliser as attach.
+  assert.match(channels, /normalizeAccessToken\(input\.accessToken\)/);
+});
+
+// ---------------------------------------------------------------------------
+// 9. Token-source audit — no double encryption, no silent legacy fallback
+// ---------------------------------------------------------------------------
+
+const AUDIT_ENV = {
+  WHATSAPP_TOKEN_ENC_KEY: "a".repeat(48),
+  WHATSAPP_TOKEN_ENC_KEY_VERSION: "2",
+};
+
+test("token audit names double encryption, JWTs, truncation and junk without leaking the value", () => {
+  const token = "EAA" + "b".repeat(80);
+  assert.equal(auditAccessToken(token, "sync").shape, "meta");
+  assert.equal(auditAccessToken(token, "sync").warning, "");
+
+  // Double-encrypted: the decrypted plaintext is itself one of our envelopes.
+  const once = encryptChannelToken(token, { env: AUDIT_ENV });
+  const twice = encryptChannelToken(once, { env: AUDIT_ENV });
+  const decrypted = decryptChannelToken(twice, { env: AUDIT_ENV });
+  assert.equal(decrypted, once);
+  const audit = auditAccessToken(decrypted, "sync");
+  assert.equal(audit.shape, "channel_envelope");
+  assert.match(audit.warning, /double-encrypted/);
+  assert.equal(audit.fingerprint.includes(once), false, "audit never returns the value");
+
+  // The legacy module's 4-part envelope is a different, diagnosable shape.
+  const legacy = `v1.${"c".repeat(24)}.${"d".repeat(24)}.${"e".repeat(24)}`;
+  assert.equal(auditAccessToken(legacy, "sync").shape, "legacy_envelope");
+
+  // JWT / truncated / junk / empty.
+  const jwt = `${"a".repeat(20)}.${"b".repeat(20)}.${"c".repeat(20)}`;
+  assert.equal(auditAccessToken(jwt, "sync").shape, "jwt");
+  assert.equal(auditAccessToken("EAAshort", "sync").shape, "short");
+  assert.equal(auditAccessToken(`EAA${"x".repeat(40)}!!!`, "sync").shape, "unparseable");
+  assert.equal(auditAccessToken("", "sync").shape, "empty");
+});
+
+test("channel token diagnosis separates a legacy envelope from a key mismatch", () => {
+  const stored = encryptChannelToken(`EAA${"f".repeat(60)}`, { env: AUDIT_ENV });
+  assert.equal(diagnoseChannelToken(stored, { env: AUDIT_ENV }).readable, true);
+  assert.equal(diagnoseChannelToken(stored, { env: AUDIT_ENV }).issue, "");
+
+  // Right envelope, wrong key material → auth_failed (not "malformed").
+  const wrongKey = diagnoseChannelToken(stored, {
+    env: { ...AUDIT_ENV, WHATSAPP_TOKEN_ENC_KEY: "b".repeat(48) },
+  });
+  assert.equal(wrongKey.readable, false);
+  assert.equal(wrongKey.issue, "auth_failed");
+
+  // 4-part envelope → the row was written by the legacy module.
+  const legacy = `v1.${"c".repeat(24)}.${"d".repeat(24)}.${"e".repeat(24)}`;
+  assert.equal(diagnoseChannelToken(legacy, { env: AUDIT_ENV }).issue, "legacy_envelope");
+
+  assert.equal(diagnoseChannelToken(stored, { env: {} }).issue, "key_unavailable");
+  assert.equal(diagnoseChannelToken("", { env: AUDIT_ENV }).issue, "empty");
+});
+
+test("sync logs the token source, WABA id and fingerprint; the resolver names channel vs legacy", () => {
+  const templates = read("src/lib/whatsapp-templates.ts");
+  assert.match(templates, /tokenSource/);
+  assert.match(templates, /tokenFingerprint: tokenId/);
+  assert.match(templates, /wabaId,/);
+  assert.match(templates, /auditAccessToken/);
+  assert.match(templates, /tokenSource,\n\s*tokenWarning,/);
+
+  const connection = read("src/lib/whatsapp-connection.ts");
+  assert.match(connection, /tokenSource: "channel"/);
+  assert.match(connection, /tokenSource: "legacy"/);
+  assert.match(connection, /tokenSource: "platform"/);
+  // An unreadable channel token is reported, never silently skipped.
+  assert.match(connection, /unreadable/);
+});
+
+test("every Graph send path normalises the token before it reaches Meta", () => {
+  const receipt = read("src/lib/whatsapp-receipt.ts");
+  assert.match(receipt, /getWhatsAppCloudConfig\(\)/);
+  assert.equal(
+    /process\.env\.WHATSAPP_CLOUD_ACCESS_TOKEN\?\.trim\(\)/.test(receipt),
+    false,
+    "the receipt path must use the shared normaliser"
+  );
+
+  const alerts = read("src/lib/marketplace/house-alert-delivery.ts");
+  assert.match(alerts, /normalizeAccessToken/);
+  assert.match(alerts, /normalizeGraphApiVersion/);
+
+  const reply = read("src/lib/marketplace/whatsapp-reply.ts");
+  assert.match(reply, /getWhatsAppCloudConfig/);
+});
+
+test("the write-only credential forms omit an empty secret instead of clearing it", () => {
+  const settings = read("src/components/WhatsAppSettingsSection.tsx");
+  assert.match(settings, /accessToken: form\.accessToken \|\| undefined/);
+  const channels = read("src/components/WhatsAppChannelsSection.tsx");
+  assert.match(channels, /accessToken: form\.accessToken \|\| undefined/);
+  assert.match(read("src/app/api/whatsapp/settings/route.ts"), /nullable\(\)/);
+  assert.match(read("src/app/api/admin/whatsapp-channels/route.ts"), /nullable\(\)/);
 });

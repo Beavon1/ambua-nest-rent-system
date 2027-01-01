@@ -10,7 +10,11 @@ import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { whatsappTemplates } from "@/db/schema";
 import { resolveWhatsAppConfig } from "./whatsapp-connection";
-import { normalizeAccessToken, accessTokenFingerprint } from "./whatsapp-access-token";
+import {
+  accessTokenFingerprint,
+  auditAccessToken,
+  normalizeAccessToken,
+} from "./whatsapp-access-token";
 import { describeGraphFailure } from "./whatsapp-send";
 import { writeAuditLog } from "./audit";
 
@@ -84,6 +88,14 @@ export interface TemplateSyncResult {
   httpStatus?: number;
   graphCode?: number;
   fbtraceId?: string;
+  /**
+   * Which store supplied the token: `channel` (migration 0037), `legacy`
+   * (`whatsapp_connections`) or `platform` (deployment env). Returned so the
+   * settings card can show the operator which credential is actually used.
+   */
+  tokenSource?: string;
+  /** Log-safe token diagnosis; `""` when the value looks like a real token. */
+  tokenWarning?: string;
 }
 
 /**
@@ -124,6 +136,30 @@ export async function syncTemplates(input: {
   // whitespace) and the version is a validated `vNN.N`.
   const accessToken = normalizeAccessToken(config.accessToken);
   const tokenId = accessTokenFingerprint(accessToken);
+  const tokenAudit = auditAccessToken(accessToken, "sync");
+  const tokenSource = config.tokenSource;
+  const tokenWarning = tokenAudit.warning;
+
+  /**
+   * One line that answers the three questions support actually asks: which
+   * store supplied the token (channel vs legacy vs platform), which WABA/phone
+   * it is being used against, and which token (fingerprint + length + shape).
+   * The token itself is never logged.
+   */
+  console.info("[whatsapp-templates] sync starting", {
+    agencyId: input.agencyId,
+    tokenSource,
+    channelId: config.channelId || null,
+    connectionId: config.connectionId || null,
+    phoneNumberId: config.phoneNumberId,
+    wabaId,
+    apiVersion: config.apiVersion,
+    tokenFingerprint: tokenId,
+    tokenLength: tokenAudit.length,
+    tokenShape: tokenAudit.shape,
+    tokenWarning: tokenWarning || null,
+  });
+
   let payload: GraphResponse = {};
   try {
     const url =
@@ -145,9 +181,15 @@ export async function syncTemplates(input: {
       console.error("[whatsapp-templates] sync rejected by Graph", {
         httpStatus: response.status,
         apiVersion: config.apiVersion,
+        tokenSource,
         wabaId,
         channelId: config.channelId || null,
+        connectionId: config.connectionId || null,
+        phoneNumberId: config.phoneNumberId,
         tokenFingerprint: tokenId,
+        tokenLength: tokenAudit.length,
+        tokenShape: tokenAudit.shape,
+        tokenWarning: tokenWarning || null,
         graphError: payload.error ?? null,
       });
       // Read-only: a failed sync never touches the connection status, lastError
@@ -160,13 +202,20 @@ export async function syncTemplates(input: {
         httpStatus: described.httpStatus,
         graphCode: described.errorCode,
         fbtraceId: described.fbtraceId,
+        tokenSource,
+        tokenWarning,
       };
     }
   } catch (error) {
     console.error("[whatsapp-templates] sync network failure", {
       apiVersion: config.apiVersion,
+      tokenSource,
       wabaId,
+      channelId: config.channelId || null,
+      connectionId: config.connectionId || null,
       tokenFingerprint: tokenId,
+      tokenShape: tokenAudit.shape,
+      tokenWarning: tokenWarning || null,
       message: error instanceof Error ? error.message : String(error),
     });
     return {
@@ -177,6 +226,8 @@ export async function syncTemplates(input: {
           ? error.message
           : "Could not reach the WhatsApp Graph API.",
       code: "NETWORK",
+      tokenSource,
+      tokenWarning,
     };
   }
 
@@ -226,9 +277,23 @@ export async function syncTemplates(input: {
     entityType: "whatsapp_templates",
     entityId: input.agencyId,
     summary: `${input.actorName} synced ${synced} WhatsApp template(s).`,
+    metadata: {
+      tokenSource,
+      wabaId,
+      tokenFingerprint: tokenId,
+      tokenShape: tokenAudit.shape,
+    },
   });
 
-  return { ok: true, synced, error: "" };
+  console.info("[whatsapp-templates] sync complete", {
+    agencyId: input.agencyId,
+    tokenSource,
+    wabaId,
+    synced,
+    tokenFingerprint: tokenId,
+  });
+
+  return { ok: true, synced, error: "", tokenSource, tokenWarning };
 }
 
 /** True when this agency has at least one approved template for `name`. */

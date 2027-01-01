@@ -26,6 +26,15 @@ export type WhatsAppConnectionStatus =
   | "error"
   | "disabled";
 
+/**
+ * Which store actually supplied the token. `source` above is the coarse
+ * tenant-isolation answer ("agency" vs "platform"); this is the operational
+ * one support needs: a token read from `agency_whatsapp_channels` and one read
+ * from the legacy `whatsapp_connections` row fail differently and are fixed
+ * differently, so every sync/send log names it.
+ */
+export type WhatsAppTokenSource = "channel" | "legacy" | "platform" | "none";
+
 export interface ResolvedWhatsAppConfig {
   /** Credentials that can actually be used right now. */
   configured: boolean;
@@ -44,6 +53,12 @@ export interface ResolvedWhatsAppConfig {
    * table (migration 0037); "" for the legacy connection or the platform env.
    */
   channelId: string;
+  /**
+   * The store the token came from: `channel` (migration 0037), `legacy`
+   * (`whatsapp_connections`), `platform` (deployment env) or `none`. Distinct
+   * from `source`, which stays the coarse tenant-isolation answer.
+   */
+  tokenSource: WhatsAppTokenSource;
   /**
    * WABA id from the SAME source as `accessToken` (the channel row when the
    * channel supplies the token, otherwise the legacy connection). Never mixed
@@ -141,6 +156,7 @@ export async function resolveWhatsAppConfig(
     status: "not_configured",
     reason: "",
     channelId: "",
+    tokenSource: "none",
     sandboxOnly: false,
   };
 
@@ -170,8 +186,31 @@ export async function resolveWhatsAppConfig(
       status: "connected",
       reason: "",
       channelId: channel.channel.id,
+      tokenSource: "channel",
       sandboxOnly: channel.isSandboxOnly,
     };
+  }
+
+  /**
+   * A channel row exists but its ciphertext cannot be read. Say so loudly and
+   * with the reason: falling through to the legacy row is a *fallback*, and a
+   * fallback that happens silently is how a stale token ends up being sent to
+   * Meta weeks later. The log line is log-safe (ids, issue, key version).
+   */
+  if (channel && channel.unreadable.length > 0) {
+    for (const entry of channel.unreadable) {
+      console.warn(
+        "[whatsapp-connection] stored channel token is unreadable; not using this channel",
+        {
+          agencyId,
+          channelId: entry.channelId,
+          issue: entry.issue,
+          keyVersion: entry.keyVersion,
+          keyAvailable: channel.keyStatus.available,
+          keyStatusReason: channel.keyStatus.reason,
+        }
+      );
+    }
   }
 
   /**
@@ -191,6 +230,7 @@ export async function resolveWhatsAppConfig(
         connectionId: connection.id,
         status,
         provider: normalizeProvider(connection.provider),
+        tokenSource: "legacy",
         reason: "This agency has switched its WhatsApp connection off.",
       };
     }
@@ -207,6 +247,7 @@ export async function resolveWhatsAppConfig(
         status,
         reason: "",
         channelId: "",
+        tokenSource: "legacy",
         sandboxOnly: false,
       };
     }
@@ -216,6 +257,7 @@ export async function resolveWhatsAppConfig(
       status,
       provider: normalizeProvider(connection.provider),
       phoneNumberId,
+      tokenSource: "legacy",
       reason:
         status === "error"
           ? connection.lastError || "The agency's WhatsApp connection reported an error."
@@ -238,6 +280,7 @@ export async function resolveWhatsAppConfig(
       status: "connected",
       reason: "",
       channelId: "",
+      tokenSource: "platform",
       sandboxOnly: false,
     };
   }
@@ -348,10 +391,15 @@ export interface SaveConnectionInput {
   displayPhoneNumber: string;
   apiVersion: string;
   status: WhatsAppConnectionStatus;
-  /** `undefined` = keep the stored value; `""` = clear it. */
-  accessToken?: string;
-  appSecret?: string;
-  verifyToken?: string;
+  /**
+   * `undefined` = keep the stored value; `""`/`null` = clear it. The settings
+   * form is write-only, so it omits the field entirely when the operator has
+   * not typed a new one — an empty string must never silently wipe a stored
+   * credential.
+   */
+  accessToken?: string | null;
+  appSecret?: string | null;
+  verifyToken?: string | null;
   lastError?: string;
   actorUserId: string;
   actorName: string;

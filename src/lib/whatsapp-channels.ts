@@ -32,10 +32,12 @@ import { db } from "@/db";
 import { agencyWhatsappChannels } from "@/db/schema";
 import {
   decryptChannelToken,
+  diagnoseChannelToken,
   encryptChannelToken,
   hasChannelToken,
   tokenKeyStatus,
   tokenKeyVersion,
+  type StoredTokenIssue,
   type TokenKeyStatus,
 } from "./whatsapp-token-crypto";
 
@@ -315,21 +317,57 @@ export async function resolveOutboundChannel(agencyId: string): Promise<{
   token: string;
   isSandboxOnly: boolean;
   keyStatus: TokenKeyStatus;
+  /**
+   * Active channels that hold a ciphertext but could not be read right now
+   * (wrong key, wrong envelope, rotated key). Log-safe. Surfaced so the caller
+   * can say WHY it is not using the channel table instead of silently falling
+   * back to the legacy connection — a stale fallback is a fault, not a default.
+   */
+  unreadable: Array<{ channelId: string; issue: StoredTokenIssue; keyVersion: number }>;
 }> {
   const keyStatus = tokenKeyStatus();
   if (!agencyId) {
-    return { channel: null, token: "", isSandboxOnly: false, keyStatus };
+    return { channel: null, token: "", isSandboxOnly: false, keyStatus, unreadable: [] };
   }
   const rows = await listAgencyChannels(agencyId).catch(() => []);
   const active = rows.filter((row) => row.isActive && hasChannelToken(row.encryptedAccessToken));
-  const live = active.find((row) => !row.isSandboxOnly);
-  const chosen = live ?? active[0] ?? null;
-  if (!chosen) return { channel: null, token: "", isSandboxOnly: false, keyStatus };
+  const unreadable: Array<{
+    channelId: string;
+    issue: StoredTokenIssue;
+    keyVersion: number;
+  }> = [];
+  const readable: Array<{
+    row: Awaited<ReturnType<typeof listAgencyChannels>>[number];
+    token: string;
+  }> = [];
+  for (const row of active) {
+    const token = decryptChannelToken(row.encryptedAccessToken);
+    if (token) {
+      readable.push({ row, token });
+    } else {
+      const diagnosis = diagnoseChannelToken(row.encryptedAccessToken);
+      unreadable.push({
+        channelId: row.id,
+        issue: diagnosis.issue,
+        keyVersion: diagnosis.keyVersion,
+      });
+    }
+  }
+  // A live channel wins over a sandbox one, but only among channels whose token
+  // can actually be read: an unreadable live channel must not mask a readable
+  // sandbox channel, and it must never push the resolver onto another
+  // credential source.
+  const live = readable.find((entry) => !entry.row.isSandboxOnly);
+  const chosen = live ?? readable[0] ?? null;
+  if (!chosen) {
+    return { channel: null, token: "", isSandboxOnly: false, keyStatus, unreadable };
+  }
   return {
-    channel: chosen,
-    token: decryptChannelToken(chosen.encryptedAccessToken),
-    isSandboxOnly: chosen.isSandboxOnly,
+    channel: chosen.row,
+    token: chosen.token,
+    isSandboxOnly: chosen.row.isSandboxOnly,
     keyStatus,
+    unreadable,
   };
 }
 
@@ -344,8 +382,13 @@ export interface SaveChannelInput {
   phoneNumberId: string;
   wabaId?: string;
   displayPhone?: string;
-  /** Plaintext token. `undefined` keeps the stored ciphertext untouched. */
-  accessToken?: string;
+  /**
+   * Plaintext token. `undefined` keeps the stored ciphertext untouched;
+   * `""`/`null` clears it. The channels form is write-only and omits the field
+   * when the operator has not pasted a new token, so a routine save never wipes
+   * the stored credential.
+   */
+  accessToken?: string | null;
   isActive?: boolean;
   isSandboxOnly?: boolean;
   actorId?: string;
@@ -443,7 +486,9 @@ export async function rotateAgencyChannelToken(input: {
   channelId: string;
   accessToken: string;
 }): Promise<boolean> {
-  const token = (input.accessToken ?? "").trim();
+  // Same normalisation the save path applies, so a rotated token pasted with
+  // a `Bearer ` prefix/quotes is stored exactly as a freshly attached one.
+  const token = normalizeAccessToken(input.accessToken);
   if (!input.agencyId || !input.channelId || !token) return false;
   const encrypted = encryptChannelToken(token);
   const result = await db

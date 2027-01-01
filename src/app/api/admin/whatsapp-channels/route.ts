@@ -44,8 +44,12 @@ const channelSchema = z.object({
   phoneNumberId: z.string().trim().min(4, "A Meta phone number id is required.").max(120),
   wabaId: z.string().trim().max(120).optional().default(""),
   displayPhone: z.string().trim().max(40).optional().default(""),
-  /** Presence flag: `undefined` keeps the stored token, "" clears it. */
-  accessToken: z.string().max(2000).optional(),
+  /**
+   * Presence flag: `undefined` keeps the stored token; `""`/`null` clears it.
+   * The form is write-only and omits the field when the operator has not
+   * pasted a new token, so a routine save never wipes the stored credential.
+   */
+  accessToken: z.string().max(2000).nullable().optional(),
   isActive: z.boolean().optional(),
   isSandboxOnly: z.boolean().optional(),
 });

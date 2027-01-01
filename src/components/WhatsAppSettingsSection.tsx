@@ -317,7 +317,24 @@ export function WhatsAppSettingsSection({
 
   const saveConnection = async (event: React.FormEvent) => {
     event.preventDefault();
-    const data = await post({ action: "save_connection", connection: form }, "connection");
+    /**
+     * Credential fields are write-only: an empty input means "keep what is
+     * stored", so it is omitted rather than sent as `""` (which the API reads
+     * as "clear"). Without this, every routine save silently wiped the stored
+     * token and the next sync fell back to a stale credential.
+     */
+    const data = await post(
+      {
+        action: "save_connection",
+        connection: {
+          ...form,
+          accessToken: form.accessToken || undefined,
+          appSecret: form.appSecret || undefined,
+          verifyToken: form.verifyToken || undefined,
+        },
+      },
+      "connection"
+    );
     if (data) {
       setNotice(
         data.connection?.configured

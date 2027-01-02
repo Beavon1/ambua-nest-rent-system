@@ -39,8 +39,11 @@ export const DEFAULT_AGENCY_ID = "ambua-nest-agency";
  * 2026-12-29.2 — 0032 vendors/fundis directory, workspace + per-property
  *                rent-collection/repair-settlement modes with auto-approve
  *                limits, and three-party dispatch state on maintenance tickets.
+ * 2027-01-02.1 — 0038 idempotent webauthn_credentials table for Fingerprint /
+ *                Face Scan passkeys (additive, no existing rows or columns
+ *                touched).
  */
-export const BOOTSTRAP_VERSION = "2026-12-31.2";
+export const BOOTSTRAP_VERSION = "2027-01-02.1";
 
 export interface BootstrapStatus {
   version: string;
@@ -4612,6 +4615,34 @@ $$ LANGUAGE plpgsql`,
     ];
     for (const statement of whatsappChannelsDdl) {
       await runOptionalStatement(client, "agency whatsapp channels", statement);
+    }
+
+    // ---- WebAuthn Passkeys / Fingerprint & Face Scan (0038) --------------
+    // One row per registered platform authenticator. Only the credential id
+    // and COSE public key are stored; no private material ever reaches the
+    // server. Additive and replayable (every statement is IF NOT EXISTS).
+    const webauthnCredentialsDdl: string[] = [
+      `CREATE TABLE IF NOT EXISTS webauthn_credentials (
+        id text PRIMARY KEY NOT NULL,
+        actor_id text NOT NULL,
+        agency_id text NOT NULL,
+        credential_id text NOT NULL,
+        public_key text NOT NULL,
+        counter integer NOT NULL DEFAULT 0,
+        transports text[] NOT NULL DEFAULT '{}'::text[],
+        device_name text NOT NULL DEFAULT 'This device',
+        session_scope text NOT NULL DEFAULT 'admin',
+        created_at timestamp with time zone NOT NULL DEFAULT now()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_webauthn_credentials_credential_id
+        ON webauthn_credentials (credential_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_webauthn_credentials_actor
+        ON webauthn_credentials (actor_id, agency_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_webauthn_credentials_scope
+        ON webauthn_credentials (session_scope)`,
+    ];
+    for (const statement of webauthnCredentialsDdl) {
+      await runOptionalStatement(client, "webauthn credentials", statement);
     }
 
     // Record which bootstrap build completed. Never fatal: the marker is a

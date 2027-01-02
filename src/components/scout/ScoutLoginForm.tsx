@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { api, card, errorText, field, Field, primaryButton } from "@/components/ui-kit";
 import { SCOUT_DESK_PHONE } from "@/lib/marketplace/scout-desk";
+import { PasskeySignInButton } from "@/components/PasskeySignInButton";
 
 /** `activated` is set after a successful one-time activation link (?activated=1). */
 export function ScoutLoginForm({ activated = false }: { activated?: boolean }) {
@@ -47,6 +48,12 @@ export function ScoutLoginForm({ activated = false }: { activated?: boolean }) {
       </Field>
       {error ? <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-700">{error}</p> : null}
       <button type="submit" disabled={busy} className={primaryButton}>{busy ? "Signing in…" : "Sign in to Scout Portal"}</button>
+      <PasskeySignInButton
+        scope="scout_only"
+        onSuccess={() => {
+          window.location.href = `/scout${window.location.search}`;
+        }}
+      />
       <div className="flex flex-wrap gap-x-3 gap-y-2 text-xs">
         <Link href={`/scout/forgot-password${phoneQuery}`} className="font-bold text-forest underline">Forgot password?</Link>
         <Link href={`/scout/set-password${phoneQuery}`} className="font-bold text-forest underline">Set password for verified account</Link>

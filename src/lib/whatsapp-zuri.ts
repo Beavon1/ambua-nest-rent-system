@@ -1,11 +1,11 @@
 /**
  * Zuri-style unified WhatsApp flow — pure logic + short per-phone state.
  *
- * One number (+254 722 712 935, Ambua Nest Realty) serves five kinds of
+ * One number (+254 722 712 935, Ambua Nest Realty) serves six kinds of
  * caller. This module is the deterministic brain the webhook handler uses
  * before anything reaches the model:
  *
- *   1. ROLE PRIORITY — Platform Owner → Landlord → Tenant → Verified Scout →
+ *   1. ROLE PRIORITY — Platform Owner → Partner Agency Owner → Landlord → Tenant → Verified Scout →
  *      Public House Hunter. A phone that matches several roles (or several
  *      tenancies) is flagged for an OTP / account-link prompt instead of
  *      silently picking an account to reveal.
@@ -29,9 +29,10 @@
  */
 import { normalizeKenyanPhone } from "./phone";
 
-/** The five Zuri roles, in auto-resolution priority order. */
+/** The six Zuri roles, in auto-resolution priority order. */
 export const ZURI_ROLES = [
   "platform_owner",
+  "partner_agency_owner",
   "landlord",
   "tenant",
   "verified_scout",
@@ -46,6 +47,7 @@ export const ZURI_ROLE_PRIORITY = ZURI_ROLES;
 /** Human label for a role (used in menus/logs, never a trading name). */
 export const ZURI_ROLE_LABELS: Record<ZuriRole, string> = {
   platform_owner: "Platform Owner",
+  partner_agency_owner: "Partner Agency Owner",
   landlord: "Landlord",
   tenant: "Tenant",
   verified_scout: "Verified Scout",
@@ -55,6 +57,8 @@ export const ZURI_ROLE_LABELS: Record<ZuriRole, string> = {
 /** Which account matches a normalized sender phone produced, per role. */
 export interface ZuriRoleMatches {
   platformOwner: boolean;
+  /** A partner (non-platform) agency owner or agency_owner staff member. */
+  partnerAgencyOwner?: boolean;
   landlord: boolean;
   /** How many tenancies in this workspace share the number. */
   tenantCount: number;
@@ -74,13 +78,14 @@ export interface ZuriRoleResolution {
 }
 
 /**
- * Applies the fixed priority: Platform Owner → Landlord → Tenant →
- * Verified Scout → Public House Hunter. Pure, so the webhook, the tests and
- * any future surface agree on who a number "is".
+ * Applies the fixed priority: Platform Owner → Partner Agency Owner →
+ * Landlord → Tenant → Verified Scout → Public House Hunter. Pure, so the
+ * webhook, the tests and any future surface agree on who a number "is".
  */
 export function resolveZuriRole(matches: ZuriRoleMatches): ZuriRoleResolution {
   const matchedRoles: ZuriRole[] = [];
   if (matches.platformOwner) matchedRoles.push("platform_owner");
+  if (matches.partnerAgencyOwner) matchedRoles.push("partner_agency_owner");
   if (matches.landlord) matchedRoles.push("landlord");
   if (matches.tenantCount > 0) matchedRoles.push("tenant");
   if (matches.verifiedScout) matchedRoles.push("verified_scout");
@@ -378,6 +383,13 @@ const ROLE_MENU_OPTIONS: Record<ZuriRole, ZuriMenuOption[]> = {
     { id: "zuri_occupancy_snapshot", title: "Occupancy", description: "Units occupied vs vacant", intent: "occupancy_snapshot" },
     { id: "zuri_agency_switch", title: "Agency Switch", description: "View another agency (owner only)", intent: "agency_switch" },
   ],
+  // Partner Agency Owners see ONLY their own agency's three report options —
+  // never Scout Approvals or Agency Switch (platform_owner only).
+  partner_agency_owner: [
+    { id: "zuri_executive_brief", title: "Executive Brief", description: "Your agency's occupancy & collections", intent: "executive_brief" },
+    { id: "zuri_occupancy_snapshot", title: "Occupancy", description: "Units occupied vs vacant", intent: "occupancy_snapshot" },
+    { id: "zuri_collections_snapshot", title: "Collections", description: "Rent collected vs billed", intent: "collections_snapshot" },
+  ],
   landlord: [
     { id: "zuri_landlord_occupancy", title: "Occupancy", description: "Occupied vs vacant units", intent: "occupancy_snapshot" },
     { id: "zuri_landlord_collections", title: "Collections", description: "Rent collected vs billed", intent: "collections_snapshot" },
@@ -402,6 +414,7 @@ const ROLE_MENU_OPTIONS: Record<ZuriRole, ZuriMenuOption[]> = {
 
 const ROLE_EXAMPLES: Record<ZuriRole, string> = {
   platform_owner: 'Try: "executive brief", "scout approvals" or "switch agency".',
+  partner_agency_owner: 'Try: "executive brief", "occupancy" or "collections".',
   landlord: 'Try: "occupancy", "collections" or "payout status".',
   tenant: 'Try: "my balance", "how do I pay?" or "report a leak".',
   verified_scout: 'Try: "open requests", "claim the first one" or "match units".',
@@ -423,6 +436,7 @@ export function buildZuriMenu(input: {
   const hello = firstName && input.role !== "house_hunter" ? `Hello ${firstName}. ` : "Hello. ";
   const roleLine: Record<ZuriRole, string> = {
     platform_owner: "Welcome to your owner desk.",
+    partner_agency_owner: "Welcome to your partner agency desk.",
     landlord: "Here is your landlord desk.",
     tenant: "Here is your tenant desk.",
     verified_scout: "Here is your scout desk.",
@@ -479,6 +493,14 @@ export interface WhatsAppConversationState {
   /** Agency ids in the order last shown for an agency switch. */
   lastAgencyIds: string[];
   switchedAgencyId: string;
+  /** Strictly the workspace whose data this chat may read (never widened). */
+  dataAgencyId: string;
+  /** Option ids of the last menu shown on this (agency, phone), in order. */
+  lastMenuOptionIds: string[];
+  /** Role that received the last menu — a role change invalidates old ids. */
+  lastMenuRole: ZuriRole | "";
+  /** Timestamp of the last menu; numeric replies expire with the 2h state. */
+  lastMenuAt: number;
   pendingAction: ZuriPendingAction;
   pendingListingCode: string;
   pendingPreferredDayTime: string;
@@ -527,6 +549,10 @@ function freshState(agencyId: string, msisdn: string, now: number): WhatsAppConv
     pendingScoutIds: [],
     lastAgencyIds: [],
     switchedAgencyId: "",
+    dataAgencyId: agencyId.trim(),
+    lastMenuOptionIds: [],
+    lastMenuRole: "",
+    lastMenuAt: 0,
     pendingAction: "",
     pendingListingCode: "",
     pendingPreferredDayTime: "",
@@ -624,4 +650,35 @@ export function resolveListingFromFollowUp(
     return state.lastListingCode || state.lastListingCodes[0] || null;
   }
   return null;
+}
+
+/**
+ * Resolves a bare numeric "1"–"4" reply against the last menu shown on this
+ * (agency, phone). Returns null unless ALL of these hold:
+ *   • the message is exactly one digit 1–4 (no listing code, no ordinal text,
+ *     no unit lookup can be hijacked);
+ *   • a menu was shown within the 2-hour state TTL;
+ *   • the menu belonged to the sender's CURRENT role;
+ *   • no multi-turn pending step (unit link, repair detail, booking name) is
+ *     waiting for a free-text answer.
+ */
+export function resolveNumericMenuIntent(
+  text: string | null | undefined,
+  state: Pick<
+    WhatsAppConversationState,
+    "lastMenuOptionIds" | "lastMenuRole" | "lastMenuAt" | "pendingAction"
+  > | null,
+  role: ZuriRole,
+  now: number = Date.now()
+): ZuriIntent | null {
+  const clean = (text ?? "").trim();
+  if (!/^[1-4]$/.test(clean)) return null;
+  if (!state || state.lastMenuRole !== role) return null;
+  if (state.pendingAction) return null;
+  if (!state.lastMenuAt || now - state.lastMenuAt > ZURI_STATE_TTL_MS || state.lastMenuAt > now + 60_000) {
+    return null;
+  }
+  const id = state.lastMenuOptionIds[Number(clean) - 1];
+  if (!id) return null;
+  return ZURI_INTERACTIVE_INTENTS[id] ?? null;
 }

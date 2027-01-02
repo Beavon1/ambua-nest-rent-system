@@ -10,7 +10,11 @@ export type AuthEventName =
   | "code_minted"
   | "code_revoked"
   | "workspace_switched"
-  | "session_denied";
+  | "session_denied"
+  | "passkey_registered"
+  | "passkey_removed"
+  | "passkey_login_success"
+  | "passkey_login_failed";
 
 export interface AuthEventInput {
   agencyId?: string;

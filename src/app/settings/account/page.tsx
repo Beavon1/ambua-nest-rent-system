@@ -7,6 +7,7 @@ import { agencies, agencyUsers } from "@/db/schema";
 import { getServerSession } from "@/lib/session";
 import { normalizeStaffRole, STAFF_ROLE_LABELS } from "@/lib/staff";
 import { AccountPasswordSection } from "@/components/AccountPasswordSection";
+import { PasskeySettingsSection } from "@/components/PasskeySettingsSection";
 import { FounderProfileCard } from "@/components/FounderProfileCard";
 import { PoweredByCredit } from "@/components/ComplianceFooter";
 
@@ -105,6 +106,8 @@ export default async function AccountSettingsPage() {
           mustChangePassword={Boolean(staffRow?.mustChangePassword)}
           accountKind={session.userId ? "staff" : "agency"}
         />
+
+        <PasskeySettingsSection />
 
         {/* Public founder & agency profile (migration 0033). CEO-only edit. */}
         <FounderProfileCard

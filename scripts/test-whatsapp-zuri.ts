@@ -25,6 +25,7 @@ import {
   parseOrdinalReference,
   resetWhatsAppConversationStateForTests,
   resolveListingFromFollowUp,
+  resolveNumericMenuIntent,
   resolveZuriRole,
   updateWhatsAppConversationState,
   ZURI_ROLE_PRIORITY,
@@ -42,9 +43,10 @@ const read = (relative: string) => readFileSync(path.join(ROOT, relative), "utf8
 // 1. Auto-role resolution priority
 // ---------------------------------------------------------------------------
 
-test("role priority is Platform Owner → Landlord → Tenant → Scout → House Hunter", () => {
+test("role priority is Platform Owner → Partner Agency Owner → Landlord → Tenant → Scout → House Hunter", () => {
   assert.deepEqual([...ZURI_ROLE_PRIORITY], [
     "platform_owner",
+    "partner_agency_owner",
     "landlord",
     "tenant",
     "verified_scout",
@@ -68,6 +70,22 @@ test("role priority is Platform Owner → Landlord → Tenant → Scout → Hous
       tenantCount: 2,
       verifiedScout: true,
     }).role,
+    "platform_owner"
+  );
+  // Partner Agency Owner outranks landlord/tenant/scout but never the
+  // platform owner, and is strictly own-agency (no switch/approvals menu).
+  assert.equal(
+    resolveZuriRole({
+      ...base,
+      partnerAgencyOwner: true,
+      landlord: true,
+      tenantCount: 1,
+      verifiedScout: true,
+    }).role,
+    "partner_agency_owner"
+  );
+  assert.equal(
+    resolveZuriRole({ ...base, partnerAgencyOwner: true, platformOwner: true }).role,
     "platform_owner"
   );
 });
@@ -202,6 +220,43 @@ test("every role gets a concise Ambua Nest Realty menu within Meta limits", () =
     tenant.options.map((o) => o.intent),
     ["tenant_balance", "payment_guidance", "maintenance"]
   );
+  // Partner Agency Owner: exactly the three own-agency reports — never
+  // Scout Approvals or Agency Switch (platform_owner only).
+  const partner = buildZuriMenu({ role: "partner_agency_owner", agencyName: "Ambua Nest Realty" });
+  assert.deepEqual(
+    partner.options.map((o) => o.intent),
+    ["executive_brief", "occupancy_snapshot", "collections_snapshot"]
+  );
+  assert.equal(partner.useList, false);
+});
+
+test("bare numeric replies only map an active, same-role, non-expired menu", () => {
+  const now = 1_700_000_000_000;
+  const state = {
+    lastMenuOptionIds: ["zuri_executive_brief", "zuri_occupancy_snapshot", "zuri_collections_snapshot"],
+    lastMenuRole: "partner_agency_owner" as const,
+    lastMenuAt: now,
+    pendingAction: "" as const,
+  };
+  assert.equal(resolveNumericMenuIntent("1", state, "partner_agency_owner", now + 1000), "executive_brief");
+  assert.equal(resolveNumericMenuIntent(" 2 ", state, "partner_agency_owner", now + 1000), "occupancy_snapshot");
+  assert.equal(resolveNumericMenuIntent("3", state, "partner_agency_owner", now + 1000), "collections_snapshot");
+  // No fourth option on the partner menu, and multi-digit/unit-like text never maps.
+  assert.equal(resolveNumericMenuIntent("4", state, "partner_agency_owner", now + 1000), null);
+  assert.equal(resolveNumericMenuIntent("12", state, "partner_agency_owner", now + 1000), null);
+  assert.equal(resolveNumericMenuIntent("1234", state, "partner_agency_owner", now + 1000), null);
+  assert.equal(resolveNumericMenuIntent("ANR-ELD-001", state, "partner_agency_owner", now + 1000), null);
+  // Role change, pending multi-turn step, and 2-hour expiry all fail closed.
+  assert.equal(resolveNumericMenuIntent("1", state, "platform_owner", now + 1000), null);
+  assert.equal(
+    resolveNumericMenuIntent("1", { ...state, pendingAction: "link_unit" as const }, "partner_agency_owner", now + 1000),
+    null
+  );
+  assert.equal(
+    resolveNumericMenuIntent("1", state, "partner_agency_owner", now + ZURI_STATE_TTL_MS + 1),
+    null
+  );
+  assert.equal(resolveNumericMenuIntent("1", null, "partner_agency_owner", now), null);
 });
 
 test("interactive payload builders emit Graph v21+ button/list shapes", () => {
@@ -298,6 +353,11 @@ test("handler wires the unified Zuri flow and keeps the routing/OTP guards", () 
     "createViewingBooking",
     "getPublicAssistantListings",
     "PLATFORM_SEND_MONEY_PHONE",
+    "ownerTargetAgencyId",
+    "partnerDeskStepUp",
+    "lastMenuOptionIds",
+    "resolveNumericMenuIntent",
+    "agency_suspended_blocked",
     "sandboxOnly",
     'process.env.NODE_ENV === "production"',
     "return !production",

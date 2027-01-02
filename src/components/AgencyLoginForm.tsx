@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { AlertCircle, ArrowRight, Loader2, Lock, Mail } from "lucide-react";
 import { PLATFORM_CREDIT } from "./ComplianceFooter";
+import { PasskeySignInButton } from "./PasskeySignInButton";
 
 /** Email + password sign-in for agency owners. */
 export function AgencyLoginForm() {
@@ -86,6 +87,13 @@ export function AgencyLoginForm() {
         {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}
         Sign in
       </button>
+
+      <div className="my-3 flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+        <span className="h-px flex-1 bg-slate-200" />
+        or
+        <span className="h-px flex-1 bg-slate-200" />
+      </div>
+      <PasskeySignInButton scope="admin" />
 
       <div className="mt-3 space-y-1 text-center text-[11px] text-slate-500">
         <p>

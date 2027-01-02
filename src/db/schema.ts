@@ -4672,3 +4672,45 @@ export const assistantOtpChallenges = pgTable(
 );
 
 export type AssistantOtpChallengeRow = typeof assistantOtpChallenges.$inferSelect;
+
+/**
+ * WebAuthn Passkeys ("Fingerprint / Face Scan") — migration 0038.
+ *
+ * One row per platform authenticator registered by an actor. The credential id
+ * and COSE public key are stored base64url-encoded (no private key ever leaves
+ * the device); `counter` is the authenticator's signature counter, updated on
+ * every assertion to detect cloned authenticators. `actor_id` carries a
+ * prefixed, stable identifier (`staff:<agency_users.id>`,
+ * `agency:<agencies.id>`, `scout:<marketplaceAgents.id>`) and `session_scope`
+ * records the session role the passkey is allowed to mint (`admin` |
+ * `scout_only`). Every passkey login re-checks the live account/subscription
+ * row before issuing `ambua_session` / `ambua_refresh`.
+ */
+export const webauthnCredentials = pgTable(
+  "webauthn_credentials",
+  {
+    id: text("id").primaryKey(),
+    actorId: text("actor_id").notNull(),
+    agencyId: text("agency_id").notNull(),
+    /** Base64url credential ID (unique across the whole platform). */
+    credentialId: text("credential_id").notNull(),
+    /** Base64url COSE public key from attestation. */
+    publicKey: text("public_key").notNull(),
+    counter: integer("counter").notNull().default(0),
+    /** JSON array of WebAuthn transports (e.g. ["internal", "hybrid"]). */
+    transports: text("transports").array().notNull().default(sql`'{}'::text[]`),
+    deviceName: text("device_name").notNull().default("This device"),
+    /** Session role this credential may mint: `admin` | `scout_only`. */
+    sessionScope: text("session_scope").notNull().default("admin"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_webauthn_credentials_credential_id").on(table.credentialId),
+    index("idx_webauthn_credentials_actor").on(table.actorId, table.agencyId),
+    index("idx_webauthn_credentials_scope").on(table.sessionScope),
+  ]
+);
+
+export type WebAuthnCredentialRow = typeof webauthnCredentials.$inferSelect;

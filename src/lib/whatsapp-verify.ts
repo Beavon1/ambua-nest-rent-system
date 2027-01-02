@@ -136,9 +136,12 @@ export function evaluateVerifyHandshake(
     env?: NodeJS.ProcessEnv;
     /** Only an explicit, non-production caller may fall back to the legacy token. */
     allowLegacyFallback?: boolean;
+    /** Production hard guard: unset WHATSAPP_VERIFY_TOKEN (or aliases) ⇒ 503. */
+    production?: boolean;
   } = {}
 ): VerifyHandshakeResult {
   const env = options.env ?? process.env;
+  const production = options.production ?? env.NODE_ENV === "production";
   const mode = (params.get("hub.mode") ?? "").trim();
   const provided = normalizeVerifyToken(params.get("hub.verify_token"));
   const challenge = params.get("hub.challenge") ?? "";
@@ -153,7 +156,7 @@ export function evaluateVerifyHandshake(
   }
 
   let usedLegacyFallback = false;
-  if (!expected.length && options.allowLegacyFallback) {
+  if (!expected.length && options.allowLegacyFallback && !production) {
     expected.push("ambua-nest-verify");
     usedLegacyFallback = true;
   }
@@ -168,6 +171,8 @@ export function evaluateVerifyHandshake(
   };
 
   if (!expected.length) {
+    // In production an unset verify token is a deployment misconfiguration,
+    // not a bad request: answer 503 and never accept the legacy fallback.
     return { ok: false, status: 503, reason: "not_configured", diagnostics };
   }
   if (mode !== "subscribe") {

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { KeyRound, Loader2, ArrowRight, AlertCircle } from "lucide-react";
+import { PasskeySignInButton } from "./PasskeySignInButton";
 
 type PortalRole = "admin" | "landlord" | "caretaker" | "tenant" | "workspace";
 
@@ -176,6 +177,13 @@ export function PortalAuthGate({
               )}
             </button>
           </form>
+
+          <div className="my-4 flex items-center gap-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            <span className="h-px flex-1 bg-slate-200" />
+            or
+            <span className="h-px flex-1 bg-slate-200" />
+          </div>
+          <PasskeySignInButton scope="admin" />
 
           {!compact && (
             <p className="mt-5 border-t border-slate-100 pt-4 text-[11px] leading-relaxed text-slate-500">

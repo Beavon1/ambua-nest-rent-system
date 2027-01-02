@@ -11,10 +11,11 @@
  * number no agency has connected is acknowledged and dropped, so Meta stops
  * retrying and no agency ever receives another agency's messages.
  *
- * ZURI UNIFIED FLOW (one number, five roles): after the channel is routed,
+ * ZURI UNIFIED FLOW (one number, six roles): after the channel is routed,
  * the sender's Kenyan MSISDN is matched inside that one workspace and a role
- * is resolved automatically — Platform Owner → Landlord → Tenant → Verified
- * Scout → Public House Hunter (`whatsapp-zuri.ts`). A bare greeting gets that
+ * is resolved automatically — Platform Owner → Partner Agency Owner →
+ * Landlord → Tenant → Verified Scout → Public House Hunter
+ * (`whatsapp-zuri.ts`). A bare greeting gets that
  * role's menu (interactive buttons/list rows with a text fallback); a direct
  * free-text request is answered immediately by the role-scoped tooling
  * below. Phone matches that are ambiguous (several tenancies/roles on one
@@ -100,6 +101,7 @@ import {
   parseBudgetKes,
   parseOrdinalReference,
   resolveListingFromFollowUp,
+  resolveNumericMenuIntent,
   resolveZuriRole,
   updateWhatsAppConversationState,
   ZURI_ROLE_LABELS,
@@ -125,6 +127,12 @@ import {
 import { resolvePhoneResolution } from "./assistant/identity";
 import { loadAssistantBranding } from "./assistant/branding-server";
 import { PLATFORM_SEND_MONEY_PHONE, deskContactPhrase } from "./assistant/branding";
+import {
+  evaluateSubscription,
+  loadAgencySubscription,
+  PLATFORM_CONTACT_PHONE,
+  SUSPENDED_MESSAGE,
+} from "./tenant-guard";
 import {
   decideOtpStepUp,
   issueWhatsAppOtpChallenge,
@@ -355,6 +363,10 @@ interface ZuriMatches {
   needsLinkPrompt: boolean;
   /** Strict platform owner (flags/branding) vs any agency owner/staff owner. */
   isPlatformOwner: boolean;
+  /** Owner of a partner (non-platform) agency — strictly own-agency scope. */
+  isPartnerAgencyOwner: boolean;
+  /** TRUE when the partner owner matched a shared agency desk phone. */
+  partnerDeskPhoneMatch: boolean;
   isAgencyOwner: boolean;
   actorName: string;
   landlord: { landlordName: string; plotIds: string[] } | null;
@@ -368,6 +380,8 @@ const EMPTY_ZURI_MATCHES: ZuriMatches = {
   matchedRoles: [],
   needsLinkPrompt: false,
   isPlatformOwner: false,
+  isPartnerAgencyOwner: false,
+  partnerDeskPhoneMatch: false,
   isAgencyOwner: false,
   actorName: "",
   landlord: null,
@@ -378,8 +392,8 @@ const EMPTY_ZURI_MATCHES: ZuriMatches = {
 
 /**
  * Resolves every role a sender phone matches INSIDE the routed agency, then
- * applies the Zuri priority (Platform Owner → Landlord → Tenant → Verified
- * Scout → House Hunter) via the pure `resolveZuriRole`. All matching is
+ * applies the Zuri priority (Platform Owner → Partner Agency Owner → Landlord
+ * → Tenant → Verified Scout → House Hunter) via the pure `resolveZuriRole`. All matching is
  * agency-scoped and phone-normalised; a failure anywhere fails closed to
  * the public House Hunter role (public answers only, never account data).
  * Nothing about the sender is logged here.
@@ -433,16 +447,22 @@ async function resolveZuriMatches(input: {
       ]);
 
     const agency = agencyRows[0];
-    const phoneMatchesAgency = Boolean(
+    // A shared desk phone (agency.phone / secondaryPhone) proves far less than
+    // the owner's own phone: partner agency owners using the desk line must
+    // complete an OTP step-up before any report is released.
+    const deskPhoneMatch = Boolean(
       agency &&
         (samePhone(agency.phone, input.msisdn) ||
-          samePhone(agency.secondaryPhone, input.msisdn) ||
-          samePhone(agency.ownerPhone, input.msisdn) ||
-          // The platform desk line itself (+254 722 712 935) on the platform
-          // workspace — the owner may text from it even before the agency
-          // row's phone fields are updated to match.
-          (input.brandingIsPlatform &&
-            samePhone(PLATFORM_SEND_MONEY_PHONE, input.msisdn)))
+          samePhone(agency.secondaryPhone, input.msisdn))
+    );
+    const phoneMatchesAgency = Boolean(
+      deskPhoneMatch ||
+        (agency && samePhone(agency.ownerPhone, input.msisdn)) ||
+        // The platform desk line itself (+254 722 712 935) on the platform
+        // workspace — the owner may text from it even before the agency
+        // row's phone fields are updated to match.
+        (input.brandingIsPlatform &&
+          samePhone(PLATFORM_SEND_MONEY_PHONE, input.msisdn))
     );
     const ownerStaff = staffRows.find(
       (user) => user.role === "agency_owner" && samePhone(user.phone, input.msisdn)
@@ -457,7 +477,9 @@ async function resolveZuriMatches(input: {
       (isStrictPlatformAgency && phoneMatchesAgency) ||
         (isStrictPlatformAgency && ownerStaff)
     );
-    const isAgencyOwner = Boolean(isPlatformOwner || phoneMatchesAgency || ownerStaff);
+    const isPartnerAgencyOwner = Boolean(!isPlatformOwner && (phoneMatchesAgency || ownerStaff));
+    const partnerDeskPhoneMatch = Boolean(isPartnerAgencyOwner && deskPhoneMatch);
+    const isAgencyOwner = Boolean(isPlatformOwner || isPartnerAgencyOwner);
 
     const matchedTenants: ZuriTenantMatch[] = tenantRows
       .filter((row) => samePhone(row.phone, input.msisdn))
@@ -489,14 +511,15 @@ async function resolveZuriMatches(input: {
       : null;
 
     const resolution = resolveZuriRole({
-      platformOwner: isAgencyOwner,
+      platformOwner: isPlatformOwner,
+      partnerAgencyOwner: isPartnerAgencyOwner,
       landlord: Boolean(landlord),
       tenantCount: matchedTenants.length,
       verifiedScout: Boolean(scout && scout.verificationStatus === "verified"),
     });
 
     const actorName =
-      resolution.role === "platform_owner"
+      resolution.role === "platform_owner" || resolution.role === "partner_agency_owner"
         ? agency?.agentSignatureName || anyOwnerStaff?.fullName || agency?.ownerName || ""
         : resolution.role === "landlord"
           ? landlord?.landlordName ?? ""
@@ -511,6 +534,8 @@ async function resolveZuriMatches(input: {
       matchedRoles: resolution.matchedRoles,
       needsLinkPrompt: resolution.needsLinkPrompt,
       isPlatformOwner,
+      isPartnerAgencyOwner,
+      partnerDeskPhoneMatch,
       isAgencyOwner,
       actorName,
       landlord,
@@ -799,6 +824,7 @@ export async function handleWhatsAppWebhook(
             updateWhatsAppConversationState(agencyId, from, {
               activeRole: zuriRole,
               actorName: matches.actorName || conversation?.actorName || "",
+              dataAgencyId: agencyId,
               tenantId:
                 matches.tenants.length === 1
                   ? matches.tenants[0].id
@@ -811,11 +837,41 @@ export async function handleWhatsAppWebhook(
             return conversation;
           };
 
+          /**
+           * Strict data scope for every report/approval read in this chat.
+           * Only the platform owner may switch agency views (and only to an
+           * existing agency). Partner agency owners, landlords, tenants,
+           * scouts and house hunters are hard-bound to the routed agency.
+           */
+          const ownerTargetAgencyId = async (): Promise<string> => {
+            if (zuriRole !== "platform_owner") return agencyId;
+            const switched = (conversation?.switchedAgencyId ?? "").trim();
+            if (!switched || switched === agencyId) return agencyId;
+            const [row] = await db
+              .select({ id: agencies.id })
+              .from(agencies)
+              .where(eq(agencies.id, switched))
+              .limit(1)
+              .catch(() => []);
+            if (!row) {
+              saveState({ switchedAgencyId: "", dataAgencyId: agencyId });
+              return agencyId;
+            }
+            return switched;
+          };
+
           let effectiveBody = bodyText;
           let intent: ZuriIntent = classifyZuriIntent(effectiveBody, { interactiveId });
           if (intent === "retry" && conversation?.lastRetryCommand) {
             effectiveBody = conversation.lastRetryCommand;
             intent = classifyZuriIntent(effectiveBody);
+          }
+          // Bare "1"-"4" numeric menu replies work only against an active,
+          // non-expired menu for the CURRENT role; they never hijack a unit,
+          // listing or request-code lookup.
+          if (!interactiveId && intent === "free_text") {
+            const numericIntent = resolveNumericMenuIntent(effectiveBody, conversation, zuriRole);
+            if (numericIntent) intent = numericIntent;
           }
 
           /** Sends one reply, records the processed turn, touches the connection. */
@@ -856,7 +912,14 @@ export async function handleWhatsAppWebhook(
               agencyName: branding?.agencyName || agencyName,
               actorName: matches.actorName,
             });
-            saveState({ pendingAction: "", handoffActive: false });
+            saveState({
+              pendingAction: "",
+              handoffActive: false,
+              lastMenuOptionIds: menu.options.map((o) => o.id),
+              lastMenuRole: zuriRole,
+              lastMenuAt: Date.now(),
+              dataAgencyId: await ownerTargetAgencyId(),
+            });
             let deliveryStatus = "failed";
             try {
               const payload = menu.useList
@@ -982,7 +1045,10 @@ export async function handleWhatsAppWebhook(
            * resolution it decides from is loaded lazily here — greetings,
            * listings and handoffs never pay for it.
            */
-          const runOtpStepUp = async (fallbackMessage: string): Promise<boolean> => {
+          const runOtpStepUp = async (
+            fallbackMessage: string,
+            opts?: { force?: boolean }
+          ): Promise<boolean> => {
             const resolution = await withDatabaseReady(() =>
               resolvePhoneResolution({ phone: from, bsuid, agencyId })
             ).catch(() => null);
@@ -993,7 +1059,7 @@ export async function handleWhatsAppWebhook(
               );
               return true;
             }
-            const stepUp = decideOtpStepUp({
+            const decided = decideOtpStepUp({
               verified: resolution.identity.verified,
               role: resolution.identity.role,
               tenantId: resolution.identity.tenantId,
@@ -1002,6 +1068,19 @@ export async function handleWhatsAppWebhook(
               otpConfigured,
               sandboxOnly,
             });
+            // A shared agency desk phone is never proof of identity on its
+            // own: a partner owner texting from the desk line must complete
+            // an OTP step-up even when the staff match would otherwise
+            // proceed. Sandbox/OTP-unavailable denials still stand.
+            const stepUp =
+              opts?.force && decided.action === "proceed" && !sandboxOnly && otpConfigured
+                ? {
+                    action: "step_up" as const,
+                    reason: "ambiguous_account" as const,
+                    message:
+                      "This number is the shared agency desk line, so I have sent a 4-digit code to it. Please reply with that code and I will continue.",
+                  }
+                : decided;
             if (stepUp.action === "proceed") return false;
             if (stepUp.action === "deny") {
               await replyZuri(stepUp.message, `identity_denied_${stepUp.reason}`);
@@ -1159,6 +1238,29 @@ export async function handleWhatsAppWebhook(
             }
           }
 
+          /**
+           * Suspended partner workspace: the partner agency owner desk is
+           * blocked (menu and reports alike) with the platform contact, never
+           * silently served. The platform owner agency itself never evaluates
+           * as suspended, and non-owner roles keep their public flows.
+           */
+          if (matches.isPartnerAgencyOwner) {
+            const loaded = await withDatabaseReady(() =>
+              loadAgencySubscription(agencyId)
+            ).catch(() => null);
+            const evaluation = loaded
+              ? evaluateSubscription(loaded.subscription)
+              : null;
+            if (evaluation?.state === "suspended") {
+              await replyZuri(
+                SUSPENDED_MESSAGE ||
+                  `This workspace is suspended. Contact Ambua Nest Realty (${PLATFORM_CONTACT_PHONE}) to restore access.`,
+                "agency_suspended_blocked"
+              );
+              continue;
+            }
+          }
+
           if (intent === "greeting") {
             await replyWithMenu();
             continue;
@@ -1228,13 +1330,24 @@ export async function handleWhatsAppWebhook(
             matches.matchedRoles.length > 1 &&
             matches.tenants.length > 0 &&
             !currentLinkedTenantId();
+          // Partner owner on the SHARED desk phone (not their own number):
+          // a desk line is reachable by desk staff too, so report access
+          // always requires a fresh OTP — even for a staff-matched number.
+          const partnerDeskStepUp =
+            matches.isPartnerAgencyOwner &&
+            matches.partnerDeskPhoneMatch &&
+            ACCOUNT_INTENTS.has(intent);
           if (
             !otpRecentlyVerified &&
-            (ambiguousTenantStepUp || unverifiedAccountStepUp || multiRoleTenantStepUp)
+            (ambiguousTenantStepUp ||
+              unverifiedAccountStepUp ||
+              multiRoleTenantStepUp ||
+              partnerDeskStepUp)
           ) {
             if (
               await runOtpStepUp(
-                "I am not able to verify this number right now. Please contact the office and the team will help you directly."
+                "I am not able to verify this number right now. Please contact the office and the team will help you directly.",
+                { force: partnerDeskStepUp }
               )
             ) {
               continue;
@@ -1243,18 +1356,15 @@ export async function handleWhatsAppWebhook(
 
           // ── Role-scoped tool helpers ─────────────────────────────────────
 
-          const ownerTargetAgencyId = (): string =>
-            matches.isPlatformOwner && conversation?.switchedAgencyId
-              ? conversation.switchedAgencyId
-              : agencyId;
-
           const executiveSnapshot = async (
             variant: "brief" | "occupancy" | "collections"
           ) => {
+            const targetAgency = await ownerTargetAgencyId();
+            saveState({ dataAgencyId: targetAgency });
             const report = await withDatabaseReady(async () => {
               const ws = await getWorkspacePayload(
                 getCurrentPeriod(),
-                ownerTargetAgencyId(),
+                targetAgency,
                 { role: "admin" }
               );
               return buildAgentPortfolioReport(ws);
@@ -1702,7 +1812,17 @@ export async function handleWhatsAppWebhook(
           };
 
           const scoutApprovalsReply = async () => {
-            const targetAgency = ownerTargetAgencyId();
+            // Centralized gate: Scout Approvals is platform_owner only,
+            // regardless of which dispatch path (menu, numeric, follow-up)
+            // reached this helper. Partner owners are hard-denied here too.
+            if (!matches.isPlatformOwner || zuriRole !== "platform_owner") {
+              await replyZuri(
+                "Scout approvals are handled by the platform owner desk.",
+                "owner_only"
+              );
+              return;
+            }
+            const targetAgency = await ownerTargetAgencyId();
             const rows = await withDatabaseReady(() =>
               db
                 .select({
@@ -1738,13 +1858,22 @@ export async function handleWhatsAppWebhook(
           };
 
           const approveScoutReply = async (text: string) => {
+            // Centralized gate (see scoutApprovalsReply): approvals are
+            // platform_owner only on every path that reaches this helper.
+            if (!matches.isPlatformOwner || zuriRole !== "platform_owner") {
+              await replyZuri(
+                "Scout approvals are handled by the platform owner desk.",
+                "owner_only"
+              );
+              return;
+            }
             const state = getWhatsAppConversationState(agencyId, from);
             const ordinal = parseOrdinalReference(text);
             const targetId =
               (ordinal !== null ? state?.pendingScoutIds[ordinal - 1] : undefined) ||
               (isDeicticFollowUp(text) ? state?.pendingScoutIds[0] : undefined) ||
               "";
-            const targetAgency = ownerTargetAgencyId();
+            const targetAgency = await ownerTargetAgencyId();
             const updated = await withDatabaseReady(async () => {
               let scoutId = targetId;
               if (!scoutId) {
@@ -2596,8 +2725,10 @@ export async function handleWhatsAppVerification(
 
   const result = evaluateVerifyHandshake(sp, {
     agencyTokens,
-    // Never fall back to a guessable shared secret in production.
+    // Never fall back to a guessable shared secret in production; an unset
+    // WHATSAPP_VERIFY_TOKEN (or accepted alias) answers 503.
     allowLegacyFallback: process.env.NODE_ENV !== "production",
+    production: process.env.NODE_ENV === "production",
   });
 
   // One log-safe line per attempt: outcome, mode, and a length + truncated

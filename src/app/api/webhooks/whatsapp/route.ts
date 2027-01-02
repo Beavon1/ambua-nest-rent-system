@@ -29,6 +29,7 @@ export async function GET(request: NextRequest) {
   // the identical token set, or Meta verifies on one path and 403s on the other.
   const result = evaluateVerifyHandshake(request.nextUrl.searchParams, {
     allowLegacyFallback: process.env.NODE_ENV !== "production",
+    production: process.env.NODE_ENV === "production",
   });
   const debugLine = formatVerifyDebugLine(result);
   if (!result.ok) {
